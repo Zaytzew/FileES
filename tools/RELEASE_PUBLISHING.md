@@ -108,7 +108,13 @@ RELEASE_ID=r178 SEQUENCE=178 SECURITY_EPOCH=1 \
 ./tools/prepare-server-release.sh
 ```
 
-Serwer dla Linuksa to osobne wydanie i osobny kanał (decyzja 2026-10-02):
+Serwer dla Linuksa to osobne wydanie i osobny kanał (decyzja 2026-10-02).
+Osobny kanał nie znaczy „rzadziej”: każde wydanie serwera z poprawkami
+dotyczącymi obu platform przygotowuje się dla obu (Linux wymaga hosta Linux
+albo `FILEES_PAM_MODULE`). Skrypt kończy się uwagą `NOTE:`, gdy drugi tor
+jest starszy od bieżących źródeł, i podaje liczbę linii „Co nowego [server…”
+od jego rewizji. Tak `alpha-linux` przez trzy tygodnie (r1965 → r2284) nie
+miał poprawek bezpieczeństwa r2184.
 
 ```sh
 PLATFORM=linux-amd64 RELEASE_ID=r1840-server-linux SEQUENCE=1 SECURITY_EPOCH=1 \

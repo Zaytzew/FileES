@@ -263,7 +263,7 @@ func TestLinuxReleasePolicyGeneratesAnAcceptableManifest(t *testing.T) {
 		}
 	}
 	script := readLinuxServerFile(t, "../tools/prepare-server-release.sh")
-	for _, need := range []string{`"packaging/server/${platform%-amd64}-binary-policy.json"`, `cp "$bundle/lib/pam_filees_tunnel.so" "$release_root/lib/pam_filees_tunnel.module"`, `candidate_name=channel-linux.json`, `previous_channel=alpha-linux.json`, `*-server-linux) ;;`, `PLATFORMS is gone`, `svn would ignore these payload files`} {
+	for _, need := range []string{`"packaging/server/${platform%-amd64}-binary-policy.json"`, `cp "$bundle/lib/pam_filees_tunnel.so" "$release_root/lib/pam_filees_tunnel.module"`, `candidate_name=channel-linux.json`, `previous_channel=alpha-linux.json`, `*-server-linux) ;;`, `PLATFORMS is gone`, `other_channel=alpha-linux.json`, `other_channel=alpha.json`, `Prepare PLATFORM=$other_platform from this revision too`, `svn would ignore these payload files`} {
 		if !strings.Contains(script, need) {
 			t.Errorf("prepare-server-release.sh lacks %s", need)
 		}

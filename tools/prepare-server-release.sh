@@ -39,11 +39,15 @@ case "$PLATFORM" in
 		case "$RELEASE_ID" in *-linux) die "RELEASE_ID $RELEASE_ID names a linux release but PLATFORM is openbsd-amd64" ;; esac
 		candidate_name=channel.json
 		previous_channel=alpha.json
+		other_channel=alpha-linux.json
+		other_platform=linux-amd64
 		;;
 	linux-amd64)
 		case "$RELEASE_ID" in *-server-linux) ;; *) die "a linux server release is named r<N>-server-linux, not $RELEASE_ID" ;; esac
 		candidate_name=channel-linux.json
 		previous_channel=alpha-linux.json
+		other_channel=alpha.json
+		other_platform=openbsd-amd64
 		;;
 	*) die "unsupported platform: $PLATFORM" ;;
 esac
@@ -152,4 +156,16 @@ COMPONENT=server RELEASE_ID="$RELEASE_ID" SEQUENCE="$SEQUENCE" SECURITY_EPOCH="$
 	PREVIOUS_CHANNEL="$FILEES_BIN_WC/channels/$previous_channel" FILEES_BIN_WC="$FILEES_BIN_WC" SOURCE_WC="$root" \
 	sh "$root/tools/release-notes-draft.sh"
 echo "prepared immutable release $RELEASE_ID ($PLATFORMS) from source SVN r$source_revision"
+
+# The two server tracks are released separately, and the Linux one fell
+# behind the OpenBSD one for weeks, security fixes included (r1965 -> r2284,
+# 2026-10-23). Say so whenever the other track is older than this source.
+other_revision=$(sed -n 's/.*"svn_revision"[[:space:]]*:[[:space:]]*"\([0-9][0-9]*\)".*/\1/p' \
+	"$FILEES_BIN_WC/channels/$other_channel" 2>/dev/null | head -1)
+if [ -n "$other_revision" ] && [ "$other_revision" -lt "$source_revision" ]; then
+	server_notes=$(cd "$root" && svn log -r "$((other_revision + 1)):$source_revision" 2>/dev/null |
+		grep -c '^Co nowego \[server' || true)
+	echo "NOTE: channels/$other_channel is at source r$other_revision; $server_notes server change line(s) since."
+	echo "      Prepare PLATFORM=$other_platform from this revision too, unless none of them applies to it."
+fi
 echo "review, then svn add/commit only releases/$RELEASE_ID; do not change channels/ on this host"

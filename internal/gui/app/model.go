@@ -70,6 +70,7 @@ type RepoViewModel struct {
 	WorkingCopyBytes       int64
 	WorkingCopySizeKnown   bool
 	Pending                contract.PendingStats
+	ChangeStorm            *contract.ChangeStormStatus
 	PublishProgress        *contract.PublishProgress
 	ReconcileProgress      *contract.ReconcileProgress
 	WorkingCopyRecovery    *contract.WorkingCopyRecoveryStatus

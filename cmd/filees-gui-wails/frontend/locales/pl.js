@@ -1,5 +1,6 @@
 // GUI presentation catalogue. Keep keys and named arguments aligned across languages.
 export default {
+  "queue.changeStorm": "Masowe zmiany w toku — synchronizacja folderu wstrzymana. Wznowi się automatycznie po uspokojeniu zmian.",
   "repoAction.convert_folder.label": "Konwertuj na folder wirtualny…",
   "repoAction.convert_folder.description": "Zachowaj ignorowane dane lokalnie, a pliki repozytorium zastąp pobieranymi na żądanie.",
   "repoAction.retry_conversion.label": "Wznów konwersję…",

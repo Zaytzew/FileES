@@ -35,6 +35,9 @@ type snapshotEmitter interface {
 // internal/gui/app reconstructs the authoritative presentation from IPC and
 // this service only publishes an immutable browser-friendly projection.
 type GUIService struct {
+	presentationMu       sync.Mutex
+	presentationPending  bool
+	presentationRevision uint64
 	actionAdmission      sync.RWMutex
 	recoveringDisplay    bool
 	guiBlobs             guiBlobClient
@@ -192,6 +195,7 @@ type RepoProjection struct {
 	Conflicts                int                                 `json:"conflicts"`
 	UnportableNames          []UnportableNameProjection          `json:"unportable_names,omitempty"`
 	CurrentOperation         string                              `json:"current_operation,omitempty"`
+	ChangeStorm              *contract.ChangeStormStatus         `json:"change_storm,omitempty"`
 	ReservationCount         int                                 `json:"reservation_count"`
 	CanAttach                bool                                `json:"can_attach"`
 	// CanCreateAnchor: the daemon can make this repository's folder an
@@ -651,7 +655,6 @@ func (service *GUIService) onChange(vm guiapp.ViewModel) {
 	service.snapshot = next
 	service.view = vm
 	service.daemonView = daemonView
-	emitter := service.emitter
 	observer := service.observer
 	service.mu.Unlock()
 	if reconnected {
@@ -664,9 +667,7 @@ func (service *GUIService) onChange(vm guiapp.ViewModel) {
 		go service.loadRealmBranding(request)
 	}
 
-	if emitter != nil {
-		emitter.Emit(snapshotEvent, next)
-	}
+	service.emitSnapshot()
 	if observer != nil {
 		observer(next)
 	}
@@ -754,12 +755,9 @@ func (service *GUIService) rememberRealmBranding(serverID, key, accent string) {
 	}
 	next.Revision++
 	service.snapshot = next
-	emitter := service.emitter
 	observer := service.observer
 	service.mu.Unlock()
-	if emitter != nil {
-		emitter.Emit(snapshotEvent, next)
-	}
+	service.emitSnapshot()
 	if observer != nil {
 		observer(next)
 	}
@@ -931,7 +929,7 @@ func translateAction(vm guiapp.ViewModel, request ActionRequest) (tray.Intent, b
 		allowed := repo.Purpose == "" && vm.CanMutateUnlock() && repo.Attached && repo.CanWrite() && strings.TrimSpace(repo.LocalPath) != "" && repo.ReservationCount > 0
 		return tray.Intent{Kind: tray.IntentUnlock, RepoID: repo.ID}, allowed
 	case string(tray.IntentPublish):
-		allowed := repo.Purpose == "" && vm.Connected && !vm.Stale && vm.CanPublish() && repo.Attached && repo.CanWrite() && strings.TrimSpace(repo.LocalPath) != ""
+		allowed := repo.ChangeStorm == nil && repo.Purpose == "" && vm.Connected && !vm.Stale && vm.CanPublish() && repo.Attached && repo.CanWrite() && strings.TrimSpace(repo.LocalPath) != ""
 		return tray.Intent{Kind: tray.IntentPublish, RepoID: repo.ID}, allowed
 	case string(tray.IntentReviewQuarantine):
 		allowed := vm.CanReviewQuarantine() && repo.Purpose == clientview.PurposeUploadTrash && serverOwnsRepo(vm, repo)
@@ -1169,7 +1167,7 @@ func projectViewModelAt(vm guiapp.ViewModel, now time.Time, texts journal.Texts)
 			(!repo.Attached || repo.Sparse) && vm.Connected && !vm.Stale && vm.HasCap(contract.CapRepoHeadBrowse)
 		canLock := ordinary && vm.CanMutateLock() && runtimeOpen && repo.CanWrite() && serverAllowsLock(vm, repo.ServerID)
 		canUnlock := ordinary && vm.CanMutateUnlock() && runtimeOpen && repo.CanWrite() && repo.ReservationCount > 0
-		canPublish := ordinary && vm.Connected && !vm.Stale && vm.CanPublish() && runtimeOpen && repo.CanWrite()
+		canPublish := repo.ChangeStorm == nil && ordinary && vm.Connected && !vm.Stale && vm.CanPublish() && runtimeOpen && repo.CanWrite()
 		canReviewQuarantine := false
 		ownership := "unclassified"
 		if server, ok := serversByID[repo.ServerID]; ok && server.RealmID != "" && repo.OwnerRealmID != "" {
@@ -1211,7 +1209,8 @@ func projectViewModelAt(vm guiapp.ViewModel, now time.Time, texts journal.Texts)
 			CanFoldInactive:          vm.CanFoldInactive(repo),
 			UnportableNames:          unportableNames(repo.UnportableNames),
 			CurrentOperation:         operation, ReservationCount: repo.ReservationCount,
-			CanAttach: canAttach, CanCreateAnchor: canCreateAnchor(vm, repo), AnchorDamageEntries: anchorDamageEntries(repo), CanBrowseHead: canBrowseHead, Sparse: repo.Attached && repo.Sparse, CanOpen: canOpen, CanLock: canLock, CanUnlock: canUnlock, CanPublish: canPublish, CanReviewQuarantine: canReviewQuarantine,
+			ChangeStorm: repo.ChangeStorm,
+			CanAttach:   canAttach, CanCreateAnchor: canCreateAnchor(vm, repo), AnchorDamageEntries: anchorDamageEntries(repo), CanBrowseHead: canBrowseHead, Sparse: repo.Attached && repo.Sparse, CanOpen: canOpen, CanLock: canLock, CanUnlock: canUnlock, CanPublish: canPublish, CanReviewQuarantine: canReviewQuarantine,
 			Cycle:         CycleProjection{ID: repo.Cycle.ID, Phase: repo.Cycle.Phase, LastTickAt: repo.Cycle.LastTickAt, NextTickAt: repo.Cycle.NextTickAt},
 			ServerDeleted: repo.ServerDeleted, LocalCleanupPending: repo.LocalCleanupPending,
 			LocalCopyPreserved: repo.LocalCopyPreserved,

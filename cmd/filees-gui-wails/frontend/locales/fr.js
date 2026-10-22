@@ -1,5 +1,6 @@
 // GUI presentation catalogue. Keep keys and named arguments aligned across languages.
 export default {
+  "queue.changeStorm": "Modifications massives en cours — synchronisation du dossier suspendue. Elle reprendra automatiquement après stabilisation.",
   "repoAction.convert_folder.label": "Convertir en dossier virtuel…",
   "repoAction.convert_folder.description": "Garder les données ignorées localement et remplacer les fichiers du dépôt par des espaces réservés.",
   "repoAction.retry_conversion.label": "Reprendre la conversion…",

@@ -17,6 +17,14 @@ import { Call as $Call, CancellablePromise as $CancellablePromise, Create as $Cr
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+/** Presentation delivery receipt, never an acknowledgement of a domain action.
+ * @param {number} revision
+ * @returns {$CancellablePromise<void>}
+ */
+export function AcknowledgeSnapshot(revision) {
+    return $Call.ByID(1985692882, revision);
+}
+
 /**
  * Reconnect is a presentation intent used by the offline screen.
  * @returns {$CancellablePromise<void>}

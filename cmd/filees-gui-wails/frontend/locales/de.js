@@ -1,5 +1,6 @@
 // GUI presentation catalogue. Keep keys and named arguments aligned across languages.
 export default {
+  "queue.changeStorm": "Viele Änderungen laufen — die Ordnersynchronisierung pausiert. Sie wird automatisch fortgesetzt, sobald die Änderungen zur Ruhe kommen.",
   "repoAction.convert_folder.label": "In einen virtuellen Ordner umwandeln…",
   "repoAction.convert_folder.description": "Ignorierte Daten lokal behalten und Repository-Dateien durch Platzhalter ersetzen.",
   "repoAction.retry_conversion.label": "Umwandlung fortsetzen…",

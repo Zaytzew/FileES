@@ -263,6 +263,7 @@ type msgEvent struct {
 	ev  contract.Event
 }
 type msgFlushDirty struct{ gen int }
+type msgActivityRefresh struct{ gen int }
 
 func (msgConnected) sealed()        {}
 func (msgDisconnected) sealed()     {}
@@ -280,6 +281,7 @@ func (msgRefreshInventory) sealed() {}
 func (msgRefreshProgress) sealed()  {}
 func (msgEvent) sealed()            {}
 func (msgFlushDirty) sealed()       {}
+func (msgActivityRefresh) sealed()  {}
 
 // --- event loop ---
 
@@ -295,6 +297,8 @@ func (a *App) loop(ctx context.Context) {
 		periodicTimer  clockTimer
 		importTimer    clockTimer
 		debounceTimer  clockTimer
+		activityTimer  clockTimer
+		activityNext   time.Time
 
 		refreshInFlight      bool
 		fullPending          bool
@@ -529,6 +533,19 @@ func (a *App) loop(ctx context.Context) {
 			launchDirtyRefresh()
 		}
 	}
+	// Activity is an invalidation, not one full inventory per changed path.
+	// Keep the leading refresh responsive and one trailing refresh per second.
+	requestActivityRefresh := func() {
+		now := a.cfg.Clock.Now()
+		if !now.Before(activityNext) {
+			stopTimer(&activityTimer)
+			activityNext = now.Add(time.Second)
+			launchFullRefresh()
+		} else if activityTimer == nil {
+			gen := connectGen
+			activityTimer = a.cfg.Clock.AfterFunc(activityNext.Sub(now), func() { send(msgActivityRefresh{gen: gen}) })
+		}
+	}
 
 	scheduleReconnect := func(gen int) {
 		stopTimer(&reconnectTimer)
@@ -587,6 +604,7 @@ func (a *App) loop(ctx context.Context) {
 		stopTimer(&periodicTimer)
 		stopTimer(&importTimer)
 		stopTimer(&debounceTimer)
+		stopTimer(&activityTimer)
 	}()
 
 	for {
@@ -597,6 +615,8 @@ func (a *App) loop(ctx context.Context) {
 		case raw := <-a.msgCh:
 			switch msg := raw.(type) {
 			case msgManualReconnect:
+				stopTimer(&activityTimer)
+				activityNext = time.Time{}
 				for _, id := range actionFencesInFlight {
 					actionFencesPending[id] = true
 				}
@@ -646,6 +666,8 @@ func (a *App) loop(ctx context.Context) {
 				fullPending = false
 				dirtyRepos = make(map[string]bool)
 				stopTimer(&debounceTimer)
+				stopTimer(&activityTimer)
+				activityNext = time.Time{}
 				// Register the timer before publishing disconnected, so observers
 				// using a fake clock cannot advance before it exists.
 				scheduleReconnect(msg.gen)
@@ -705,7 +727,7 @@ func (a *App) loop(ctx context.Context) {
 					break
 				}
 				if msg.ev.Type == contract.EvActivityChanged {
-					launchFullRefresh()
+					requestActivityRefresh()
 					break
 				}
 				if dirtyID == "" {
@@ -719,6 +741,14 @@ func (a *App) loop(ctx context.Context) {
 						send(msgFlushDirty{gen: gen})
 					})
 				}
+
+			case msgActivityRefresh:
+				if msg.gen != connectGen || currentSesCtx == nil || activityTimer == nil {
+					break
+				}
+				activityTimer = nil
+				activityNext = a.cfg.Clock.Now().Add(time.Second)
+				launchFullRefresh()
 
 			case msgFlushDirty:
 				if msg.gen != connectGen || currentSesCtx == nil {

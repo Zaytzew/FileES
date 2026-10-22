@@ -283,6 +283,9 @@ func (s *Service) receivedRemoval(ctx context.Context, rel string) bool {
 func (s *Service) acceptEvents(ctx context.Context, events []watcher.Event) {
 	s.wcOpMu.Lock()
 	defer s.wcOpMu.Unlock()
+	if s.OnEventsAccepted != nil {
+		s.stormUnaccepted += len(events)
+	}
 	filtered := events[:0]
 	for _, ev := range events {
 		if s.EventAcknowledged == nil || !s.EventAcknowledged(ev) {
@@ -324,5 +327,12 @@ func (s *Service) acceptEvents(ctx context.Context, events []watcher.Event) {
 		s.addEventLocked(ev)
 		s.recordActivity(ev.Rel, ev.Op, activity.Pending, 0, "")
 	}
-	s.saveCache()
+	if s.OnEventsAccepted == nil {
+		s.saveCache()
+	} else if err := s.saveCacheChecked(); err != nil {
+		s.Logger.Warnf("commit cache: storm acceptance deferred: %v", err)
+	} else {
+		s.OnEventsAccepted(s.stormUnaccepted)
+		s.stormUnaccepted = 0
+	}
 }

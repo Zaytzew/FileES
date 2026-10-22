@@ -1,5 +1,6 @@
 // GUI presentation catalogue. Keep keys and named arguments aligned across languages.
 export default {
+  "queue.changeStorm": "Cambios masivos en curso — sincronización de la carpeta en pausa. Se reanudará automáticamente cuando los cambios se estabilicen.",
   "repoAction.convert_folder.label": "Convertir en carpeta virtual…",
   "repoAction.convert_folder.description": "Conservar los datos ignorados localmente y sustituir los archivos del repositorio por marcadores.",
   "repoAction.retry_conversion.label": "Reanudar conversión…",

@@ -58,6 +58,7 @@ type WorkingCopyRecoveryStatus struct {
 }
 
 type RepoStatus struct {
+	ChangeStorm          *ChangeStormStatus         `json:"change_storm,omitempty"`
 	WorkingCopyRecovery  *WorkingCopyRecoveryStatus `json:"working_copy_recovery,omitempty"`
 	AnchorRuntime        *AnchorRuntimeStatus       `json:"anchor_runtime,omitempty"`
 	Conversion           *WCConversionStatus        `json:"conversion,omitempty"`
@@ -108,6 +109,17 @@ type RepoStatus struct {
 	// Sparse: attached, but holding only paths chosen in the unattached
 	// browser. The interface must not present it as the whole folder.
 	Sparse bool `json:"sparse,omitempty"`
+}
+
+// ChangeStormStatus is an automatic per-folder scheduling hold, not an error,
+// connectivity claim or authority to resume a manual/recovery pause.
+type ChangeStormStatus struct {
+	Phase         string `json:"phase"` // collecting | settling
+	Since         string `json:"since"`
+	Changes       int    `json:"changes"`
+	QuietScans    int    `json:"quiet_scans"`
+	PendingEvents int    `json:"pending_events"`
+	Detail        string `json:"detail,omitempty"`
 }
 
 // AnchorRuntimeStatus is Windows-provider readiness, independent of SVN

@@ -402,6 +402,9 @@ func configureWailsTray(host *application.App, window *application.WebviewWindow
 		}
 	})
 	lastTooltip := ""
+	var lastNativeProjection wailsTrayProjection
+	lastTimeMachineVisible := false
+	nativeProjected := false
 	tooltipFailureLogged := false
 	service.attachSnapshotObserver(func(snapshot Snapshot) {
 		trayMu.Lock()
@@ -412,14 +415,17 @@ func configureWailsTray(host *application.App, window *application.WebviewWindow
 		lastRevision = snapshot.Revision
 		lastSnapshot = snapshot
 		projection := projectWailsTray(snapshot, language)
-		statusItem.SetLabel(projection.Status)
-		announcementItem.SetHidden(projection.Unread == 0)
-		unread = projection.Unread
-		refreshMenuLabels()
-		restartItem.SetHidden(!projection.CanRestart)
-		timeMachineItem.SetHidden(!timeMachineOffered(snapshot))
-		shutdownItem.SetHidden(!projection.CanShutdown)
-		systemTray.SetTooltip(projection.Tooltip)
+		timeMachineVisible := timeMachineOffered(snapshot)
+		if !nativeProjected || projection != lastNativeProjection || timeMachineVisible != lastTimeMachineVisible {
+			statusItem.SetLabel(projection.Status)
+			announcementItem.SetHidden(projection.Unread == 0)
+			unread = projection.Unread
+			refreshMenuLabels()
+			restartItem.SetHidden(!projection.CanRestart)
+			timeMachineItem.SetHidden(!timeMachineVisible)
+			shutdownItem.SetHidden(!projection.CanShutdown)
+			systemTray.SetTooltip(projection.Tooltip)
+		}
 		if projection.Tooltip != lastTooltip {
 			if err := publishNativeTrayTooltip(projection.Tooltip); err == nil {
 				lastTooltip = projection.Tooltip
@@ -429,9 +435,13 @@ func configureWailsTray(host *application.App, window *application.WebviewWindow
 				tooltipFailureLogged = true
 			}
 		}
-		if icon := icons[projection.Icon]; len(icon) > 0 {
-			systemTray.SetIcon(icon)
+		if !nativeProjected || projection.Icon != lastNativeProjection.Icon {
+			if icon := icons[projection.Icon]; len(icon) > 0 {
+				systemTray.SetIcon(icon)
+			}
 		}
+		lastNativeProjection, nativeProjected = projection, true
+		lastTimeMachineVisible = timeMachineVisible
 		if notifier != nil {
 			notifications := append(append(alerts.Observe(snapshot, language), intentAlerts.Observe(snapshot, language)...), grantAlerts.Observe(snapshot, language)...)
 			for _, notification := range append(notifications, receivedAlerts.Observe(snapshot, language)...) {

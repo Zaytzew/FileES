@@ -17,6 +17,7 @@ import { importProgressLine, reconcileProgressLine } from "./import-progress.js"
 import { filterRepositories, searchText } from "./repository-search.js";
 import { queuePreparing, queuedChangesLine, queueSummary } from "./queue-state.js";
 import { anchorRuntimeMarkup } from "./anchor-runtime.js";
+import { createSnapshotReceiver } from "./snapshot-delivery.js";
 
 initializeTheme();
 initializeLanguage();
@@ -638,7 +639,7 @@ function renderRepo(repo) {
     ? (repo.local_copy_preserved ? (repo.local_cleanup_pending ? t("queue.deletedCleanup") : repo.local_copy_status === "clean" ? t("queue.deletedClean") : repo.local_copy_status === "changed" ? t("queue.deletedChanged") : t("queue.deletedCheck")) : repo.recovery_pending && repo.local_cleanup_pending ? t("queue.archiveCleanup") : repo.recovery_pending ? t("queue.archive") : repo.local_cleanup_pending ? t("queue.cleanup") : t("queue.detached"))
     : (repo.conversion ? reconcileProgressLine(repo, t) : "") || (localProvisioning
       ? (state === "attention" ? t("queue.importAttention") : state === "offline" ? t("queue.importOffline") : importProgressLine(repo, t, bytes) || t("queue.importRunning"))
-    : (reconcileProgressLine(repo, t) || queuedChangesLine(repo, t, bytes) || (
+    : ((repo.change_storm ? t("queue.changeStorm") : "") || reconcileProgressLine(repo, t) || queuedChangesLine(repo, t, bytes) || (
       localUnavailable ? t("copy.localUnavailable")
       : localCheck ? t("copy.checking")
       : localPresent && (state === "offline" || repo.local_copy_waiting_connection) ? t("copy.waitingConnection")
@@ -1603,7 +1604,12 @@ async function invoke(button, action) {
   }
 }
 
-Events.On("filees:snapshot", (event) => render(event?.data ?? event));
+const receiveSnapshot = createSnapshotReceiver({
+  render,
+  acknowledge: revision => GUIService.AcknowledgeSnapshot(revision),
+  onError: error => console.error("FileES snapshot presentation failed", error),
+});
+Events.On("filees:snapshot", (event) => receiveSnapshot(event?.data ?? event));
 window.addEventListener("filees:language-changed", () => {
   if (currentSnapshot) render(currentSnapshot);
   if (selectedDeletedCopy) renderDeletedCopyDialog();
@@ -1932,7 +1938,7 @@ window.addEventListener("resize", () => {
 });
 
 try {
-  render(await GUIService.Snapshot());
+  receiveSnapshot(await GUIService.Snapshot());
 } catch (error) {
   console.error("Nie udało się pobrać projekcji FileES", error);
 }

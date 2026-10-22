@@ -79,6 +79,7 @@ type RepoState struct {
 	reservationReleaseFn     func(ctx context.Context, path, expectedToken string, confirmRisk bool) error
 	recoveryStatsFn          func() contract.RecoveryStats
 	workingCopySizeFn        func() (int64, bool)
+	changeStormFn            func() *contract.ChangeStormStatus
 	publishFn                func(ctx context.Context, comment string) (int64, error)
 	depthFn                  func(ctx context.Context, rel, depth string) error
 	adoptFn                  func(ctx context.Context, rel string, revision int64) error
@@ -96,6 +97,12 @@ type RepoState struct {
 	commitRecoveryApplyFn    func(context.Context, string, string) (*contract.CommitRecoveryApplyResult, error)
 	noticeListFn             func() ([]contract.Notice, error)
 	noticeAckFn              func(id string) error
+}
+
+func (rs *RepoState) SetChangeStormFunc(fn func() *contract.ChangeStormStatus) {
+	rs.mu.Lock()
+	rs.changeStormFn = fn
+	rs.mu.Unlock()
 }
 
 func (rs *RepoState) ServerID() string {
@@ -778,6 +785,7 @@ func (rs *RepoState) Snapshot() contract.RepoStatus {
 	recoveryStatsFn := rs.recoveryStatsFn
 	commitRecoveryRequiredFn := rs.commitRecoveryRequiredFn
 	workingCopySizeFn := rs.workingCopySizeFn
+	changeStormFn := rs.changeStormFn
 	anchorBlocksFn := rs.anchorBlocksFn
 	anchorDamageFn := rs.anchorDamageFn
 	anchorRuntimeFn := rs.anchorRuntimeFn
@@ -804,6 +812,10 @@ func (rs *RepoState) Snapshot() contract.RepoStatus {
 		commitRecoveryRequired = commitRecoveryRequiredFn()
 	}
 	workingCopyBytes, workingCopySizeKnown := int64(0), false
+	var changeStorm *contract.ChangeStormStatus
+	if attached && changeStormFn != nil {
+		changeStorm = changeStormFn()
+	}
 	if workingCopySizeFn != nil {
 		workingCopyBytes, workingCopySizeKnown = workingCopySizeFn()
 	}
@@ -822,6 +834,7 @@ func (rs *RepoState) Snapshot() contract.RepoStatus {
 	state = fileReleaseState(state, attached, wc)
 
 	snap := contract.RepoStatus{
+		ChangeStorm:            changeStorm,
 		WorkingCopyRecovery:    workingCopyRecovery,
 		AnchorRuntime:          anchorRuntime,
 		AnchorDownloadBlocks:   anchorBlocks,

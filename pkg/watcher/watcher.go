@@ -60,6 +60,7 @@ type Event struct {
 // Options control scanner behaviour
 // Times/intervals default to sane values if zero.
 type Options struct {
+	StormChanged       func()         // one invalidation per automatic hold/settling/resume transition
 	PublicationPending func() bool    // inhibit scans while a durable mutation is unresolved
 	WC                 string         // ABS root of working copy (must exist)
 	StatePath          string         // .filees/state/manifest.json
@@ -88,6 +89,10 @@ type Options struct {
 // Scanner performs shell-first periodic scans
 // BASELINING => PROMOTE => ACTIVE (per baseline.ok flag)
 type Scanner struct {
+	stormChanged       func()
+	storm              *changeStorm
+	scanComplete       bool       // guarded by scanMu; partial walks never count as quiet scans
+	scanActivity       int        // guarded by scanMu; detect large walks before delivery
 	scanMu             sync.Mutex // scan/hash/snapshot/ack/mutation; never held while delivering events
 	session            string
 	sequence           uint64
@@ -229,6 +234,7 @@ func NewScanner(opts Options) (*Scanner, error) {
 	backlogPath := filepath.Join(stateDir, "md5.backlog.json")
 
 	s := Scanner{
+		stormChanged:          opts.StormChanged,
 		requireRenameIdentity: opts.RequireRenameIdentity,
 		wc:                    wc,
 		statePath:             opts.StatePath,
@@ -256,6 +262,11 @@ func NewScanner(opts Options) (*Scanner, error) {
 		mode:                  modeBaselining,
 	}
 
+	storm, stormErr := newChangeStorm(filepath.Join(stateDir, "change-storm.json"))
+	if stormErr != nil {
+		return nil, stormErr
+	}
+	s.storm = storm
 	// try load state to determine mode
 	if s.exists(filepath.Join(wc, ".filees", "state", "baseline.ok")) {
 		// baseline requested but not promoted yet -> still baselining; commit.Service will drop the flag after promote
@@ -332,6 +343,11 @@ func (s *Scanner) WorkingCopySize() (int64, bool) {
 func (s *Scanner) SaveState(path string) error {
 	s.scanMu.Lock()
 	defer s.scanMu.Unlock()
+	// A failed/undrained durable queue must not become a new scanner baseline.
+	// Preserve the old manifest so a restart observes those paths again.
+	if s.storm != nil && !s.storm.checkpointAllowed() {
+		return nil
+	}
 	// Shutdown must not turn current unconfirmed observations into the durable
 	// baseline while a commit/release/tree coordinator owns its recovery.
 	if s.publicationPending != nil && s.publicationPending() {
@@ -387,18 +403,28 @@ func (s *Scanner) loop(ctx context.Context, out chan<- Event) {
 }
 
 func (s *Scanner) scanCycle(ctx context.Context, out chan<- Event) {
+	beforeStorm := s.stormPhase()
 	s.scanMu.Lock()
+	s.storm.start()
+	s.scanComplete = false
+	s.scanActivity = 0
 	s.sequence++
 	seq := s.sequence
 	var events []Event
 	s.scanCycleCollect(ctx, func(ev Event) { events = append(events, ev) })
+	complete := s.scanComplete && ctx.Err() == nil
+	s.storm.collected(len(events)) // hold BEFORE emitting any of this scan's events
 	s.scanMu.Unlock()
+	s.notifyStormTransition(beforeStorm)
 	// Publish only after the observed manifest has been swapped. A committer
 	// taking a snapshot must not deadlock against a full event channel.
 	for _, ev := range events {
 		ev.Session, ev.Sequence = s.session, seq
 		out <- ev
 	}
+	beforeStorm = s.stormPhase()
+	s.storm.complete(complete, len(events))
+	s.notifyStormTransition(beforeStorm)
 }
 
 func (s *Scanner) scanCycleCollect(ctx context.Context, out func(Event)) {
@@ -414,10 +440,13 @@ func (s *Scanner) scanCycleCollect(ctx context.Context, out func(Event)) {
 	var aCnt, mCnt, dCnt, igCnt, md5Done, md5Skipped int
 	var backlogLen int
 	busy := s.isBusy()
+	s.scanComplete = !busy
 
 	if s.mode == modeBaselining {
 		// Build manifest.tmp silently
-		_ = s.reloadIgnores()
+		if err := s.reloadIgnores(); err != nil {
+			s.scanComplete = false
+		}
 		stateDir := filepath.Dir(s.statePath)
 		tmpPath := filepath.Join(stateDir, "manifest.tmp")
 		mp := s.scanTreeEmit(ctx, &aCnt, &mCnt, &dCnt, &igCnt, &md5Done, &md5Skipped, false, out, busy)
@@ -430,9 +459,13 @@ func (s *Scanner) scanCycleCollect(ctx context.Context, out func(Event)) {
 			_ = os.MkdirAll(filepath.Dir(s.statePath), 0o755)
 		}
 		if err := os.Rename(tmpPath, s.statePath); err == nil {
-			_ = s.LoadState(s.statePath)
+			if err := s.LoadState(s.statePath); err != nil {
+				s.scanComplete = false
+			}
 			s.mode = modeActive
 			s.lg.Infof("baseline complete — switching to active mode (%d entries)", len(mp))
+		} else {
+			s.scanComplete = false
 		}
 	} else { // ACTIVE
 		if busy {
@@ -446,7 +479,9 @@ func (s *Scanner) scanCycleCollect(ctx context.Context, out func(Event)) {
 				return
 			}
 		}
-		_ = s.reloadIgnores()
+		if err := s.reloadIgnores(); err != nil {
+			s.scanComplete = false
+		}
 		mp := s.scanTreeEmit(ctx, &aCnt, &mCnt, &dCnt, &igCnt, &md5Done, &md5Skipped, true, out, false)
 		// Swap in-memory state; apply worker MD5s that arrived during the scan walk.
 		// backlogLen is snapped here so the log read doesn't race with the worker.
@@ -466,6 +501,7 @@ func (s *Scanner) scanCycleCollect(ctx context.Context, out func(Event)) {
 		// persist backlog best-effort
 		_ = s.saveBacklog()
 		if err := s.checkpointIdentities(mp); err != nil {
+			s.scanComplete = false
 			s.lg.Warnf("identity checkpoint failed: %v", err)
 		}
 	}
@@ -520,6 +556,7 @@ func (s *Scanner) scanTreeEmit(ctx context.Context, aCnt, mCnt, dCnt, igCnt, md5
 
 	walkFn := func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
+			s.scanComplete = false
 			s.lg.Warnf("walk error: %s: %v", path, err)
 			return nil
 		}
@@ -576,6 +613,7 @@ func (s *Scanner) scanTreeEmit(ctx context.Context, aCnt, mCnt, dCnt, igCnt, md5
 		// gather info
 		info, ierr := d.Info()
 		if ierr != nil {
+			s.scanComplete = false
 			s.lg.Warnf("stat error: %s: %v", path, ierr)
 			return nil
 		}
@@ -617,6 +655,7 @@ func (s *Scanner) scanTreeEmit(ctx context.Context, aCnt, mCnt, dCnt, igCnt, md5
 		// decide events
 		if emit {
 			if !had {
+				s.observeScanChange()
 				// compute MD5 for rename detection (best-effort, within budget)
 				if s.useMD5 && !isDir && m.Size <= s.md5Cutoff && md5BytesBudget > 0 && time.Now().Before(budgetDeadline) {
 					if sum, readB, herr := md5FileBudgeted(path, md5BytesBudget); herr == nil {
@@ -629,6 +668,7 @@ func (s *Scanner) scanTreeEmit(ctx context.Context, aCnt, mCnt, dCnt, igCnt, md5
 				newFiles = append(newFiles, pendingAdd{pathAbs(path), rel, isDir, m})
 			} else {
 				if _, wasMissing := s.missingSince[rel]; wasMissing {
+					s.observeScanChange()
 					// A path returning during deletion debounce must be announced
 					// again. Its earlier Added event may already have been cancelled
 					// by the commit layer when the path disappeared.
@@ -674,6 +714,7 @@ func (s *Scanner) scanTreeEmit(ctx context.Context, aCnt, mCnt, dCnt, igCnt, md5
 					curr[rel] = m // update curr with any newly computed or preserved MD5
 				}
 				if changed {
+					s.observeScanChange()
 					out(Event{Path: pathAbs(path), Rel: rel, Type: EntryFile, Op: Modified})
 					*mCnt++
 				}
@@ -699,7 +740,12 @@ func (s *Scanner) scanTreeEmit(ctx context.Context, aCnt, mCnt, dCnt, igCnt, md5
 		return nil
 	}
 
-	_ = filepath.WalkDir(s.wc, walkFn)
+	if err := filepath.WalkDir(s.wc, walkFn); err != nil {
+		s.scanComplete = false
+	}
+	if ctx.Err() != nil {
+		s.scanComplete = false
+	}
 
 	// rename detection + Added/Renamed event emission (active mode only)
 	if emit && len(newFiles) > 0 {

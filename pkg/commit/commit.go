@@ -78,6 +78,12 @@ func (r *Rules) effectiveInterval(totalBytes int64) time.Duration {
 
 // Service wires events → staging → svn → tickets, respecting runtime gates.
 type Service struct {
+	// A scanner-owned per-folder storm fence. Does not stop observation,
+	// passport renewal or recovery of an already attempted transaction.
+	SyncHeld         func() bool
+	OnQueueRestored  func(int)
+	OnEventsAccepted func(int)
+	stormUnaccepted  int // wcOpMu; includes events waiting for a successful cache save
 	// Canonical recovery is provided by the attachment lifecycle, not SVN
 	// writer retirement. Accept persists a decision before that lifecycle stops
 	// the scanner/passports and reconstructs the WC. Both run under wcOpMu.
@@ -558,6 +564,9 @@ func (s *Service) Run(ctx context.Context, repoID, wc string, events <-chan watc
 	}
 
 	window := s.Rules.Window
+	if s.OnQueueRestored != nil {
+		s.OnQueueRestored(len(s.staging))
+	}
 	if window <= 0 {
 		window = 30 * time.Second
 	}
@@ -783,6 +792,9 @@ func (s *Service) shutdownDrain(wc string) {
 		return
 	}
 	s.saveCache()
+	if s.SyncHeld != nil && s.SyncHeld() {
+		return
+	}
 	if HasPendingLocalMutation(wc) {
 		return // Preserve queued edits; recovery alone may clear the fence.
 	}
@@ -852,6 +864,9 @@ func (s *Service) pollOnce(ctx context.Context, wc, headRevPath string) {
 		// recoverCommit journals HOLD once per cause, with periodic reminders.
 		return
 	}
+	if s.SyncHeld != nil && s.SyncHeld() {
+		return
+	}
 	// A watcher also observes files materialized by update. Reconcile locally
 	// even at unchanged HEAD/offline, without waiting for the publish debounce.
 	s.reconcileCleanPending(ctx, wc)
@@ -900,6 +915,9 @@ func (s *Service) pollOnce(ctx context.Context, wc, headRevPath string) {
 	if err := CheckAnchorIntegrity(wc, []string{"."}); err != nil {
 		s.Logger.Warnf("poll update held: %v", err)
 		return // Preserve the initial-delivery evidence and every local edit.
+	}
+	if s.SyncHeld != nil && s.SyncHeld() {
+		return
 	}
 	done := s.setOperation("sync")
 	defer done()
@@ -1216,7 +1234,11 @@ func (s *Service) tryCommitMode(ctx context.Context, wc string, force bool) erro
 	defer release()
 	s.wcOpMu.Lock()
 	defer s.wcOpMu.Unlock()
-	return s.tryCommitLocked(ctx, wc, force)
+	err = s.tryCommitLocked(ctx, wc, force)
+	if errors.Is(err, runtime.ErrSyncPaused) {
+		return nil
+	}
+	return err
 }
 
 // Caller holds publication admission and wcOpMu. The shout comment cannot be
@@ -1233,6 +1255,9 @@ func (s *Service) tryCommitLocked(ctx context.Context, wc string, force bool) er
 	}
 	if found, err := s.recoverCommit(ctx, wc); found || err != nil {
 		return err
+	}
+	if s.SyncHeld != nil && s.SyncHeld() {
+		return runtime.ErrSyncPaused
 	}
 	if err := s.repairOrphanedScheduledMoves(ctx, wc); err != nil {
 		return err
@@ -1745,6 +1770,9 @@ func (s *Service) tryCommitLocked(ctx context.Context, wc string, force bool) er
 		}
 	}
 	endPublish := func() {}
+	if s.SyncHeld != nil && s.SyncHeld() {
+		return runtime.ErrSyncPaused
+	}
 	if s.BeginPublish != nil && len(protected) > 0 {
 		var beginErr error
 		endPublish, beginErr = s.BeginPublish(ctx, dedup(protected))

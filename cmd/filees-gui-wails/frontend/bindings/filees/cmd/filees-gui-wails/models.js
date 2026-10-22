@@ -1322,6 +1322,10 @@ export class RepoProjection {
              */
             this["current_operation"] = undefined;
         }
+        if (/** @type {any} */(false)) {
+            /** @type {{phase: string, since: string, changes: number, quiet_scans: number, pending_events: number, detail?: string} | undefined} */
+            this["change_storm"] = undefined;
+        }
         if (!("reservation_count" in $$source)) {
             /**
              * @member

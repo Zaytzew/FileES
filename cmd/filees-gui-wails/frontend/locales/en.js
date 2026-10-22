@@ -1,5 +1,6 @@
 // GUI presentation catalogue. Keep keys and named arguments aligned across languages.
 export default {
+  "queue.changeStorm": "Mass changes in progress — folder synchronization paused. It will resume automatically once changes settle.",
   "repoAction.convert_folder.label": "Convert to a virtual folder…",
   "repoAction.convert_folder.description": "Keep ignored data locally and replace repository files with on-demand placeholders.",
   "repoAction.retry_conversion.label": "Resume conversion…",

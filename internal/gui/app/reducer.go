@@ -316,6 +316,7 @@ func (s appState) viewModel() ViewModel {
 			LastSyncAt:             snap.LastSyncAt,
 			LastCommitAt:           snap.LastCommitAt,
 			CurrentOp:              snap.CurrentOperation,
+			ChangeStorm:            snap.ChangeStorm,
 			ReservationCount:       s.repoReservations[reservationKey(sum.ServerID, sum.ID)],
 			Cycle:                  snap.Cycle,
 			ServerDeleted:          sum.ServerDeleted, LocalCleanupPending: sum.LocalCleanupPending,

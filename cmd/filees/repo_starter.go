@@ -265,6 +265,10 @@ func recoverReadWriteWorkingCopy(ctx context.Context, svn client.Client, wc stri
 		logger.Infof("startup update deferred: durable local operation recovery pending")
 		return false
 	}
+	if service.SyncHeld != nil && service.SyncHeld() {
+		logger.Infof("startup update deferred: mass changes are still settling")
+		return false
+	}
 	if _, err := os.Stat(filepath.Join(wc, ".svn")); err != nil {
 		return false
 	}
@@ -429,12 +433,18 @@ func startReadWrite(ctx context.Context, runtimeRepo repoRuntime, svn client.Cli
 		_ = os.Remove(baselineOK)
 	}
 	wopts, latency := buildWatcherOptions(repo, manifest, busyPath)
+	wopts.StormChanged = func() { runtimeRepo.state.EmitEvent(contract.EvActivityChanged, nil) }
 	wopts.PublicationPending = func() bool { return commit.HasUnresolvedCommit(wc) || commit.HasPendingLocalMutation(wc) }
 	scanner, err := watcher.NewScanner(wopts)
 	if err != nil {
 		return nil, err
 	}
 	runtimeRepo.state.SetWorkingCopySizeFunc(scanner.WorkingCopySize)
+	runtimeRepo.state.SetChangeStormFunc(scanner.ChangeStormStatus)
+	// Close the restart window BEFORE startup update or policy migration, not
+	// only after the publication loop restores its own durable staging map.
+	pending := runtimeRepo.state.Snapshot().Pending
+	scanner.RestoreStormBacklog(pending.Added + pending.Modified + pending.Deleted + pending.Renamed + pending.RenameUncertain)
 	sizeFuncWired := true
 	rules := buildCommitRules(repo, latency)
 	sink, err := openRepoErrorSink(filepath.Join(logsDir, "errors.jsonl"), "commit:"+repo.ID)
@@ -443,6 +453,9 @@ func startReadWrite(ctx context.Context, runtimeRepo repoRuntime, svn client.Cli
 		sink = nil
 	}
 	service := buildCommitService(repo, svn, rules, deps.gate, deps.mutex, clientUUID, sink, deps.ipc, runtimeRepo.state, manager, deps.activity)
+	service.SyncHeld = scanner.ChangeStormPaused
+	service.OnQueueRestored = scanner.RestoreStormBacklog
+	service.OnEventsAccepted = scanner.AcceptStormEvents
 	if repo.Anchor && deps.anchorMergeRevision != nil {
 		service.AnchorMergeRevision = func() (int64, error) { return deps.anchorMergeRevision(repo) }
 	}
@@ -483,7 +496,7 @@ func startReadWrite(ctx context.Context, runtimeRepo repoRuntime, svn client.Cli
 		service.ReconcileStandingConflicts(ctx, wc)
 	}
 	migrationDeferred := true
-	if !commit.HasPendingLocalMutation(wc) {
+	if !commit.HasPendingLocalMutation(wc) && !scanner.ChangeStormPaused() {
 		migrationDeferred = applyEditingPolicyMigration(ctx, repo, svn, wc, stateDir, clientUUID, manager != nil, sink, logger)
 	}
 	// A deferred migration is retried after each confirmed publication rather
@@ -579,6 +592,7 @@ func startReadWrite(ctx context.Context, runtimeRepo repoRuntime, svn client.Cli
 	defer func() {
 		if sizeFuncWired {
 			runtimeRepo.state.SetWorkingCopySizeFunc(nil)
+			runtimeRepo.state.SetChangeStormFunc(nil)
 			runtimeRepo.state.SetRenameUnportableFunc(nil)
 		}
 		if lockFuncsWired {
@@ -646,6 +660,7 @@ func startReadWrite(ctx context.Context, runtimeRepo repoRuntime, svn client.Cli
 	}, func(cleanupCtx context.Context) error {
 		var first error
 		runtimeRepo.state.SetWorkingCopySizeFunc(nil)
+		runtimeRepo.state.SetChangeStormFunc(nil)
 		runtimeRepo.state.SetRenameUnportableFunc(nil)
 		runtimeRepo.state.SetLockFuncs(nil, nil)
 		runtimeRepo.state.SetReservationReleaseFunc(nil)

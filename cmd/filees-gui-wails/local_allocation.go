@@ -73,11 +73,8 @@ func (service *GUIService) allocationChanged() {
 	applyLocalAllocation(&next, service.localAllocation)
 	next.Revision++
 	service.snapshot = next
-	emitter := service.emitter
 	service.mu.Unlock()
-	if emitter != nil {
-		emitter.Emit(snapshotEvent, next)
-	}
+	service.emitSnapshot()
 }
 
 // No path-taking Wails method is exposed. Roots come only from daemon facts.

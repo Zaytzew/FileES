@@ -129,6 +129,12 @@ func (m *Manager) resumePending(ctx context.Context, p Passport) (Passport, stri
 				// this exact ticket, not guessed the outcome of a later SVN lock.
 				return p, "", m.retirePending(p, err)
 			}
+			if i.Ticket != nil && controlclient.IsRefusedPreparation(err, *i.Ticket) {
+				// A bound refusal is not a transient lost reply. Persist the closing
+				// direction, settle any execution and cancel the exact preparation
+				// before retirement. Never keep replaying it until the new TTL.
+				return m.cancelPendingWithCause(ctx, p, err)
+			}
 			return p, "", err
 		}
 		// Expiry during control IO must not turn an unsent acquisition into
@@ -237,6 +243,10 @@ func (m *Manager) retirePending(p Passport, cause error) error {
 }
 
 func (m *Manager) cancelPending(ctx context.Context, p Passport) (Passport, string, error) {
+	return m.cancelPendingWithCause(ctx, p, errcat.New(errcat.KeyPassportAborted, nil, nil))
+}
+
+func (m *Manager) cancelPendingWithCause(ctx context.Context, p Passport, cause error) (Passport, string, error) {
 	i := *p.Pending
 	if i.Stage != "prepare" && i.Stage != "canceling" {
 		return p, "", errcat.New(errcat.KeyPassportUncertain, nil, nil)
@@ -263,5 +273,5 @@ func (m *Manager) cancelPending(ctx context.Context, p Passport) (Passport, stri
 	if err := m.backend.(intentBackend).CancelLockIntent(ctx, p.Path, i); err != nil {
 		return p, "", err
 	}
-	return p, "", m.retirePending(p, errcat.New(errcat.KeyPassportAborted, nil, nil))
+	return p, "", m.retirePending(p, cause)
 }

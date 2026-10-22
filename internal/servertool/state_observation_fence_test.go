@@ -75,7 +75,7 @@ func TestReservationBatchRejectsMutationBetweenItems(t *testing.T) {
 	reads := 0
 	raw, err := reservationBatchWith(t.Context(), c, v.ClientID, req, func(ctx context.Context, id string) (reservationv1.Result, error) {
 		reads++
-		if reads == 2 {
+		if reads%2 == 0 {
 			if err := (storagewatch.Gate{Root: c.Activation.Root}).WithWriter(ctx, func() error { return nil }); err != nil {
 				t.Fatal(err)
 			}

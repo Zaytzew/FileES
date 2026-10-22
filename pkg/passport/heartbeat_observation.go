@@ -21,7 +21,7 @@ func (m *Manager) heartbeatInspector(ctx context.Context) func(Passport) (*Lock,
 		}
 		now := m.cfg.Now().UTC()
 		mutating := (!p.CloseAfter.IsZero() && !now.Before(p.CloseAfter)) ||
-			!now.Before(p.HardExpiresAt) || !now.Add(m.cfg.HeartbeatInterval).Before(p.ExpiresAt)
+			!now.Before(p.HardExpiresAt) || m.renewalDue(p, now)
 		if m.cfg.HeartbeatOwnership == nil || mutating {
 			return m.backend.Inspect(ctx, p.Path)
 		}

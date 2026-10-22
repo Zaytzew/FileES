@@ -29,6 +29,35 @@ func reservationBatch(configPath string, config serverconfig.Config, clientID st
 }
 
 func reservationBatchWith(ctx context.Context, config serverconfig.Config, clientID string, req reservationv1.BatchRequest, read func(context.Context, string) (reservationv1.Result, error)) ([]byte, error) {
+	// A cooperative writer can announce admission while waiting for our
+	// service-WC lock, invalidating an otherwise live page. Release that lock
+	// before a short backoff, then rebuild the WHOLE page and its authority.
+	// One SSH request, one original deadline, at most two additional attempts;
+	// never per-repository retries, partial ACKs or a cache-only fallback.
+	for attempt := 0; ; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if attempt > 0 {
+			timer := time.NewTimer(time.Duration(attempt) * 100 * time.Millisecond)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return nil, ctx.Err()
+			case <-timer.C:
+			}
+		}
+		raw, err := reservationBatchAttempt(ctx, config, clientID, req, read)
+		if err == nil {
+			return raw, nil
+		}
+		if !errors.Is(err, errStateObservationChanged) || attempt == 2 {
+			return nil, err
+		}
+	}
+}
+
+func reservationBatchAttempt(ctx context.Context, config serverconfig.Config, clientID string, req reservationv1.BatchRequest, read func(context.Context, string) (reservationv1.Result, error)) ([]byte, error) {
 	if err := req.Validate(); err != nil {
 		return nil, err
 	}

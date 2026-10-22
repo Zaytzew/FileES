@@ -16,18 +16,38 @@ type Exchanger interface {
 
 // Only a validated, request-bound terminal receipt produces this marker.
 // A transport error (even one carrying the same catalog code) is NOT proof.
-type abortedPreparation struct {
+type preparationFailure struct {
 	cause   error
 	request string
+	key     errcat.Key
 }
 
-func (e *abortedPreparation) Error() string { return e.cause.Error() }
-func (e *abortedPreparation) Unwrap() error { return e.cause }
+func (e *preparationFailure) Error() string { return e.cause.Error() }
+func (e *preparationFailure) Unwrap() error { return e.cause }
 
 func IsAbortedPreparation(err error, ticket control.Ticket) bool {
-	var receipt *abortedPreparation
+	return matchesPreparationFailure(err, ticket, errcat.KeyPassportAborted)
+}
+
+// IsRefusedPreparation recognizes only a validated refusal for this exact
+// preparation. It permits cancellation, NOT forgetting an uncertain intent or
+// acquiring a new lock. A transport/catalog error alone grants neither action.
+func IsRefusedPreparation(err error, ticket control.Ticket) bool {
+	return matchesPreparationFailure(err, ticket, errcat.KeyPassportDenied, errcat.KeyPassportStale)
+}
+
+func matchesPreparationFailure(err error, ticket control.Ticket, keys ...errcat.Key) bool {
+	var receipt *preparationFailure
 	raw, marshalErr := json.Marshal(ticket)
-	return marshalErr == nil && errors.As(err, &receipt) && receipt.request == string(raw)
+	if marshalErr != nil || !errors.As(err, &receipt) || receipt.request != string(raw) {
+		return false
+	}
+	for _, key := range keys {
+		if receipt.key == key {
+			return true
+		}
+	}
+	return false
 }
 
 // PreparePassportReplacement reuses the pinned control-v1 transport. The
@@ -61,12 +81,12 @@ func PreparePassportReplacement(ctx context.Context, transport Exchanger, ticket
 		spec, ok := errcat.ByPair(errcat.Code(result.Error.Code), errcat.Key(result.Error.Message))
 		if ok {
 			fault := errcat.Of(spec.Code, spec.Key, nil, nil)
-			if spec.Code == errcat.CodePassportAborted && spec.Key == errcat.KeyPassportAborted {
+			if spec.Key == errcat.KeyPassportAborted || spec.Key == errcat.KeyPassportDenied || spec.Key == errcat.KeyPassportStale {
 				raw, err := json.Marshal(ticket)
 				if err != nil {
 					return err
 				}
-				return &abortedPreparation{cause: fault, request: string(raw)}
+				return &preparationFailure{cause: fault, request: string(raw), key: spec.Key}
 			}
 			return fault
 		}

@@ -395,6 +395,15 @@ func (m *Manager) Heartbeat(ctx context.Context) error {
 			}
 			continue
 		}
+		// Inspection/control IO and preceding passports may consume time. Do not
+		// use the heartbeat's original clock to decide expiry or the new lease.
+		now = m.cfg.Now().UTC()
+		if b, ok := m.backend.(releaseReceiptBackend); ok && ((!p.CloseAfter.IsZero() && !now.Before(p.CloseAfter)) || !now.Before(p.HardExpiresAt)) {
+			if _, err := m.releaseWithReceipt(ctx, p, b); err != nil && first == nil {
+				first = err
+			}
+			continue
+		}
 		if !owns(p, info) {
 			p.State = StateLost
 			p.CloseAfter = time.Time{}
@@ -426,7 +435,7 @@ func (m *Manager) Heartbeat(ctx context.Context) error {
 			m.passports[path] = p
 			continue
 		}
-		if now.Add(m.cfg.HeartbeatInterval).Before(p.ExpiresAt) {
+		if !m.renewalDue(p, now) {
 			continue
 		}
 		expires := minTime(now.Add(m.cfg.TTL), p.HardExpiresAt)
@@ -463,7 +472,7 @@ func (m *Manager) Heartbeat(ctx context.Context) error {
 }
 
 func (m *Manager) Run(ctx context.Context) {
-	ticker := time.NewTicker(m.cfg.HeartbeatInterval)
+	ticker := time.NewTicker(m.heartbeatPeriod())
 	defer ticker.Stop()
 	for {
 		select {

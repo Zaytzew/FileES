@@ -18,6 +18,7 @@ import (
 	"time"
 	"unsafe"
 
+	"filees/internal/trash"
 	"filees/pkg/client"
 	"filees/pkg/commit"
 	contract "filees/pkg/contract/v1"
@@ -43,6 +44,34 @@ func deleteProbePlaceholder(file string) error {
 	defer windows.CloseHandle(h)
 	disposition := int32(1)
 	return windows.SetFileInformationByHandle(h, windows.FileDispositionInfo, (*byte)(unsafe.Pointer(&disposition)), uint32(unsafe.Sizeof(disposition)))
+}
+
+// Equivalent Shell delete request for one multi-selection, confined by the
+// caller to synthetic t.TempDir files. No fallback to direct DeleteFile.
+func deleteProbeShellSelection(paths ...string) error {
+	var from []uint16
+	for _, path := range paths {
+		wide, err := windows.UTF16FromString(path)
+		if err != nil {
+			return err
+		}
+		from = append(from, wide...)
+	}
+	from = append(from, 0)
+	op := struct {
+		hwnd     uintptr
+		function uint32
+		from, to *uint16
+		flags    uint16
+		aborted  int32
+		mappings uintptr
+		title    *uint16
+	}{function: 3, from: &from[0], flags: 0x0040 | 0x0010 | 0x0004 | 0x0400 | 0x4000}
+	code, _, _ := windows.NewLazySystemDLL("shell32.dll").NewProc("SHFileOperationW").Call(uintptr(unsafe.Pointer(&op)))
+	if code != 0 || op.aborted != 0 {
+		return fmt.Errorf("Shell selection delete: code=0x%x aborted=%d", code, op.aborted)
+	}
+	return nil
 }
 
 type anchorDeleteProbeClient struct {
@@ -109,9 +138,12 @@ func (c *anchorDeleteProbeClient) LocalFileDeletePreflight(ctx context.Context, 
 // real Cloud Filter callbacks. Only the network authority is substituted with
 // a disposable file:// repository; no owner's point or running pair is touched.
 func TestAnchorFileDeleteCoordinatorNativeEndToEnd(t *testing.T) {
-	for _, scenario := range []string{"virtual", "metadata", "stale-nonresident", "stale-metadata", "stale-own-lock", "stale-changed", "foreign-lock", "reply", "stage", "ack", "recreated", "read-only"} {
+	for _, scenario := range []string{"virtual", "shell-series", "shell-selection", "metadata", "stale-nonresident", "stale-metadata", "stale-own-lock", "stale-changed", "foreign-lock", "reply", "stage", "ack", "recreated", "read-only"} {
 		t.Run(scenario, func(t *testing.T) {
 			selected := "gone 新.txt"
+			if strings.HasPrefix(scenario, "shell-") {
+				selected = "gone 新.pdf"
+			}
 			if strings.HasPrefix(scenario, "stale-") || scenario == "foreign-lock" {
 				selected = "fin.dwg"
 			}
@@ -310,6 +342,10 @@ func TestAnchorFileDeleteCoordinatorNativeEndToEnd(t *testing.T) {
 			}
 			if strings.HasPrefix(scenario, "stale-") || scenario == "foreign-lock" {
 				err = deleteProbePlaceholder(filepath.Join(point, selected))
+			} else if scenario == "shell-series" {
+				err = trash.Move(filepath.Join(point, selected))
+			} else if scenario == "shell-selection" {
+				err = deleteProbeShellSelection(filepath.Join(point, selected), filepath.Join(point, "stay.txt"))
 			} else {
 				err = os.Remove(filepath.Join(point, selected))
 			}
@@ -343,6 +379,28 @@ func TestAnchorFileDeleteCoordinatorNativeEndToEnd(t *testing.T) {
 			}
 			if err != nil {
 				t.Fatal("OS delete", err)
+			}
+			if strings.HasPrefix(scenario, "shell-") {
+				// The Shell submits the next item before the previous deletion
+				// has necessarily finished SVN reconciliation and retirement.
+				if scenario == "shell-series" {
+					if err := trash.Move(filepath.Join(point, "stay.txt")); err != nil {
+						t.Fatal("next Shell delete before retirement", err)
+					}
+				}
+				waitFor(t, 30*time.Second, "Shell series retired", func() bool {
+					return reader.deleteSends.Load() == 2 && !commit.HasPendingRemoteFileDelete(point)
+				})
+				if reader.fetches.Load() != beforeFetches {
+					t.Fatal("Shell deletion downloaded remote bytes", reader.fetches.Load(), beforeFetches)
+				}
+				for _, rel := range []string{selected, "stay.txt"} {
+					history, err := exec.Command(cli, "cat", "-r", "1", uri+"/"+url.PathEscape(rel)+"@1").Output()
+					if err != nil || string(history) != "original bytes" {
+						t.Fatal("Time Machine history lost", rel, err)
+					}
+				}
+				return
 			}
 			waitFor(t, 15*time.Second, "one remote send", func() bool { return reader.deleteSends.Load() == 1 })
 			if scenario == "reply" || scenario == "stage" || scenario == "ack" || scenario == "recreated" {

@@ -46,6 +46,17 @@ type anchorDeleteTransport struct {
 	cb                                anchorDeleteCallback
 	approved, acked, failed, finished bool
 	completion                        *anchorDeleteCallback
+	queued                            []anchorQueuedDelete
+	queueRunning                      bool
+	changed                           chan struct{}
+}
+
+const anchorDeleteQueueLimit = 16
+
+type anchorQueuedDelete struct {
+	token    string
+	cb       anchorDeleteCallback
+	deadline time.Time // Includes waiting: never approve after the helper gave up.
 }
 
 var errAnchorDeleteNotPrepared = errors.New("file deletion refused before durable preparation")
@@ -57,13 +68,19 @@ func (d *anchorDeleteTransport) rearmLocked() {
 	d.token, d.cb = "", anchorDeleteCallback{}
 	d.approved, d.acked, d.failed, d.finished = false, false, false, false
 	d.completion = nil
+	d.signalLocked()
+}
+
+func (d *anchorDeleteTransport) signalLocked() {
+	close(d.changed)
+	d.changed = make(chan struct{})
 }
 
 func newAnchorDeleteTransport(ctx context.Context, prepare, complete func(context.Context, anchorDeleteCallback) error, timeout time.Duration, work func(func()), send func(string)) *anchorDeleteTransport {
 	if timeout <= 0 || timeout > 8*time.Second {
 		timeout = 8 * time.Second
 	}
-	return &anchorDeleteTransport{ctx: ctx, session: uuid.NewString(), prepare: prepare, complete: complete, timeout: timeout, work: work, send: send}
+	return &anchorDeleteTransport{ctx: ctx, session: uuid.NewString(), prepare: prepare, complete: complete, timeout: timeout, work: work, send: send, changed: make(chan struct{})}
 }
 
 func anchorDeleteToken(s string) bool {
@@ -124,6 +141,7 @@ func (d *anchorDeleteTransport) receive(line string) {
 		}
 		if f[2] != hresultOK {
 			d.failed = true
+			d.signalLocked()
 			return
 		}
 		d.acked = true
@@ -149,7 +167,7 @@ func (d *anchorDeleteTransport) receive(line string) {
 		d.finishLocked()
 		return
 	}
-	if !valid || d.prepare == nil || d.complete == nil || d.ctx.Err() != nil || d.token != "" {
+	if !valid || d.prepare == nil || d.complete == nil || d.ctx.Err() != nil {
 		// Even a malformed frame can only receive a typed refusal, never a
 		// fetch answer or an echoed pathname used as a grant.
 		if anchorDeleteToken(token) {
@@ -157,19 +175,84 @@ func (d *anchorDeleteTransport) receive(line string) {
 		}
 		return
 	}
+	deadline := time.Now().Add(d.timeout)
+	if d.token != "" || len(d.queued) != 0 {
+		// Windows can submit the next selected file immediately after its
+		// preceding delete completes, before SVN reconciliation retires it.
+		// Wait boundedly, not by blocking stdout (ACKs/fetches use this pipe).
+		duplicate := token == d.token
+		for _, pending := range d.queued {
+			duplicate = duplicate || pending.token == token
+		}
+		if !d.rearm || d.failed || duplicate || len(d.queued) >= anchorDeleteQueueLimit {
+			d.send("delete-deny\t" + token + "\t1")
+			return
+		}
+		d.queued = append(d.queued, anchorQueuedDelete{token, cb, deadline})
+		d.signalLocked()
+		if !d.queueRunning {
+			d.queueRunning = true
+			d.work(d.drainQueue)
+		}
+		return
+	}
 	cb.Session = d.session
 	d.token, d.cb = token, cb
-	d.work(func() { d.authorize(token, cb) })
+	d.work(func() { d.authorizeUntil(token, cb, deadline) })
 }
 
-func (d *anchorDeleteTransport) authorize(token string, cb anchorDeleteCallback) {
-	ctx, cancel := context.WithTimeout(d.ctx, d.timeout)
+// One queue worker per connection, at most sixteen metadata-only requests.
+// It cannot acknowledge/retire another operation or replay a timed-out gesture.
+func (d *anchorDeleteTransport) drainQueue() {
+	for {
+		d.mu.Lock()
+		if len(d.queued) == 0 {
+			d.queueRunning = false
+			d.mu.Unlock()
+			return
+		}
+		next := d.queued[0]
+		if d.ctx.Err() != nil || d.failed || !time.Now().Before(next.deadline) {
+			d.queued[0] = anchorQueuedDelete{}
+			d.queued = d.queued[1:]
+			d.send("delete-deny\t" + next.token + "\t1")
+			d.mu.Unlock()
+			continue
+		}
+		if d.token == "" {
+			d.queued[0] = anchorQueuedDelete{}
+			d.queued = d.queued[1:]
+			next.cb.Session = d.session
+			d.token, d.cb = next.token, next.cb
+			d.work(func() { d.authorizeUntil(next.token, next.cb, next.deadline) })
+		}
+		changed := d.changed
+		d.mu.Unlock()
+		timer := time.NewTimer(time.Until(next.deadline))
+		select {
+		case <-d.ctx.Done():
+		case <-changed:
+		case <-timer.C:
+		}
+		timer.Stop()
+	}
+}
+
+func (d *anchorDeleteTransport) authorizeUntil(token string, cb anchorDeleteCallback, deadline time.Time) {
+	ctx, cancel := context.WithDeadline(d.ctx, deadline)
 	defer cancel()
-	err := d.prepare(ctx, cb)
+	var err error
+	if err = ctx.Err(); err == nil {
+		err = d.prepare(ctx, cb)
+	} else {
+		// No preparation ran, so this expired gesture owns no durable intent.
+		err = errors.Join(err, errAnchorDeleteNotPrepared)
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if err != nil || ctx.Err() != nil {
 		d.failed = true
+		d.signalLocked()
 		d.send("delete-deny\t" + token + "\t1")
 		if d.rearm && errors.Is(err, errAnchorDeleteNotPrepared) {
 			d.rearmLocked()
@@ -195,6 +278,7 @@ func (d *anchorDeleteTransport) finishLocked() {
 		defer d.mu.Unlock()
 		if err != nil {
 			d.failed = true
+			d.signalLocked()
 		} else if d.rearm && d.ctx.Err() == nil {
 			d.rearmLocked()
 		}

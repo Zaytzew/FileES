@@ -66,6 +66,105 @@ func deleteBridgeFrame(kind, token string) string {
 	return fmt.Sprintf("%s\t%s\t1\t2\t3\t%s\t0\t%s\t\\root\\folder\\plik 新.bin\t123", kind, token, request, identity)
 }
 
+func TestAnchorDeleteTransportQueuesNextUntilRetirement(t *testing.T) {
+	answers := make(chan string, 8)
+	retiring, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	t.Cleanup(func() { once.Do(func() { close(release) }) })
+	var wg sync.WaitGroup
+	work := func(f func()) { wg.Add(1); go func() { defer wg.Done(); f() }() }
+	d := newAnchorDeleteTransport(t.Context(), func(context.Context, anchorDeleteCallback) error { return nil },
+		func(context.Context, anchorDeleteCallback) error { close(retiring); <-release; return nil },
+		time.Second, work, func(s string) { answers <- s })
+	d.rearm = true
+	d.receive(deleteBridgeFrame("delete-request", "1"))
+	if s := <-answers; s != "delete-allow\t1\t1" {
+		t.Fatal(s)
+	}
+	d.receive("delete-acked\t1\t" + hresultOK)
+	d.receive(deleteBridgeFrame("delete-complete", "0"))
+	<-retiring
+	d.receive(deleteBridgeFrame("delete-request", "2"))
+	d.receive(deleteBridgeFrame("delete-request", "3"))
+	select {
+	case s := <-answers:
+		t.Fatal("next explicit deletion refused before previous retirement", s)
+	case <-time.After(20 * time.Millisecond):
+	}
+	once.Do(func() { close(release) })
+	select {
+	case s := <-answers:
+		if s != "delete-allow\t2\t1" {
+			t.Fatal("FIFO order", s)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("next delete was not admitted after retirement")
+	}
+	// No completion for item 2: item 3 must expire, not fabricate retirement.
+	select {
+	case s := <-answers:
+		if s != "delete-deny\t3\t1" {
+			t.Fatal("unproven completion admitted next delete", s)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("queued callback did not expire")
+	}
+	wg.Wait()
+}
+
+func TestAnchorDeleteTransportQueueBoundCancellationAndFailedACK(t *testing.T) {
+	for _, failedACK := range []bool{false, true} {
+		t.Run(fmt.Sprint(failedACK), func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			answers := make(chan string, 64)
+			var prepared atomic.Int32
+			var wg sync.WaitGroup
+			work := func(f func()) { wg.Add(1); go func() { defer wg.Done(); f() }() }
+			d := newAnchorDeleteTransport(ctx, func(context.Context, anchorDeleteCallback) error {
+				prepared.Add(1)
+				return nil
+			}, func(context.Context, anchorDeleteCallback) error {
+				t.Error("no proven OS completion")
+				return nil
+			}, time.Second, work, func(s string) { answers <- s })
+			d.rearm = true
+			d.receive(deleteBridgeFrame("delete-request", "1"))
+			if s := <-answers; s != "delete-allow\t1\t1" {
+				t.Fatal(s)
+			}
+			for i := 2; i <= anchorDeleteQueueLimit+3; i++ {
+				d.receive(deleteBridgeFrame("delete-request", fmt.Sprint(i)))
+			}
+			d.mu.Lock()
+			queued := len(d.queued)
+			d.mu.Unlock()
+			if queued != anchorDeleteQueueLimit {
+				t.Fatal("unbounded queue", queued)
+			}
+			if failedACK {
+				d.receive("delete-acked\t1\t0x80070005")
+			} else {
+				cancel()
+			}
+			for range anchorDeleteQueueLimit + 2 {
+				select {
+				case s := <-answers:
+					if !strings.HasPrefix(s, "delete-deny\t") {
+						t.Fatal(s)
+					}
+				case <-time.After(time.Second):
+					t.Fatal("queued request not refused on cancellation/failed ACK")
+				}
+			}
+			wg.Wait()
+			if prepared.Load() != 1 {
+				t.Fatal("queued intent executed without retirement", prepared.Load())
+			}
+		})
+	}
+}
+
 func TestAnchorDeleteFrameStrictBinding(t *testing.T) {
 	good := deleteBridgeFrame("delete-request", "7")
 	_, cb, ok := parseAnchorDeleteFrame(good)

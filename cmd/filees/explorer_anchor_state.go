@@ -298,6 +298,24 @@ func (m *anchorManager) verifyLocalStateCandidates(ctx context.Context, record l
 			}
 			continue
 		}
+		// Verification may have completed before a provider/daemon interruption,
+		// leaving a full remote placeholder outside the sparse WC indefinitely.
+		// Retry the existing pinned, byte-preserving adoption before local ACK.
+		// Neither lifecycle nor status/writer mutex is held during this call.
+		if m.observerMustYield() {
+			return nil, commit.ErrLocalStatusBusy
+		}
+		adoptCtx, adoptCancel := context.WithTimeout(ctx, 2*time.Minute)
+		if m.lifecycle != nil {
+			err = m.anchorFetchAuthority(record)
+		}
+		if err == nil {
+			err = repo.Adopt(adoptCtx, rel, revision)
+		}
+		adoptCancel()
+		if err != nil {
+			return nil, err // Retry the same observer batch; never discard its work.
+		}
 		verified[rel] = true
 	}
 	return verified, nil

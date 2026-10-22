@@ -4,7 +4,54 @@ import (
 	"testing"
 
 	guiapp "filees/internal/gui/app"
+	"github.com/wailsapp/wails/v3/pkg/application"
 )
+
+// Exercise the actual EventManager, not a mock which accidentally defines
+// false as failure. Wails returns cancellation, not delivery success.
+func TestStormSnapshotDeliveryWithRealWailsEventManager(t *testing.T) {
+	host := application.New(application.Options{})
+	if cancelled := host.Event.Emit("filees:test-snapshot-semantics"); cancelled {
+		t.Fatal("ordinary Wails event unexpectedly cancelled")
+	}
+	s := newGUIService(nil)
+	e := &realWailsSnapshotEmitter{manager: host.Event}
+	s.attachEmitter(e)
+	for i := 1; i <= 10000; i++ {
+		s.onChange(guiapp.ViewModel{Connected: true, UptimeSec: int64(i)})
+	}
+	if e.calls != 1 {
+		t.Fatalf("real Wails received %d unacknowledged snapshots, want 1", e.calls)
+	}
+	if latest := s.Snapshot(); latest.Revision != 10000 || latest.UptimeSec != 10000 {
+		t.Fatalf("latest projection lost: revision=%d uptime=%d", latest.Revision, latest.UptimeSec)
+	}
+	s.AcknowledgeSnapshot(1)
+	if e.calls != 2 || e.last.Revision != 10000 {
+		t.Fatalf("ACK did not deliver latest view: calls=%d revision=%d", e.calls, e.last.Revision)
+	}
+	s.AcknowledgeSnapshot(1) // duplicate cannot release the latest view
+	s.onChange(guiapp.ViewModel{Connected: true, UptimeSec: 10001})
+	if e.calls != 2 {
+		t.Fatal("duplicate ACK released a newer view")
+	}
+	s.AcknowledgeSnapshot(10000)
+	if e.calls != 3 || e.last.Revision != 10001 {
+		t.Fatal("next valid ACK did not resume delivery")
+	}
+}
+
+type realWailsSnapshotEmitter struct {
+	manager *application.EventManager
+	calls   int
+	last    Snapshot
+}
+
+func (e *realWailsSnapshotEmitter) Emit(name string, data ...any) bool {
+	e.calls++
+	e.last = data[0].(Snapshot)
+	return e.manager.Emit(name, data...)
+}
 
 // A stopped/blank WebView never acknowledges. It must retain at most the
 // current snapshot and one outstanding transport message, not every update.
@@ -52,20 +99,20 @@ func TestStormSnapshotDeliveryAcknowledgesOnlyPresentation(t *testing.T) {
 	}
 }
 
-func TestStormSnapshotDeliveryRetriesRejectedEmit(t *testing.T) {
+func TestStormSnapshotDeliveryRetriesCancelledEmit(t *testing.T) {
 	s := newGUIService(nil)
-	e := &rejectSnapshotEmitter{}
+	e := &cancelSnapshotEmitter{}
 	s.attachEmitter(e)
 	s.onChange(guiapp.ViewModel{Connected: true})
 	s.onChange(guiapp.ViewModel{Connected: true})
 	if e.calls != 2 {
-		t.Fatal("rejected event retained the delivery slot")
+		t.Fatal("cancelled event retained the delivery slot")
 	}
 }
 
-type rejectSnapshotEmitter struct{ calls int }
+type cancelSnapshotEmitter struct{ calls int }
 
-func (e *rejectSnapshotEmitter) Emit(string, ...any) bool { e.calls++; return false }
+func (e *cancelSnapshotEmitter) Emit(string, ...any) bool { e.calls++; return true }
 
 type countingSnapshotEmitter struct {
 	calls int
@@ -77,5 +124,5 @@ func (e *countingSnapshotEmitter) Emit(name string, data ...any) bool {
 		e.calls++
 		e.last = data[0].(Snapshot)
 	}
-	return true
+	return false // Wails: not cancelled; the browser still owes an ACK.
 }

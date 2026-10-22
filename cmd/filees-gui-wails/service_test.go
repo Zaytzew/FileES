@@ -515,7 +515,7 @@ type recordingEmitter struct {
 func (emitter *recordingEmitter) Emit(name string, data ...any) bool {
 	emitter.name = name
 	emitter.data = data[0].(Snapshot)
-	return true
+	return false // Wails reports cancellation, not successful delivery.
 }
 
 func TestOnChangeStoresAndEmitsSameRevision(t *testing.T) {

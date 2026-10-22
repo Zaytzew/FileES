@@ -18,7 +18,9 @@ func (service *GUIService) emitSnapshot() {
 	}
 	service.presentationPending = true
 	service.presentationRevision = next.Revision
-	if !emitter.Emit(snapshotEvent, next) {
+	// Wails returns true when a hook CANCELLED the event, not when the
+	// renderer received it. An ordinary false must retain the slot until ACK.
+	if cancelled := emitter.Emit(snapshotEvent, next); cancelled {
 		service.presentationPending = false
 	}
 }

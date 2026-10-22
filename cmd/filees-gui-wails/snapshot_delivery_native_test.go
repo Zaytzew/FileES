@@ -1,0 +1,221 @@
+//go:build windows
+
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/w32"
+)
+
+// Opt-in, in a separate test process: exercises native WebView2, all seven
+// windows (including hidden receivers), large events and the shipping JS ACK
+// receiver. No daemon connection, activation, user files or installed EXE.
+// go test -c -tags production; FILEES_GUI_STORM_NATIVE_TEST=1 <test.exe>
+//
+//	-test.run=^TestStormSnapshotNativeWebViews$ -test.v -test.timeout=2m
+func TestStormSnapshotNativeWebViews(t *testing.T) {
+	if os.Getenv("FILEES_GUI_STORM_NATIVE_TEST") != "1" {
+		t.Skip("opt-in native WebView2 fixture; run alone in a separate process")
+	}
+	if application.Get() != nil {
+		t.Fatal("native fixture must run alone: another test already created the Wails application")
+	}
+	// testing runs tests in a new goroutine, not Wails' COM-initialised main
+	// goroutine. Own one STA thread for the entire native message loop.
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if hr := w32.CoInitializeEx(w32.COINIT_APARTMENTTHREADED); hr != 0 && hr != 1 {
+		t.Fatalf("initialise fixture COM apartment: %#x", hr)
+	}
+	defer w32.CoUninitialize()
+	ready := make(chan string, 16)
+	acks := make(chan uint64, 16)
+	failed := make(chan string, 16)
+	host := application.New(application.Options{
+		Name:    "FileES isolated storm fixture",
+		Windows: application.WindowsOptions{DisableQuitOnLastWindowClosed: true},
+		Assets: application.AssetOptions{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/snapshot-delivery.js" {
+				data, err := frontend.ReadFile("frontend/snapshot-delivery.js")
+				if err != nil {
+					http.Error(w, err.Error(), 500)
+					return
+				}
+				w.Header().Set("Content-Type", "text/javascript")
+				_, _ = w.Write(data)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = fmt.Fprint(w, nativeStormPage)
+		})},
+	})
+	s := newGUIService(nil)
+	e := &nativeStormEmitter{manager: host.Event}
+	s.attachEmitter(e)
+	host.Event.On("filees:test-native-ready", func(event *application.CustomEvent) {
+		if id, ok := event.Data.(string); ok {
+			select {
+			case ready <- id:
+			default:
+			}
+		}
+	})
+	host.Event.On("filees:test-native-error", func(event *application.CustomEvent) {
+		select {
+		case failed <- fmt.Sprint(event.Data):
+		default:
+		}
+	})
+	host.Event.On("filees:test-native-ack", func(event *application.CustomEvent) {
+		var revision uint64
+		if text, ok := event.Data.(string); !ok || json.Unmarshal([]byte(text), &revision) != nil {
+			select {
+			case failed <- "invalid native ACK":
+			default:
+			}
+			return
+		}
+		s.AcknowledgeSnapshot(revision)
+		select {
+		case acks <- revision:
+		default:
+		}
+	})
+	for i := 0; i < 7; i++ {
+		host.Window.NewWithOptions(application.WebviewWindowOptions{
+			Name: fmt.Sprintf("storm-fixture-%d", i), URL: fmt.Sprintf("/?window=%d", i),
+			Hidden: true, Width: 640, Height: 480,
+		})
+	}
+	result := make(chan error, 1)
+	go func() {
+		defer host.Quit()
+		finish := func(err error) { result <- err }
+		deadline := time.NewTimer(90 * time.Second)
+		defer deadline.Stop()
+		seen := map[string]bool{}
+		for len(seen) < 7 {
+			select {
+			case id := <-ready:
+				seen[id] = true
+			case err := <-failed:
+				finish(fmt.Errorf("WebView: %s", err))
+				return
+			case <-deadline.C:
+				finish(fmt.Errorf("only %d/7 WebViews ready", len(seen)))
+				return
+			}
+		}
+		t.Log("seven native WebViews ready; no daemon or user data attached")
+		// Force Wails' oversized event transport too, not only inline eval.
+		s.mu.Lock()
+		s.snapshot.ClientVersion = strings.Repeat("synthetic-fixture-", 16384)
+		s.mu.Unlock()
+		publish := func(revision uint64) {
+			s.mu.Lock()
+			s.snapshot.Revision = revision
+			s.mu.Unlock()
+			s.emitSnapshot()
+		}
+		for revision := uint64(1); revision <= 10000; revision++ {
+			publish(revision)
+		}
+		// Keep updating for 45 s while the real renderer deliberately withholds
+		// ACK. No timeout is allowed to release the native event slot.
+		ticker := time.NewTicker(10 * time.Millisecond)
+		defer ticker.Stop()
+		hold := time.NewTimer(45 * time.Second)
+		defer hold.Stop()
+		latest := uint64(10000)
+	blocked:
+		for {
+			select {
+			case <-ticker.C:
+				latest++
+				publish(latest)
+			case <-hold.C:
+				break blocked
+			case err := <-failed:
+				finish(fmt.Errorf("WebView: %s", err))
+				return
+			case <-deadline.C:
+				finish(fmt.Errorf("native fixture timeout"))
+				return
+			}
+		}
+		if calls := e.calls.Load(); calls != 1 {
+			finish(fmt.Errorf("%d native events without ACK, want 1", calls))
+			return
+		}
+		t.Logf("blocked renderer: %d updates, 1 native event; releasing ACK", latest)
+		host.Event.Emit("filees:test-native-release")
+		for {
+			select {
+			case revision := <-acks:
+				if revision == latest {
+					if calls := e.calls.Load(); calls != 2 {
+						finish(fmt.Errorf("%d events after recovery, want initial + latest", calls))
+						return
+					}
+					t.Logf("native JS rendered and acknowledged latest revision %d", latest)
+					finish(nil)
+					return
+				}
+			case err := <-failed:
+				finish(fmt.Errorf("WebView: %s", err))
+				return
+			case <-deadline.C:
+				finish(fmt.Errorf("native renderer did not resume"))
+				return
+			}
+		}
+	}()
+	if err := host.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+}
+
+type nativeStormEmitter struct {
+	manager *application.EventManager
+	calls   atomic.Uint64
+}
+
+func (e *nativeStormEmitter) Emit(name string, data ...any) bool {
+	e.calls.Add(1)
+	return e.manager.Emit(name, data...)
+}
+
+const nativeStormPage = `<!doctype html><meta charset="utf-8"><title>Isolated FileES storm fixture</title>
+<p id="state">Waiting for a synthetic snapshot; no daemon connection.</p>
+<script type="module">
+import {Events} from "/wails/runtime.js";
+import {createSnapshotReceiver} from "/snapshot-delivery.js";
+const id = new URLSearchParams(location.search).get("window");
+const report = error => Events.Emit("filees:test-native-error", String(error));
+window.addEventListener("error", event => report(event.message));
+if (id === "0") {
+  let release;
+  const blocked = new Promise(resolve => {release = resolve;});
+  Events.On("filees:test-native-release", release);
+  const receive = createSnapshotReceiver({
+    render: snapshot => {document.querySelector("#state").textContent = "Revision " + snapshot.revision;},
+    acknowledge: async revision => {await blocked; await Events.Emit("filees:test-native-ack", String(revision));},
+    onError: report,
+  });
+  Events.On("filees:snapshot", event => receive(event.data));
+}
+await Events.Emit("filees:test-native-ready", id);
+</script>`

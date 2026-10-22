@@ -4,7 +4,10 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -12,6 +15,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -19,7 +23,167 @@ import (
 	"filees/pkg/commit"
 	"filees/pkg/ipcserver"
 	"filees/pkg/localrepo"
+	"filees/pkg/talk"
 )
+
+// Lost post-validation completion must be recovered by the regular metadata
+// observer, not require another explicit download or disable the commit fence.
+func TestAnchorObserverRecoversVerifiedUnadoptedDownload(t *testing.T) {
+	for _, tc := range []struct{ legacy, edited, held, busy bool }{
+		{}, {legacy: true}, {edited: true}, {held: true}, {busy: true},
+	} {
+		t.Run(fmt.Sprintf("legacy=%v/edited=%v/held=%v/busy=%v", tc.legacy, tc.edited, tc.held, tc.busy), func(t *testing.T) {
+			root := t.TempDir()
+			cli, admin, native := probeTool(t, "FILEES_PROBE_SVN"), probeTool(t, "FILEES_PROBE_SVNADMIN"), probeTool(t, "FILEES_SVN_PROBE")
+			repo, source, point := filepath.Join(root, "repo"), filepath.Join(root, "source"), filepath.Join(root, "point")
+			probeRun(t, root, admin, "create", repo)
+			if err := os.MkdirAll(filepath.Join(source, "folder"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			data := []byte("verified bytes; never overwrite")
+			content := filepath.Join(source, "folder", "doc.txt")
+			if err := os.WriteFile(content, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			uri := (&url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(repo)}).String()
+			probeRun(t, root, cli, "import", "-q", "-m", "verified orphan fixture", source, uri)
+			probeRun(t, root, cli, "checkout", "-q", "--depth", "empty", uri, point)
+			if err := os.Mkdir(filepath.Join(point, ".filees"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			rel := "folder/doc.txt"
+			identity, _ := anchorRemoteIdentity(rel, 1, int64(len(data)))
+			if tc.legacy {
+				identity = rel
+				seed, _ := json.Marshal(anchorSeed{Schema: anchorSeedSchema, Revision: 1, Files: 1, Dirs: 1})
+				if err := os.WriteFile(anchorSeedPath(point), seed, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			p := newLocalStateProbeWithSetup(t, point, content, "d\t0\tfolder\tfolder\n", func(pre *anchorManager) {
+				answer, err := pre.call(t.Context(), fmt.Sprintf("f\t%d\t%s\tdoc.txt\n", len(data), identity), "placeholders", "--root", point, "--rel", "folder")
+				if err != nil || !answer.OK {
+					t.Fatal(answer, err)
+				}
+			})
+			svn := client.New(client.Options{SvnPath: cli, NativeSVNPath: native, Timeout: time.Minute})
+			service := &commit.Service{Cli: svn, Anchor: true, RepoURL: uri}
+			service.BindWorkingCopy("fixture", point)
+			server := ipcserver.New("unused")
+			state := server.RegisterRepoAccess("fixture", uri, point, "server", "rw")
+			intent := &sync.Mutex{}
+			adoptions := 0
+			state.SetAdoptFunc(func(ctx context.Context, path string, rev int64) error {
+				if !intent.TryLock() {
+					t.Fatal("observer adoption holds lifecycle mutex")
+				}
+				intent.Unlock()
+				adoptions++
+				if tc.busy && adoptions == 1 {
+					return commit.ErrLocalStatusBusy
+				}
+				return service.AdoptPath(ctx, point, path, rev)
+			})
+			state.SetLocalStatusFunc(func(ctx context.Context, paths []string, confirm func([]client.StatusEntry) error) error {
+				return service.WithLocalStatus(ctx, point, paths, confirm)
+			})
+			m := &anchorManager{helper: p.helper, repos: server.RepoState, localIntentMu: intent, newSVN: func(string) (client.Client, error) { return svn, nil }}
+			record := localrepo.Record{ServerID: "server", RepoID: "fixture", RepoURL: uri, LocalPath: point}
+			if answer, err := m.call(t.Context(), "", "hydrate", "--root", point, "--rel", rel); err != nil || !answer.OK {
+				t.Fatal(answer, err)
+			}
+			if err := m.verifyAnchorIntegrity(t.Context(), record, identity, 1); err != nil {
+				t.Fatal(err)
+			}
+			proof, err := commit.ReadAnchorIntegrity(point, rel)
+			if err != nil || proof.Phase != "verified" {
+				t.Fatal("no verified receipt", proof, err)
+			}
+			before, err := svn.Status(t.Context(), point, []string{rel})
+			if err != nil || len(before) != 1 || before[0].Item != "unversioned" {
+				t.Fatal("fixture already adopted", before, err)
+			}
+			// Replace only the fixture provider with the real daemon bridge so
+			// the test also proves the final guarded state-set ACK, not just SVN.
+			p.stop()
+			bridgeCtx, bridgeCancel := context.WithCancel(t.Context())
+			streams, err := startAnchorHelper(bridgeCtx, p.helper, point)
+			if err != nil {
+				bridgeCancel()
+				t.Fatal(err)
+			}
+			connected := make(chan struct{})
+			bridge := &anchorBridge{root: point, retainLocal: true, log: talk.With("orphan-fixture"), onConnected: func(context.Context) { close(connected) }}
+			bridge.materialize = func(context.Context, string) (string, int64, error) {
+				t.Error("fully resident orphan unexpectedly refetched")
+				return "", 0, errors.New("unexpected fetch")
+			}
+			done := make(chan error, 1)
+			go func() { done <- bridge.serve(bridgeCtx, streams) }()
+			t.Cleanup(func() { bridgeCancel(); streams.abort(); <-done })
+			select {
+			case <-connected:
+			case <-time.After(5 * time.Second):
+				t.Fatal("fixture bridge not connected")
+			}
+			want := data
+			if tc.edited || tc.held {
+				want = bytes.Clone(data)
+				want[0] ^= 1
+				if err := os.WriteFile(filepath.Join(point, filepath.FromSlash(rel)), want, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.held {
+				// Simulate a new transfer whose changed bytes have NOT passed read-back.
+				if err := commit.BeginAnchorIntegrity(point, &proof, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cursor := ""
+			if tc.busy {
+				if err := m.refreshLocalStates(t.Context(), record, bridge, &cursor); !errors.Is(err, commit.ErrLocalStatusBusy) {
+					t.Fatal("busy adoption not retained", err)
+				}
+			}
+			if err := m.refreshLocalStates(t.Context(), record, bridge, &cursor); err != nil {
+				t.Fatal(err)
+			}
+			rows, err := svn.Status(t.Context(), point, []string{rel})
+			item, calls := "normal", 1
+			if tc.edited {
+				item = "modified"
+			}
+			if tc.held {
+				item, calls = "unversioned", 0
+			}
+			if tc.busy {
+				calls = 2
+			}
+			if err != nil || len(rows) != 1 || rows[0].Item != item || adoptions != calls {
+				t.Fatalf("verified orphan not recovered: rows=%+v adoptions=%d err=%v", rows, adoptions, err)
+			}
+			if tc.held && commit.CheckAnchorIntegrity(point, []string{rel}) == nil {
+				t.Fatal("unknown difference lost its publication fence")
+			}
+			if !tc.held {
+				// Adoption can change USN; the next observation supplies a fresh
+				// token and must finish the Local marker before publication resumes.
+				if err := m.refreshLocalStates(t.Context(), record, bridge, &cursor); err != nil {
+					t.Fatal(err)
+				}
+				local := p.state(rel)
+				if !local.Local || local.Partial || local.InSync == tc.edited {
+					t.Fatalf("completion ACK missing or dirty edit marked clean: %+v", local)
+				}
+			}
+			got, err := os.ReadFile(filepath.Join(point, filepath.FromSlash(rel)))
+			if err != nil || !bytes.Equal(got, want) {
+				t.Fatal("observer changed downloaded bytes", err)
+			}
+		})
+	}
+}
 
 // Reproduce a provider/daemon interruption AFTER Windows received all bytes,
 // but BEFORE any SVN adoption. No fabricated local marker or NODES edit.

@@ -47,6 +47,7 @@ func TestAnchorObserverProofHasIndependentDeadlineAndNoLifecycleLock(t *testing.
 	service.BindWorkingCopy("fixture", point)
 	server := ipcserver.New("unused")
 	state := server.RegisterRepoAccess("fixture", uri, point, "server", "rw")
+	state.SetAdoptFunc(func(ctx context.Context, rel string, rev int64) error { return service.AdoptPath(ctx, point, rel, rev) })
 	state.SetLocalStatusFunc(func(ctx context.Context, paths []string, confirm func([]client.StatusEntry) error) error {
 		deadline, ok := ctx.Deadline()
 		if !ok || time.Until(deadline) < time.Second {

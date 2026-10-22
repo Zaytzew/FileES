@@ -28,6 +28,7 @@ const (
 )
 
 type snapshotEmitter interface {
+	// Emit follows Wails EventManager: true means cancelled, not delivered.
 	Emit(name string, data ...any) bool
 }
 

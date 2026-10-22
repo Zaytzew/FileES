@@ -426,6 +426,10 @@ type localStateProbe struct {
 }
 
 func newLocalStateProbe(t *testing.T, root, content, listing string, shell ...bool) *localStateProbe {
+	return newLocalStateProbeWithSetup(t, root, content, listing, nil, shell...)
+}
+
+func newLocalStateProbeWithSetup(t *testing.T, root, content, listing string, setup func(*anchorManager), shell ...bool) *localStateProbe {
 	t.Helper()
 	helper := probeTool(t, "FILEES_CFAPI")
 	m := &anchorManager{helper: helper}
@@ -455,6 +459,9 @@ func newLocalStateProbe(t *testing.T, root, content, listing string, shell ...bo
 		if answer, err := m.call(t.Context(), listing, "placeholders", "--root", root); err != nil || !answer.OK {
 			t.Fatalf("seed: %+v %v", answer, err)
 		}
+	}
+	if setup != nil {
+		setup(m) // Seed child directories before connecting the callback fixture.
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	command := exec.CommandContext(ctx, helper, "connect", "--root", root)

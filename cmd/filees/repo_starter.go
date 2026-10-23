@@ -622,13 +622,10 @@ func startReadWrite(ctx context.Context, runtimeRepo repoRuntime, svn client.Cli
 			migrationDone := make(chan struct{})
 			go func() {
 				defer close(migrationDone)
-				retryEditingPolicyMigration(migrationCtx, migrationWake, deps.gate, deps.mutex, repo.RepoURL, func(ctx context.Context) bool {
-					deferred := true
-					_ = service.WithWorkingCopyWrite(ctx, wc, func() error {
-						deferred = applyEditingPolicyMigration(ctx, repo, svn, wc, stateDir, clientUUID, manager != nil, sink, logger)
-						return nil
-					})
-					return deferred
+				retryEditingPolicyMigration(migrationCtx, migrationWake, deps.gate, deps.mutex, repo.RepoURL, func(ctx context.Context, operation func() error) error {
+					return service.WithWorkingCopyWrite(ctx, wc, operation)
+				}, func(ctx context.Context) bool {
+					return applyEditingPolicyMigration(ctx, repo, svn, wc, stateDir, clientUUID, manager != nil, sink, logger)
 				}, logger)
 			}()
 			defer func() { cancelMigration(); <-migrationDone }()
@@ -991,34 +988,48 @@ func applyEditingPolicyMigration(ctx context.Context, repo config.Repo, svn clie
 }
 
 // retryEditingPolicyMigration runs a deferred migration again each time a
-// publication is confirmed. It takes the host gate and the repository mutex
-// the commit service publishes under, so it starts only after that commit -
-// intent included - has finished, and no poll update runs beside it. It ends
-// once the migration completes or the repository instance stops.
-func retryEditingPolicyMigration(ctx context.Context, wake <-chan struct{}, gate runtime.Gate, mutex runtime.RepoMutex, repoURL string, migrate func(context.Context) (deferred bool), logger talk.Logger) {
+// publication is confirmed. The WC guard must surround host/repo acquisition,
+// exactly as publication does: taking repo first can deadlock with the next
+// batch already holding WC. Each attempt releases all guards before waiting
+// for another confirmed publication, and cancellation preserves deferred work.
+func retryEditingPolicyMigration(ctx context.Context, wake <-chan struct{}, gate runtime.Gate, mutex runtime.RepoMutex, repoURL string, guard func(context.Context, func() error) error, migrate func(context.Context) (deferred bool), logger talk.Logger) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-wake:
 		}
-		deferred := func() bool {
+		deferred := true
+		operation := func() error {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			if gate != nil {
 				release, err := gate.Acquire(ctx)
 				if err != nil {
-					return true
+					return err
 				}
 				defer release()
 			}
 			if mutex != nil {
 				unlock, err := mutex.Lock(ctx, repoURL)
 				if err != nil {
-					return true
+					return err
 				}
 				defer unlock()
 			}
-			return migrate(ctx)
-		}()
+			deferred = migrate(ctx)
+			return nil
+		}
+		var err error
+		if guard != nil {
+			err = guard(ctx, operation)
+		} else {
+			err = operation()
+		}
+		if err != nil {
+			continue // No success marker or retry loop without another wake.
+		}
 		if !deferred {
 			logger.Infof("polityka blokad dokończona po publikacji")
 			return

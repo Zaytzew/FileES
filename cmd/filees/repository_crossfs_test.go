@@ -91,6 +91,27 @@ func TestCrossDeviceDoesNotRetryRenameForFiveSeconds(t *testing.T) {
 	}
 }
 
+func TestAnchorCrossDevicePreflightRefusalRestoresSourceWithoutCopyReceipt(t *testing.T) {
+	f := newQueuedMoveFixture(t)
+	if err := markFixtureAnchor(f); err != nil {
+		t.Fatal(err)
+	}
+	f.p.moveWorkingCopy = func(string, string) error { return crossDeviceFixture() }
+	f.p.quiesceAnchor = func(context.Context, localrepo.Record) error { return nil }
+	wakes := 0
+	f.p.anchorChanged = func() { wakes++ }
+	// This fixture is deliberately NOT a registered Windows point. It must
+	// refuse before the forward-only receipt and restore normal preparation.
+	f.execute(t, nil)
+	r, _ := f.p.local.Get(f.record.OperationID)
+	if r.State != localrepo.StateAttached || r.LocalPath != f.record.LocalPath || r.RelocationCopyJournal != "" || r.LastError == "" || wakes != 1 {
+		t.Fatalf("unsafe preflight refusal: %+v wakes=%d", r, wakes)
+	}
+	if b, err := os.ReadFile(filepath.Join(r.LocalPath, "draft.txt")); err != nil || string(b) != "unpublished" {
+		t.Fatal("source changed", err)
+	}
+}
+
 func TestCrossVolumeMoveOnRealVolumes(t *testing.T) {
 	parent := os.Getenv("FILEES_MOVE_OTHER_VOLUME")
 	if parent == "" {

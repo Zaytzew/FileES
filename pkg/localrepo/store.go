@@ -1216,7 +1216,7 @@ func (s *Store) Get(operationID string) (Record, bool) {
 }
 
 func validate(r Record) error {
-	if r.RelocationCopyJournal != "" && (!filepath.IsAbs(r.RelocationCopyJournal) || r.Anchor || r.ConversionID != "") {
+	if r.RelocationCopyJournal != "" && (!filepath.IsAbs(r.RelocationCopyJournal) || r.ConversionID != "") {
 		return errors.New("invalid cross-volume relocation journal")
 	}
 	if err := validateConversionLifecycle(r); err != nil {

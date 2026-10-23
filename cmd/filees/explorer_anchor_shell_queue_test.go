@@ -218,6 +218,20 @@ func TestShellQueueCancellationRetainsHead(t *testing.T) {
 	}
 }
 
+func TestShellRegistrationFailureReturnsToPreparationInsteadOfWaitingForever(t *testing.T) {
+	m, record := anchorReconcileFixture(t)
+	m.shellQueue.enqueue(record)
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	_, _, err := m.startRegisteredAnchorHelper(ctx, record)
+	if err == nil || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		t.Fatalf("registration failure did not return to prepare/retry: %v", err)
+	}
+	if len(m.shellQueue.pending) != 1 || !sameShellTask(m.shellQueue.pending[0], record) {
+		t.Fatal("failed registration lost its FIFO place")
+	}
+}
+
 func TestShellAdmissionYieldsObserversAndRespectsUserMoves(t *testing.T) {
 	mu := new(sync.Mutex)
 	m := &anchorManager{localIntentMu: mu}

@@ -1,4 +1,5 @@
-// Package wcmove implements the ordinary (not CFAPI) cross-volume WC transfer.
+// Package wcmove implements a verified cross-volume WC transfer. Ordinary
+// files use the default backend; Cloud Files require an explicit CloudFS.
 // Its caller owns quiesce/admission and must persist the new lifecycle path
 // before calling Cleanup. No repository commands or registration changes occur here.
 package wcmove
@@ -27,6 +28,8 @@ type entry struct {
 	Size     int64
 	Modified int64
 	Hash     string
+	Cloud    string `json:",omitempty"`
+	Resident int64  `json:",omitempty"`
 }
 type Move struct {
 	Schema     string
@@ -41,6 +44,7 @@ type Move struct {
 	checkpoint func(string) error
 	available  func(string) (int64, error)
 	copy       func(context.Context, string, string, fs.FileMode) error
+	cloud      CloudFS
 }
 
 // Open binds a private, daemon-owned journal to exact disjoint roots. Existing
@@ -50,6 +54,10 @@ func Open(journal, source, target string) (*Move, error) {
 }
 
 func OpenContext(ctx context.Context, journal, source, target string) (*Move, error) {
+	return openContext(ctx, journal, source, target, nil)
+}
+
+func openContext(ctx context.Context, journal, source, target string, cloud CloudFS) (*Move, error) {
 	for _, p := range []string{journal, source, target} {
 		if !filepath.IsAbs(p) || filepath.Clean(p) != p || p == filepath.Dir(p) {
 			return nil, errors.New("move requires absolute non-root paths")
@@ -61,6 +69,10 @@ func OpenContext(ctx context.Context, journal, source, target string) (*Move, er
 	sum := sha256.Sum256([]byte(journal + "\x00" + source + "\x00" + target))
 	token := hex.EncodeToString(sum[:12])
 	m := &Move{Schema: "filees.wc-cross-volume/v1", Source: source, Target: target, Stage: filepath.Join(filepath.Dir(target), ".filees-move-"+token), Retained: filepath.Join(filepath.Dir(source), ".filees-retained-"+token), Phase: "copying", journal: journal}
+	m.cloud = cloud
+	if cloud != nil {
+		m.Schema = "filees.cfapi-cross-volume/v1"
+	}
 	if err := plainAncestors(journal); err != nil {
 		return nil, err
 	}
@@ -86,15 +98,22 @@ func OpenContext(ctx context.Context, journal, source, target string) (*Move, er
 		}
 		seen := map[string]bool{}
 		for _, e := range saved.Entries {
-			if !validRelative(e.Path) || seen[e.Path] || e.Mode.Type() != 0 && !e.Mode.IsDir() || (!e.Mode.IsDir() && len(e.Hash) != 64) {
+			if !validRelative(e.Path) || seen[e.Path] || e.Mode.Type() != 0 && !e.Mode.IsDir() || (!e.Mode.IsDir() && len(e.Hash) != 64) || (e.Cloud != "" && cloud == nil) || e.Resident < 0 {
 				return nil, errors.New("invalid move inventory")
 			}
 			seen[e.Path] = true
 		}
 		saved.journal = journal
+		saved.cloud = cloud
+		if err := saved.validateCloudRoots(ctx); err != nil {
+			return nil, err
+		}
 		return &saved, nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
+		return nil, err
+	}
+	if err := m.validateCloudRoots(ctx); err != nil {
 		return nil, err
 	}
 	for _, p := range []string{target, m.Stage, m.Retained} {
@@ -102,13 +121,13 @@ func OpenContext(ctx context.Context, journal, source, target string) (*Move, er
 			return nil, fmt.Errorf("move destination/evidence already exists: %s", p)
 		}
 	}
-	if err = plainAncestors(source); err != nil {
+	if err = m.plainAncestors(source); err != nil {
 		return nil, err
 	}
-	if err = plainAncestors(target); err != nil {
+	if err = m.plainAncestors(target); err != nil {
 		return nil, err
 	}
-	m.Entries, err = inventory(ctx, source)
+	m.Entries, err = m.inventory(ctx, source)
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +207,10 @@ func plainAncestors(p string) error {
 	}
 }
 func inventory(ctx context.Context, root string) ([]entry, error) {
-	if err := plainAncestors(root); err != nil {
+	return inventoryWith(ctx, root, &Move{})
+}
+func inventoryWith(ctx context.Context, root string, m *Move) ([]entry, error) {
+	if err := m.plainAncestors(root); err != nil {
 		return nil, err
 	}
 	var result []entry
@@ -203,7 +225,7 @@ func inventory(ctx context.Context, root string) ([]entry, error) {
 		if err != nil {
 			return err
 		}
-		if err = plain(p, st); err != nil {
+		if err = m.check(p, st); err != nil {
 			return err
 		}
 		if p == root {
@@ -214,17 +236,37 @@ func inventory(ctx context.Context, root string) ([]entry, error) {
 			return err
 		}
 		e := entry{Path: filepath.ToSlash(rel), Mode: st.Mode(), Size: st.Size(), Modified: st.ModTime().UnixNano()}
+		if m.cloud != nil {
+			if e.Path == ".filees-cloud-move-part" {
+				return errors.New("reserved Cloud Files move path exists")
+			}
+			e.Cloud, e.Resident, err = m.cloud.Describe(ctx, p, st)
+			if err != nil {
+				return err
+			}
+			// Cloud reparse objects are represented by their semantic type, not
+			// Windows' exposed/disguised Go ModeIrregular or ModeSymlink bits.
+			if e.Cloud != "" {
+				e.Mode = 0600 // Windows attributes live in the Cloud snapshot.
+				if st.IsDir() {
+					e.Mode = fs.ModeDir | 0700
+				}
+			}
+		}
 		if !validRelative(e.Path) {
 			return errors.New("move entry has a non-portable or unsafe path")
 		}
 		if st.IsDir() {
 			e.Size = 0
 			e.Modified = 0
-		} else {
-			e.Hash, err = digest(ctx, p)
+		} else if e.Cloud == "" {
+			e.Hash, err = m.digest(ctx, p)
 			if err != nil {
 				return err
 			}
+		} else {
+			h := sha256.Sum256([]byte(e.Cloud))
+			e.Hash = hex.EncodeToString(h[:])
 		}
 		result = append(result, e)
 		return nil
@@ -232,7 +274,10 @@ func inventory(ctx context.Context, root string) ([]entry, error) {
 	return result, err
 }
 func digest(ctx context.Context, path string) (string, error) {
-	if err := plainAncestors(path); err != nil {
+	return digestWith(ctx, path, &Move{})
+}
+func digestWith(ctx context.Context, path string, m *Move) (string, error) {
+	if err := m.plainAncestors(path); err != nil {
 		return "", err
 	}
 	f, err := os.Open(path)
@@ -257,7 +302,7 @@ func (r contextReader) Read(b []byte) (int, error) {
 	return r.r.Read(b)
 }
 func (m *Move) verify(ctx context.Context, root string) error {
-	got, err := inventory(ctx, root)
+	got, err := m.inventory(ctx, root)
 	if err != nil {
 		return err
 	}
@@ -275,7 +320,7 @@ func (m *Move) Prepare(ctx context.Context) error {
 		return err
 	}
 	for _, p := range []string{m.Source, m.Target, m.Stage, m.Retained} {
-		if err := plainAncestors(p); err != nil {
+		if err := m.plainAncestors(p); err != nil {
 			return err
 		}
 	}
@@ -298,23 +343,87 @@ func (m *Move) Prepare(ctx context.Context) error {
 		if err := os.MkdirAll(m.Stage, 0700); err != nil {
 			return err
 		}
+		if m.cloud != nil {
+			if err := m.cloud.PrepareRoot(ctx, m.Stage); err != nil {
+				return err
+			}
+		}
 		for _, e := range m.Entries {
 			if err := ctx.Err(); err != nil {
 				return err
 			}
 			src := filepath.Join(m.Source, filepath.FromSlash(e.Path))
 			dst := filepath.Join(m.Stage, filepath.FromSlash(e.Path))
-			if err := plainAncestors(dst); err != nil {
+			if err := m.plainAncestors(dst); err != nil {
 				return err
 			}
-			if e.Mode.IsDir() {
+			if e.Cloud != "" {
+				if exists(dst) {
+					if err := m.cloud.Finalize(ctx, dst, e.Cloud); err != nil {
+						return err
+					}
+					st, err := os.Lstat(dst)
+					if err != nil {
+						return err
+					}
+					got, _, err := m.cloud.Describe(ctx, dst, st)
+					if err != nil {
+						return err
+					}
+					if got != e.Cloud {
+						return fmt.Errorf("staged placeholder differs: %s", e.Path)
+					}
+					continue
+				}
+				part := dst
+				if !e.Mode.IsDir() {
+					part = filepath.Join(m.Stage, ".filees-cloud-move-part")
+					if exists(part) {
+						if err := m.cloud.Remove(ctx, part); err != nil {
+							return err
+						}
+					}
+				}
+				if err := m.cloud.Copy(ctx, src, part, e.Cloud); err != nil {
+					return fmt.Errorf("copy placeholder %s: %w", e.Path, err)
+				}
+				st, err := os.Lstat(part)
+				if err != nil {
+					return err
+				}
+				got, _, err := m.cloud.Describe(ctx, part, st)
+				if err != nil {
+					return err
+				}
+				if got != e.Cloud {
+					return fmt.Errorf("placeholder verification failed: %s", e.Path)
+				}
+				if part != dst {
+					if err := os.Rename(part, dst); err != nil {
+						return err
+					}
+				}
+				if err := m.cloud.Finalize(ctx, dst, e.Cloud); err != nil {
+					return err
+				}
+				if err := durable.SyncDirectory(filepath.Dir(dst)); err != nil {
+					return err
+				}
+				if m.checkpoint != nil {
+					if err := m.checkpoint("file"); err != nil {
+						return err
+					}
+				}
+				continue
+			}
+			if e.Mode.IsDir() && e.Cloud == "" {
 				if err := os.MkdirAll(dst, e.Mode.Perm()|0700); err != nil {
 					return err
 				}
 				continue
 			}
 			if exists(dst) {
-				h, err := digest(ctx, dst)
+				h, err := m.digest(ctx, dst)
 				if err != nil {
 					return err
 				}
@@ -349,7 +458,7 @@ func (m *Move) Prepare(ctx context.Context) error {
 			if err := copy(ctx, src, part, e.Mode); err != nil {
 				return fmt.Errorf("copy %s: %w", e.Path, err)
 			}
-			h, err := digest(ctx, part)
+			h, err := m.digest(ctx, part)
 			if err != nil {
 				return err
 			}
@@ -375,7 +484,7 @@ func (m *Move) Prepare(ctx context.Context) error {
 		// Children first: a restrictive directory must not prevent copying its files.
 		for i := len(m.Entries) - 1; i >= 0; i-- {
 			e := m.Entries[i]
-			if e.Mode.IsDir() {
+			if e.Mode.IsDir() && e.Cloud == "" {
 				if err := os.Chmod(filepath.Join(m.Stage, filepath.FromSlash(e.Path)), e.Mode.Perm()); err != nil {
 					return err
 				}
@@ -463,10 +572,14 @@ func (m *Move) checkSpace() error {
 	required := margin
 	for _, e := range m.Entries {
 		if !e.Mode.IsDir() && !exists(filepath.Join(m.Stage, filepath.FromSlash(e.Path))) {
-			if e.Size < 0 || e.Size > int64(^uint64(0)>>1)-required {
+			size := e.Size
+			if e.Cloud != "" {
+				size = e.Resident
+			}
+			if size < 0 || size > int64(^uint64(0)>>1)-required {
 				return errors.New("move size overflow")
 			}
-			required += e.Size
+			required += size
 		}
 	}
 	if free < required {
@@ -484,7 +597,7 @@ func (m *Move) Cleanup(ctx context.Context) error {
 	if m.Phase != "ready" && m.Phase != "cleanup" {
 		return errors.New("move is not ready for activation cleanup")
 	}
-	if err := plainAncestors(m.Retained); err != nil {
+	if err := m.plainAncestors(m.Retained); err != nil {
 		return err
 	}
 	if m.Phase == "ready" {
@@ -503,7 +616,7 @@ func (m *Move) Cleanup(ctx context.Context) error {
 	if exists(m.Retained) {
 		// Missing entries are expected after an interrupted cleanup; new/changed ones
 		// are not. Validate the remainder before removing any more of it.
-		remaining, err := inventory(ctx, m.Retained)
+		remaining, err := m.inventory(ctx, m.Retained)
 		if err != nil {
 			return err
 		}
@@ -522,7 +635,7 @@ func (m *Move) Cleanup(ctx context.Context) error {
 			return err
 		}
 		for _, e := range remaining {
-			if e.Mode.IsDir() {
+			if e.Mode.IsDir() && e.Cloud == "" {
 				if err = os.Chmod(filepath.Join(m.Retained, filepath.FromSlash(e.Path)), 0700); err != nil {
 					return err
 				}
@@ -533,6 +646,17 @@ func (m *Move) Cleanup(ctx context.Context) error {
 				return err
 			}
 			p := filepath.Join(m.Retained, filepath.FromSlash(remaining[i].Path))
+			if remaining[i].Cloud != "" {
+				if err = m.cloud.Remove(ctx, p); err != nil {
+					return err
+				}
+				if m.checkpoint != nil {
+					if err = m.checkpoint("deleted"); err != nil {
+						return err
+					}
+				}
+				continue
+			}
 			if err = os.Chmod(p, 0700); err != nil {
 				return err
 			}
@@ -543,6 +667,11 @@ func (m *Move) Cleanup(ctx context.Context) error {
 				if err = m.checkpoint("deleted"); err != nil {
 					return err
 				}
+			}
+		}
+		if m.cloud != nil {
+			if err = m.cloud.RetireRoot(ctx, m.Retained); err != nil {
+				return err
 			}
 		}
 		if err = os.Remove(m.Retained); err != nil {

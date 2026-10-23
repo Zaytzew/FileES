@@ -25,19 +25,35 @@ import (
 func TestAnchorRelocationReconnectsAndReadsRemainingPlaceholder(t *testing.T) {
 	for _, rollback := range []bool{false, true} {
 		t.Run(map[bool]string{false: "move", true: "rollback"}[rollback], func(t *testing.T) {
-			testAnchorRelocationProviderSequence(t, rollback)
+			testAnchorRelocationProviderSequence(t, rollback, false)
 		})
 	}
 }
 
-func testAnchorRelocationProviderSequence(t *testing.T, rollback bool) {
+func TestAnchorCrossVolumeRelocationReconnectsWithoutHydratingRemote(t *testing.T) {
+	if os.Getenv("FILEES_MOVE_OTHER_VOLUME") == "" {
+		t.Skip("explicit destination volume required")
+	}
+	testAnchorRelocationProviderSequence(t, false, true)
+}
+
+func testAnchorRelocationProviderSequence(t *testing.T, rollback, crossVolume bool) {
 	helper, native := probeTool(t, "FILEES_CFAPI"), probeTool(t, "FILEES_SVN_PROBE")
+	t.Setenv("FILEES_CFAPI", helper)
 	cli, admin := probeTool(t, "FILEES_PROBE_SVN"), probeTool(t, "FILEES_PROBE_SVNADMIN")
 	root := t.TempDir()
 	t.Setenv("XDG_DATA_HOME", filepath.Join(root, "app-data"))
 	repo, source := filepath.Join(root, "repo"), filepath.Join(root, "source")
 	oldPoint, point := filepath.Join(root, "Punkt-przed"), filepath.Join(root, "Punkt-przed")
 	newPoint := filepath.Join(root, "destination", "Przeniesiony-Zażółć-東京")
+	if crossVolume {
+		parent, err := os.MkdirTemp(os.Getenv("FILEES_MOVE_OTHER_VOLUME"), "anchor-crossfs-e2e-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(parent) })
+		newPoint = filepath.Join(parent, "destination", "Przeniesiony-Zażółć-東京")
+	}
 	if err := os.Mkdir(filepath.Dir(newPoint), 0700); err != nil {
 		t.Fatal(err)
 	}

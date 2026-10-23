@@ -901,7 +901,13 @@ func (p *daemonProvisioner) runMoveExisting(ctx context.Context, record localrep
 			rename = os.Rename
 		}
 		if err := moveWorkingCopyWithRetry(ctx, source, target, rename); err != nil {
-			if wcmove.IsCrossDevice(err) && !record.Anchor {
+			if wcmove.IsCrossDevice(err) {
+				if record.Anchor {
+					if preErr := preflightAnchorRelocationMove(ctx, record); preErr != nil {
+						p.rollbackRelocation(ctx, record, profile, preErr)
+						return
+					}
+				}
 				updated, saveErr := p.local.BeginRelocationCopy(record.OperationID)
 				if saveErr != nil {
 					talk.With("relocation:"+record.OperationID).Errorf("persist cross-volume intent: %v", saveErr)

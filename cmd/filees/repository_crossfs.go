@@ -17,7 +17,7 @@ func (p *daemonProvisioner) runCrossVolumeMove(ctx context.Context, r localrepo.
 	log := talk.With("relocation:" + r.OperationID)
 	// Once a copy intent exists, failures retain StateRelocating. Restart must
 	// not publish a writer against a source which may already be retained.
-	m, err := wcmove.OpenContext(ctx, r.RelocationCopyJournal, r.LocalPath, target)
+	m, err := openRelocationMove(ctx, r, r.LocalPath, target)
 	if err == nil {
 		err = m.Prepare(ctx)
 	}
@@ -27,6 +27,9 @@ func (p *daemonProvisioner) runCrossVolumeMove(ctx context.Context, r localrepo.
 			_ = p.local.RecordRelocationCopyError(r.OperationID, err)
 		}
 		return
+	}
+	if r.Anchor && p.traceAnchorRelocation != nil {
+		p.traceAnchorRelocation(ctx, r, "move_after")
 	}
 	if err = validateWorkingCopyIdentity(target, expectedWorkingCopyIdentity(r.ServerID, r.RepoID, r.RepoURL)); err != nil {
 		log.Errorf("cross-volume target identity: %v", err)
@@ -77,7 +80,7 @@ func (p *daemonProvisioner) cleanupCrossVolumeMove(ctx context.Context, r localr
 	}
 	var m *wcmove.Move
 	if err == nil {
-		m, err = wcmove.OpenContext(ctx, r.RelocationCopyJournal, header.Source, header.Target)
+		m, err = openRelocationMove(ctx, r, header.Source, header.Target)
 	}
 	if err == nil {
 		err = m.Cleanup(ctx)
@@ -91,4 +94,11 @@ func (p *daemonProvisioner) cleanupCrossVolumeMove(ctx context.Context, r localr
 			_ = p.local.RecordRelocationCopyError(r.OperationID, err)
 		}
 	}
+}
+
+func openRelocationMove(ctx context.Context, r localrepo.Record, source, target string) (*wcmove.Move, error) {
+	if r.Anchor {
+		return openAnchorRelocationMove(ctx, r, source, target)
+	}
+	return wcmove.OpenContext(ctx, r.RelocationCopyJournal, source, target)
 }

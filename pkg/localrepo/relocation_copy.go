@@ -8,8 +8,8 @@ import (
 
 func (s *Store) BeginRelocationCopy(id string) (Record, error) {
 	return s.update(id, func(r *Record) error {
-		if r.State != StateRelocating || !r.RelocationMoveExisting || r.Anchor {
-			return errors.New("ordinary relocating working copy required")
+		if r.State != StateRelocating || !r.RelocationMoveExisting || r.ConversionID != "" {
+			return errors.New("relocating working copy required")
 		}
 		if r.RelocationCopyJournal == "" {
 			r.RelocationCopyJournal = filepath.Join(filepath.Dir(s.path), "moves", uuid.NewString()+".json")

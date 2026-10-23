@@ -227,7 +227,7 @@ func (m *anchorManager) reconcileShellQueue(ctx context.Context) {
 	m.reconcileShellQueueFor(ctx, nil)
 }
 
-func (m *anchorManager) reconcileShellQueueFor(ctx context.Context, only *localrepo.Record) {
+func (m *anchorManager) reconcileShellQueueFor(ctx context.Context, only *localrepo.Record) error {
 	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -266,6 +266,7 @@ func (m *anchorManager) reconcileShellQueueFor(ctx context.Context, only *localr
 	if more && err == nil {
 		m.notifyLifecycle() // next FIFO entry; errors use the normal tick/backoff
 	}
+	return err
 }
 
 // Keep releases this lease only after bridge/process/cache cleanup, not when
@@ -277,7 +278,13 @@ func (m *anchorManager) startRegisteredAnchorHelper(ctx context.Context, record 
 	for {
 		// A keep lifetime can help its OWN head, never run another root's
 		// registration under a context which that other root does not own.
-		m.reconcileShellQueueFor(ctx, &record)
+		if err := m.reconcileShellQueueFor(ctx, &record); err != nil && !errors.Is(err, commit.ErrLocalStatusBusy) {
+			// A failed Shell registration can invalidate its native point (for
+			// example on ENOSPC). Return to keep's normal prepare/backoff loop:
+			// waiting here forever prevents that recovery and stalls the FIFO.
+			// The entry remains queued and all ownership/recovery gates remain.
+			return nil, nil, err
+		}
 		wait, cancel := context.WithTimeout(ctx, 3*time.Second)
 		err := m.shellQueue.wait(wait, record)
 		cancel()

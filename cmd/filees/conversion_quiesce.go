@@ -37,7 +37,7 @@ func conversionQuiesceResumeAllowed(request provisionedAttachment, view clientvi
 func quiesceProjectedRuntime(ctx context.Context, supervisor *reposupervisor.Supervisor, request provisionedAttachment, view clientview.View, runtimes map[reposupervisor.Key]repoRuntime, lifecycle *localrepo.Store) error {
 	key := reposupervisor.Key{ServerID: request.Repo.ServerID, RepoID: request.Repo.ID}
 	old, exists := runtimes[key]
-	if !exists && !conversionQuiesceResumeAllowed(request, view, lifecycle) {
+	if !exists && !conversionQuiesceResumeAllowed(request, view, lifecycle) && !recoveryRelocationResumeAllowed(request, view, lifecycle) {
 		return errors.New("attached runtime or authoritative projection is unavailable")
 	}
 	delete(runtimes, key)

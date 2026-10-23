@@ -53,7 +53,7 @@ func (p *daemonProvisioner) runQueuedRelocation(ctx context.Context, id string) 
 			return
 		}
 	}
-	if commit.HasPendingLocalMutation(record.LocalPath) {
+	if relocationMutationBlocked(record) {
 		return
 	}
 	if record.State == localrepo.StateAttached {
@@ -65,6 +65,20 @@ func (p *daemonProvisioner) runQueuedRelocation(ctx context.Context, id string) 
 	if ctx.Err() == nil {
 		p.runRelocate(ctx, record, profile)
 	}
+}
+
+// Only the conservative SVN work-queue fence may travel with explicit consent.
+// Publication uncertainty and receipted local operations never gain this bypass.
+func relocationMutationBlocked(r localrepo.Record) bool {
+	if !r.RelocationPreserveRecovery {
+		return commit.HasPendingLocalMutation(r.LocalPath)
+	}
+	if commit.HasUnresolvedCommit(r.LocalPath) || commit.HasPendingLocalTransaction(r.LocalPath) {
+		return true
+	}
+	// After cross-volume target rename the old pathname may not exist. The
+	// transferred state must be checked before activating the new location.
+	return r.RelocationCopyJournal != "" && (commit.HasUnresolvedCommit(r.PendingLocalPath) || commit.HasPendingLocalTransaction(r.PendingLocalPath))
 }
 
 // Quiesce may have waited for a writer which created durable recovery proof.

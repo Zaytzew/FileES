@@ -21,6 +21,7 @@ import (
 	"filees/internal/gui/journal"
 	"filees/internal/gui/platform"
 	"filees/internal/gui/tray"
+	contract "filees/pkg/contract/v1"
 	"filees/pkg/localpin"
 	"filees/pkg/portablepath"
 	"filees/pkg/realmbranding"
@@ -145,6 +146,10 @@ type RepositoryLocator interface {
 type RepositoryRelocator interface {
 	RelocateRepository(ctx context.Context, serverID, repoID, newLocalPath string) (operationID string, err error)
 	RelocationStatus(ctx context.Context, operationID string) (state, lastError string, err error)
+}
+
+type RecoveryRepositoryRelocator interface {
+	RelocateRecoveryRepository(context.Context, string, string, string) (string, error)
 }
 
 type RepositoryDetacher interface {
@@ -1126,7 +1131,7 @@ func settingsServerRow(vm app.ViewModel, server app.ServerViewModel, pending map
 			CanBrowseHistory:         historyBrowser && vm.CanBrowseHistory() && server.Owns(repo) && repo.Purpose == "",
 			CanConnect:               repo.Purpose == "" && !connecting && !repo.Attached && repo.DisplayState() == app.RepoDisplayUnattached && vm.CanAttachRepository(),
 			CanLocate:                repo.Attached && repo.DisplayState() == app.RepoDisplayAttention && repo.CurrentOp != nil && *repo.CurrentOp == "working_copy_missing" && vm.CanLocateRepository(),
-			CanMove:                  repo.Purpose == "" && repo.Attached && repo.DisplayState() == app.RepoDisplayActive && vm.CanRelocateRepository(),
+			CanMove:                  vm.CanMoveRepository(repo),
 			CanConvert:               conversionAllowed(vm, repo, "begin"),
 			CanRetryConversion:       conversionAllowed(vm, repo, "retry"),
 			CanRollbackConversion:    conversionAllowed(vm, repo, "rollback"),
@@ -1277,7 +1282,7 @@ func (c *Controller) startMoveRepository(ctx context.Context, serverID, repoID s
 		defer c.endOperation(key)
 		vm := c.cfg.ViewModel()
 		repo, ok := findRepo(vm, repoID)
-		if !ok || repo.ServerID != serverID || repo.Purpose != "" || !repo.Attached || repo.DisplayState() != app.RepoDisplayActive || !vm.CanRelocateRepository() {
+		if !ok || repo.ServerID != serverID || !vm.CanMoveRepository(repo) {
 			return
 		}
 		name := firstNonBlank(repo.DisplayName, repo.ID)
@@ -1310,11 +1315,27 @@ func (c *Controller) startMoveRepository(ctx context.Context, serverID, repoID s
 			c.reportActionError(ctx, key, c.uiText("feedback.moveFailed", "Nie udało się przenieść folderu"), c.uiText("feedback.moveSame", "Wybierz inny folder nadrzędny lub zmień lokalną nazwę."))
 			return
 		}
-		confirmed, err := c.cfg.Prompter.Confirm(ctx, platform.ConfirmRequest{PresentationKey: "confirm.moveFolder", PresentationArgs: map[string]string{"name": name, "source": repo.LocalPath, "target": target}, Title: "Przenieś folder FileES", Text: "FileES zatrzyma synchronizację, przeniesie cały folder wraz z lokalnymi zmianami i wznowi pracę w nowej lokalizacji.", ConfirmText: "Przenieś", CancelText: "Anuluj"})
+		confirmation := platform.ConfirmRequest{PresentationKey: "confirm.moveFolder", PresentationArgs: map[string]string{"name": name, "source": repo.LocalPath, "target": target}, Title: "Przenieś folder FileES", Text: "FileES zatrzyma synchronizację, przeniesie cały folder wraz z lokalnymi zmianami i wznowi pracę w nowej lokalizacji.", ConfirmText: "Przenieś", CancelText: "Anuluj"}
+		preserveRecovery := repo.WorkingCopyRecovery != nil && vm.HasCap(contract.CapRepoRelocateRecovery)
+		if preserveRecovery {
+			confirmation.PresentationKey = "confirm.moveFolderRecovery"
+			confirmation.Title = "Przenieś folder ze stanem odzyskiwania"
+			confirmation.Text = "FileES przeniesie cały folder i zachowa stan niezakończonej operacji SVN. Odzyskiwanie będzie kontynuowane na nowym dysku. To nie usuwa błędów ani nie ponawia niepewnej publikacji."
+		}
+		confirmed, err := c.cfg.Prompter.Confirm(ctx, confirmation)
 		if err != nil || !confirmed {
 			return
 		}
-		operationID, err := c.cfg.RepositoryRelocator.RelocateRepository(ctx, serverID, repoID, target)
+		var operationID string
+		if preserveRecovery {
+			relocator, ok := c.cfg.RepositoryRelocator.(RecoveryRepositoryRelocator)
+			if !ok {
+				return
+			}
+			operationID, err = relocator.RelocateRecoveryRepository(ctx, serverID, repoID, target)
+		} else {
+			operationID, err = c.cfg.RepositoryRelocator.RelocateRepository(ctx, serverID, repoID, target)
+		}
 		if err != nil {
 			c.reportActionError(ctx, key, c.uiText("feedback.moveFailed", "Nie udało się przenieść folderu"), name+" — "+c.actionErrorBody(err))
 			return

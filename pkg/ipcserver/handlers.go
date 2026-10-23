@@ -1376,7 +1376,19 @@ func (s *Server) handleRepoRelocate(req contract.Request) contract.Response {
 	if !rs.Snapshot().Attached {
 		return contract.ErrResponse(req.RequestID, "REPO-2006", "ERROR", "NONE", "repo.not_attached", nil)
 	}
-	result, err := service.BeginRelocate(payload.ServerID, payload.RepoID, payload.NewLocalPath, payload.MoveExisting)
+	var result contract.RepoLifecycleResult
+	var err error
+	if payload.PreserveRecovery {
+		recovery, ok := service.(interface {
+			BeginRecoveryRelocate(string, string, string) (contract.RepoLifecycleResult, error)
+		})
+		if !ok || !payload.MoveExisting {
+			return protoErr(req.RequestID, "proto.invalid_payload", nil)
+		}
+		result, err = recovery.BeginRecoveryRelocate(payload.ServerID, payload.RepoID, payload.NewLocalPath)
+	} else {
+		result, err = service.BeginRelocate(payload.ServerID, payload.RepoID, payload.NewLocalPath, payload.MoveExisting)
+	}
 	if err != nil {
 		return contract.ErrResponse(req.RequestID, "REPO-2007", "ERROR", "REQUIRE_ACTION", "repo.relocation_failed", map[string]string{"detail": err.Error()})
 	}

@@ -156,6 +156,7 @@ const (
 	CapRepoAttachIntent        = "repo.attach_intent"
 	CapRepoAttachApprove       = "repo.attach_approve"
 	CapRepoRelocate            = "repo.relocate"
+	CapRepoRelocateRecovery    = "repo.relocate_recovery"
 	CapRepoLocate              = "repo.locate"
 	CapRepoLoadDump            = "repo.load_dump"
 	CapRepoGrantAccess         = "repo.grant_access"
@@ -240,6 +241,7 @@ var AllCapabilities = []string{
 	CapRepoAttachIntent,
 	CapRepoAttachApprove,
 	CapRepoRelocate,
+	CapRepoRelocateRecovery,
 	CapRepoLocate,
 	CapRepoLoadDump,
 	CapRepoDetach,
@@ -689,10 +691,11 @@ type RepoAttachApprovePayload struct {
 }
 
 type RepoRelocatePayload struct {
-	ServerID     string `json:"server_id"`
-	RepoID       string `json:"repo_id"`
-	NewLocalPath string `json:"new_local_path"`
-	MoveExisting bool   `json:"move_existing,omitempty"`
+	ServerID         string `json:"server_id"`
+	RepoID           string `json:"repo_id"`
+	NewLocalPath     string `json:"new_local_path"`
+	MoveExisting     bool   `json:"move_existing,omitempty"`
+	PreserveRecovery bool   `json:"preserve_recovery,omitempty"`
 }
 
 // RepoRenameUnportablePayload renames one object the portable-name gate is

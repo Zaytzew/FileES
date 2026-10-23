@@ -209,6 +209,7 @@ func TestAdvertisedCapabilitiesMatchImplementedV1Subset(t *testing.T) {
 		contract.CapRepoAttachIntent:       true,
 		contract.CapRepoAttachApprove:      true,
 		contract.CapRepoRelocate:           true,
+		contract.CapRepoRelocateRecovery:   true,
 		contract.CapRepoLocate:             true,
 		contract.CapRepoLoadDump:           true,
 		contract.CapRepoDetach:             true,

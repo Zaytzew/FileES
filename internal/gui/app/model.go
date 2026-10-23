@@ -492,6 +492,19 @@ func (vm ViewModel) CanLocateRepository() bool {
 func (vm ViewModel) CanRelocateRepository() bool {
 	return vm.Connected && !vm.Stale && vm.HasCap(contract.CapRepoRelocate)
 }
+
+// A failed local SVN recovery must not hide the way off a full volume.
+// The daemon still freezes writers and refuses unresolved publications and
+// receipted local mutations; this only admits the explicit recovery intent.
+func (vm ViewModel) CanMoveRepository(repo RepoViewModel) bool {
+	if !vm.CanRelocateRepository() || repo.Purpose != "" || !repo.Attached || repo.ServerDeleted || repo.CommitRecoveryRequired || repo.LocalCleanupPending || repo.LifecycleError != "" || repo.LocalPath == "" || (repo.Conversion != nil && repo.Conversion.Running) {
+		return false
+	}
+	if repo.DisplayState() == RepoDisplayActive {
+		return true
+	}
+	return vm.HasCap(contract.CapRepoRelocateRecovery) && repo.State == contract.StateDegraded && repo.WorkingCopyRecovery != nil && repo.CurrentOp == nil && (repo.Access == "r" || repo.Access == "rw")
+}
 func (vm ViewModel) CanClaimRealmAlias() bool {
 	return vm.Connected && !vm.Stale && vm.HasCap(contract.CapRealmAliasClaim)
 }

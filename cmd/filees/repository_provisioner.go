@@ -187,11 +187,12 @@ func checkoutSparseAttachment(ctx context.Context, svn attachmentSVN, record loc
 }
 
 type provisionedAttachment struct {
-	Repo       config.Repo
-	Quiesce    bool
-	Detach     bool
-	Result     chan error
-	Conversion *conversionQuiesceIntent // private, scoped proof for restart-safe quiescence
+	Repo         config.Repo
+	Quiesce      bool
+	Detach       bool
+	Result       chan error
+	Conversion   *conversionQuiesceIntent // private, scoped proof for restart-safe quiescence
+	RecoveryMove *localrepo.Record        // exact private durable intent, never supplied by IPC
 }
 
 func newDaemonProvisioner(local *localrepo.Store, store *provisioning.Store, profiles []clientprofile.Profile) *daemonProvisioner {
@@ -790,7 +791,7 @@ func (p *daemonProvisioner) runRelocate(ctx context.Context, record localrepo.Re
 			return
 		}
 	}
-	if commit.HasPendingLocalMutation(record.LocalPath) {
+	if relocationMutationBlocked(record) {
 		cause := commit.LocalMutationPendingError(record.LocalPath)
 		if p.deferQueuedRelocation(ctx, record, cause) {
 			return
@@ -980,6 +981,9 @@ func (p *daemonProvisioner) quiesceAttachment(ctx context.Context, record localr
 	result := make(chan error, 1)
 	repo := config.Repo{ID: record.RepoID, ServerID: record.ServerID}
 	request := provisionedAttachment{Repo: repo, Quiesce: true, Detach: record.State == localrepo.StateDetaching || record.State == localrepo.StateDeleting, Result: result}
+	if record.RelocationPreserveRecovery {
+		request.RecoveryMove = &record
+	}
 	if record.ConversionID != "" {
 		request.Conversion = &conversionQuiesceIntent{record.OperationID, record.ConversionID, record.LocalPath, record.RepoURL}
 	}

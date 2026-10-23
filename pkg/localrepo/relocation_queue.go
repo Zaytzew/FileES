@@ -10,7 +10,7 @@ func (s *Store) StartQueuedRelocation(expected Record) (Record, error) {
 		if record.ConversionID != "" || !record.RelocationQueued || record.State != StateAttached ||
 			record.ServerID != expected.ServerID || record.RepoID != expected.RepoID ||
 			record.RepoURL != expected.RepoURL || record.LocalPath != expected.LocalPath ||
-			record.PendingLocalPath != expected.PendingLocalPath || record.Access != expected.Access {
+			record.PendingLocalPath != expected.PendingLocalPath || record.Access != expected.Access || record.RelocationPreserveRecovery != expected.RelocationPreserveRecovery {
 			return errors.New("queued relocation attachment changed")
 		}
 		record.State = StateRelocating

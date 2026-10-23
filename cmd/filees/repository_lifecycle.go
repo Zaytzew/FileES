@@ -43,6 +43,14 @@ type repositoryLifecycleService struct {
 }
 
 func (service repositoryLifecycleService) BeginRelocate(serverID, repoID, newLocalPath string, moveExisting bool) (contract.RepoLifecycleResult, error) {
+	return service.beginRelocate(serverID, repoID, newLocalPath, moveExisting, false)
+}
+
+func (service repositoryLifecycleService) BeginRecoveryRelocate(serverID, repoID, newLocalPath string) (contract.RepoLifecycleResult, error) {
+	return service.beginRelocate(serverID, repoID, newLocalPath, true, true)
+}
+
+func (service repositoryLifecycleService) beginRelocate(serverID, repoID, newLocalPath string, moveExisting, preserveRecovery bool) (contract.RepoLifecycleResult, error) {
 	if moveExisting {
 		// Queue admission never waits on the execution fence. The attached
 		// record lets the current writer/recovery finish before the move.
@@ -54,6 +62,9 @@ func (service repositoryLifecycleService) BeginRelocate(serverID, repoID, newLoc
 			return contract.RepoLifecycleResult{}, errors.New("working copy has a pending conversion")
 		}
 		if (record.RelocationQueued || record.State == localrepo.StateRelocating) && record.RelocationMoveExisting && record.PendingLocalPath == filepath.Clean(newLocalPath) {
+			if record.RelocationPreserveRecovery != preserveRecovery {
+				return contract.RepoLifecycleResult{}, errors.New("queued relocation recovery consent differs")
+			}
 			if service.onRelocate != nil {
 				service.onRelocate(record.OperationID)
 			}
@@ -66,7 +77,11 @@ func (service repositoryLifecycleService) BeginRelocate(serverID, repoID, newLoc
 		if check.Exists {
 			return contract.RepoLifecycleResult{}, errors.New("move destination must not exist")
 		}
-		record, err = service.store.QueueRelocation(serverID, repoID, check.CanonicalPath)
+		if preserveRecovery {
+			record, err = service.store.QueueRecoveryRelocation(serverID, repoID, check.CanonicalPath)
+		} else {
+			record, err = service.store.QueueRelocation(serverID, repoID, check.CanonicalPath)
+		}
 		if err != nil {
 			return contract.RepoLifecycleResult{}, err
 		}

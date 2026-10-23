@@ -91,8 +91,9 @@ type Record struct {
 	// RelocationAdoptExisting distinguishes a user-selected moved WC from a
 	// normal relocation. The provisioner must validate and adopt this path;
 	// it must never checkout into or otherwise replace it.
-	RelocationAdoptExisting bool `json:"relocation_adopt_existing,omitempty"`
-	RelocationMoveExisting  bool `json:"relocation_move_existing,omitempty"`
+	RelocationAdoptExisting    bool `json:"relocation_adopt_existing,omitempty"`
+	RelocationMoveExisting     bool `json:"relocation_move_existing,omitempty"`
+	RelocationPreserveRecovery bool `json:"relocation_preserve_recovery,omitempty"`
 	// Kept through CompleteRelocation until the retained source has been
 	// verified and retired. It is a private journal, never a WC pathname.
 	RelocationCopyJournal string `json:"relocation_copy_journal,omitempty"`
@@ -524,6 +525,7 @@ func (s *Store) Abandon(operationID string) (Record, error) {
 		record.RelocationQueued = false
 		record.RelocationAdoptExisting = false
 		record.RelocationMoveExisting = false
+		record.RelocationPreserveRecovery = false
 		record.ReconcileOperationID = ""
 		record.LoadDumpApplyIgnorePolicy = false
 		record.LoadDumpKeepLastRevisions = nil
@@ -552,6 +554,7 @@ func (s *Store) AbandonForDroppedServer(operationID string) (Record, error) {
 		record.PendingLocalPath = ""
 		record.RelocationAdoptExisting = false
 		record.RelocationMoveExisting = false
+		record.RelocationPreserveRecovery = false
 		record.ReconcileOperationID = ""
 		record.LoadDumpApplyIgnorePolicy = false
 		record.LoadDumpKeepLastRevisions = nil
@@ -628,15 +631,19 @@ func (s *Store) MarkError(operationID string, cause error) (Record, error) {
 }
 
 func (s *Store) BeginRelocation(serverID, repoID, newLocalPath string, moveExisting bool) (Record, error) {
-	return s.beginRelocation(serverID, repoID, newLocalPath, false, moveExisting, false)
+	return s.beginRelocation(serverID, repoID, newLocalPath, false, moveExisting, false, false)
 }
 
 func (s *Store) QueueRelocation(serverID, repoID, newLocalPath string) (Record, error) {
-	return s.beginRelocation(serverID, repoID, newLocalPath, false, true, true)
+	return s.beginRelocation(serverID, repoID, newLocalPath, false, true, true, false)
+}
+
+func (s *Store) QueueRecoveryRelocation(serverID, repoID, newLocalPath string) (Record, error) {
+	return s.beginRelocation(serverID, repoID, newLocalPath, false, true, true, true)
 }
 
 func (s *Store) BeginLocate(serverID, repoID, existingLocalPath string) (Record, error) {
-	return s.beginRelocation(serverID, repoID, existingLocalPath, true, false, false)
+	return s.beginRelocation(serverID, repoID, existingLocalPath, true, false, false, false)
 }
 
 // CurrentLifecycle selects the unique unfinished operation for this server/repo.
@@ -665,7 +672,7 @@ func (s *Store) currentLifecycleLocked(serverID, repoID string) (Record, error) 
 	return current, nil
 }
 
-func (s *Store) beginRelocation(serverID, repoID, newLocalPath string, adoptExisting, moveExisting, queued bool) (Record, error) {
+func (s *Store) beginRelocation(serverID, repoID, newLocalPath string, adoptExisting, moveExisting, queued, preserveRecovery bool) (Record, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if adoptExisting && moveExisting {
@@ -684,6 +691,9 @@ func (s *Store) beginRelocation(serverID, repoID, newLocalPath string, adoptExis
 		return Record{}, errors.New("working copy has a pending cross-volume transfer or cleanup")
 	}
 	if (record.State == StateRelocating || record.RelocationQueued) && record.PendingLocalPath == newLocalPath && record.RelocationAdoptExisting == adoptExisting && record.RelocationMoveExisting == moveExisting {
+		if record.RelocationPreserveRecovery != preserveRecovery {
+			return Record{}, errors.New("queued relocation recovery consent differs")
+		}
 		return record, nil
 	}
 	if record.RelocationQueued {
@@ -713,6 +723,7 @@ func (s *Store) beginRelocation(serverID, repoID, newLocalPath string, adoptExis
 	before := record
 	record.State, record.PendingLocalPath, record.RelocationAdoptExisting, record.RelocationMoveExisting, record.LastError, record.UpdatedAt = StateRelocating, newLocalPath, adoptExisting, moveExisting, "", s.now().UTC()
 	record.RelocationQueued = queued
+	record.RelocationPreserveRecovery = preserveRecovery
 	if queued {
 		record.State = StateAttached
 	}
@@ -736,6 +747,7 @@ func (s *Store) CompleteRelocation(operationID string) (Record, error) {
 		record.LocalPath, record.PendingLocalPath, record.RelocationAdoptExisting, record.RelocationMoveExisting, record.State, record.LastError = record.PendingLocalPath, "", false, false, StateAttached, ""
 		record.RelocationQueued = false
 		record.LastErrorKey = ""
+		record.RelocationPreserveRecovery = false
 		return nil
 	})
 }
@@ -751,6 +763,7 @@ func (s *Store) FailRelocation(operationID string, cause error) (Record, error) 
 		record.State, record.PendingLocalPath, record.RelocationAdoptExisting, record.RelocationMoveExisting, record.LastError = StateAttached, "", false, false, cause.Error()
 		record.RelocationQueued = false
 		record.LastErrorKey = "repo.locate_failed"
+		record.RelocationPreserveRecovery = false
 		var fault errcat.Fault
 		if errors.As(cause, &fault) && fault.Code == "REPO-2010" {
 			record.LastErrorKey = string(fault.Key)
@@ -939,6 +952,7 @@ func (s *Store) beginDetachLocked(serverID, repoID string, deleteRepository bool
 	record.PendingLocalPath = ""
 	record.RelocationQueued = false
 	record.RelocationMoveExisting = false
+	record.RelocationPreserveRecovery = false
 	record.RelocationAdoptExisting = false
 	record.DetachOperationID = uuid.NewString()
 	record.DeleteRepository = deleteRepository
@@ -1274,6 +1288,9 @@ func validate(r Record) error {
 	}
 	if r.RelocationQueued && ((r.State != StateAttached && r.State != StateRelocating) || !r.RelocationMoveExisting || r.RelocationAdoptExisting) {
 		return errors.New("invalid queued relocation")
+	}
+	if r.RelocationPreserveRecovery && (!r.RelocationQueued || !r.RelocationMoveExisting || r.ConversionID != "") {
+		return errors.New("recovery consent requires queued existing-copy relocation")
 	}
 	if r.State == StateRelocating || r.RelocationQueued {
 		if r.RelocationAdoptExisting && r.RelocationMoveExisting {

@@ -1001,7 +1001,15 @@ func (adapter repositoryRelocateAdapter) WCConversion(ctx context.Context, p act
 }
 
 func (adapter repositoryRelocateAdapter) RelocateRepository(ctx context.Context, serverID, repoID, newLocalPath string) (string, error) {
-	result, err := adapter.client.RepoRelocate(ctx, contract.RepoRelocatePayload{ServerID: serverID, RepoID: repoID, NewLocalPath: newLocalPath, MoveExisting: true})
+	return adapter.relocate(ctx, serverID, repoID, newLocalPath, false)
+}
+
+func (adapter repositoryRelocateAdapter) RelocateRecoveryRepository(ctx context.Context, serverID, repoID, newLocalPath string) (string, error) {
+	return adapter.relocate(ctx, serverID, repoID, newLocalPath, true)
+}
+
+func (adapter repositoryRelocateAdapter) relocate(ctx context.Context, serverID, repoID, newLocalPath string, preserveRecovery bool) (string, error) {
+	result, err := adapter.client.RepoRelocate(ctx, contract.RepoRelocatePayload{ServerID: serverID, RepoID: repoID, NewLocalPath: newLocalPath, MoveExisting: true, PreserveRecovery: preserveRecovery})
 	if err != nil {
 		return "", err
 	}

@@ -25,7 +25,7 @@ import (
 func TestAnchorRelocationReconnectsAndReadsRemainingPlaceholder(t *testing.T) {
 	for _, rollback := range []bool{false, true} {
 		t.Run(map[bool]string{false: "move", true: "rollback"}[rollback], func(t *testing.T) {
-			testAnchorRelocationProviderSequence(t, rollback, false)
+			testAnchorRelocationProviderSequence(t, rollback, false, false)
 		})
 	}
 }
@@ -34,10 +34,17 @@ func TestAnchorCrossVolumeRelocationReconnectsWithoutHydratingRemote(t *testing.
 	if os.Getenv("FILEES_MOVE_OTHER_VOLUME") == "" {
 		t.Skip("explicit destination volume required")
 	}
-	testAnchorRelocationProviderSequence(t, false, true)
+	testAnchorRelocationProviderSequence(t, false, true, false)
 }
 
-func testAnchorRelocationProviderSequence(t *testing.T, rollback, crossVolume bool) {
+func TestAnchorRecoveryCrossVolumeRelocationPreservesFence(t *testing.T) {
+	if os.Getenv("FILEES_MOVE_OTHER_VOLUME") == "" {
+		t.Skip("explicit destination volume required")
+	}
+	testAnchorRelocationProviderSequence(t, false, true, true)
+}
+
+func testAnchorRelocationProviderSequence(t *testing.T, rollback, crossVolume, preserveRecovery bool) {
 	helper, native := probeTool(t, "FILEES_CFAPI"), probeTool(t, "FILEES_SVN_PROBE")
 	t.Setenv("FILEES_CFAPI", helper)
 	cli, admin := probeTool(t, "FILEES_PROBE_SVN"), probeTool(t, "FILEES_PROBE_SVNADMIN")
@@ -167,7 +174,27 @@ func testAnchorRelocationProviderSequence(t *testing.T, rollback, crossVolume bo
 	m.mu.Lock()
 	old := m.running[anchorKey(record)]
 	m.mu.Unlock()
-	record, err = store.BeginRelocation("server", "repo", newPoint, true)
+	var recoveryBytes []byte
+	if preserveRecovery {
+		recoveryBytes = []byte(`{"schema":"filees.working-copy-recovery/v1","phase":"blocked","detail":"synthetic ENOSPC before relocation"}`)
+		stateDir := filepath.Join(point, ".filees", "state")
+		if err := os.MkdirAll(stateDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(stateDir, "working-copy-recovery.json"), recoveryBytes, 0600); err != nil {
+			t.Fatal(err)
+		}
+		// A disconnected but owned point is still transferable. No recovery
+		// or source-side metadata write is needed to gain move admission.
+		old.cancel()
+		<-old.done
+		record, err = store.QueueRecoveryRelocation("server", "repo", newPoint)
+		if err == nil {
+			record, err = store.StartQueuedRelocation(record)
+		}
+	} else {
+		record, err = store.BeginRelocation("server", "repo", newPoint, true)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -253,6 +280,21 @@ func testAnchorRelocationProviderSequence(t *testing.T, rollback, crossVolume bo
 	}
 	if !cloudfiles.NotOnDisk(filepath.Join(point, "remote.txt")) {
 		t.Fatal("reconnect eagerly downloaded remote file")
+	}
+	if preserveRecovery {
+		marker := filepath.Join(point, ".filees", "state", "working-copy-recovery.json")
+		after, err := os.ReadFile(marker)
+		if err != nil || !bytes.Equal(recoveryBytes, after) || !commit.HasPendingWorkingCopyRecovery(point) {
+			t.Fatal("move lost recovery fence", err)
+		}
+		// Only the existing recovery coordinator may finish the transferred
+		// fence, now on the destination. This uses real native SVN cleanup/update.
+		if _, err := service.RecoverWorkingCopy(ctx, point); err != nil {
+			t.Fatal("destination recovery", err)
+		}
+		if commit.HasPendingWorkingCopyRecovery(point) {
+			t.Fatal("destination recovery did not finish")
+		}
 	}
 	got, err = os.ReadFile(filepath.Join(point, "remote.txt"))
 	if err != nil || !bytes.Equal(got, remote) {

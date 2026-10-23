@@ -116,25 +116,51 @@ func (c *execClient) nativeUpdate(ctx context.Context, wc string, paths []string
 		return "", e
 	}
 	args := []string{"update", "--wc", wc}
-	if targeted {
-		rels, e := nativeRelatives(wc, paths)
+	if !targeted {
+		r, e := c.nativeRemote(ctx, wc, args...)
 		if e != nil {
 			return "", e
 		}
-		if len(rels) == 0 {
-			return "", nil
-		}
-		if len(rels) > nativePathBatch {
-			return "", errors.New("native update exceeds path limit")
-		}
-		args = append(args, "--depth", "empty", "--")
-		args = append(args, rels...)
+		return nativeUpdateReceipt(r)
 	}
-	r, e := c.nativeRemote(ctx, wc, args...)
+	// Validate the entire selection before any update. Reuse the same count
+	// and Windows argument budgets as the other targeted WC operations; never
+	// replace a large selection with a recursive update of the root.
+	rels, e := nativeRelatives(wc, paths)
 	if e != nil {
 		return "", e
 	}
-	return nativeUpdateReceipt(r)
+	if len(rels) == 0 {
+		return "", nil
+	}
+	batches := nativeBatches(rels)
+	changes, conflicts := []any{}, []any{}
+	var revision float64
+	var result map[string]any
+	for i, batch := range batches {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		batchArgs := append([]string{"update", "--wc", wc, "--depth", "empty", "--"}, batch...)
+		r, err := c.nativeRemote(ctx, wc, batchArgs...)
+		if err == nil {
+			_, err = nativeUpdateReceipt(r)
+		}
+		if err != nil {
+			// Prior batches may already have updated WC metadata. Keep the
+			// error, not a partial success receipt: the owning pipeline retains
+			// its intent and may safely re-observe/retry after restart.
+			return "", fmt.Errorf("native update batch %d/%d: %w", i+1, len(batches), err)
+		}
+		revision = max(revision, r["revision"].(float64))
+		changes = append(changes, r["changes"].([]any)...)
+		conflicts = append(conflicts, r["conflicts"].([]any)...)
+		result = r
+	}
+	// Preserve every validated incoming change and conflict, not just the
+	// final batch. Revision is a high-water mark, not proof of uniform WC depth.
+	result["revision"], result["changes"], result["conflicts"] = revision, changes, conflicts
+	return nativeUpdateReceipt(result)
 }
 
 func (c *execClient) nativeFetchSparsePath(ctx context.Context, wc, relativePath string) (string, error) {

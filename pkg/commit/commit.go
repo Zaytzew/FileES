@@ -1816,8 +1816,12 @@ func (s *Service) tryCommitLocked(ctx context.Context, wc string, force bool) er
 		}
 	}
 	if len(deleteDirs) > 0 {
-		if out, err := s.Cli.UpdateDepthEmpty(ctx, wc, deleteDirs); err != nil {
+		out, err := s.Cli.UpdateDepthEmpty(ctx, wc, deleteDirs)
+		if err != nil {
 			return fmt.Errorf("svn update deleted directories: %w\n%s", err, out)
+		}
+		if conflicts, valid := client.UpdateConflicts(out); valid && len(conflicts) > 0 {
+			return fmt.Errorf("svn update deleted directories has conflicts: %s", strings.Join(conflicts, ", "))
 		}
 	}
 	if len(toSvnDelete) > 0 {

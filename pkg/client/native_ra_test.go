@@ -110,6 +110,10 @@ func fakeNativeRA() {
 	if os.Getenv("FILEES_TEST_RA_SLEEP") == "1" {
 		time.Sleep(2 * time.Second)
 	}
+	if len(os.Args) > 1 && os.Args[1] == "update" && os.Getenv("FILEES_TEST_RA_UPDATE_BATCHES") == "1" {
+		fakeNativeUpdateBatch()
+		return
+	}
 	fmt.Print(os.Getenv("FILEES_TEST_RA_REPLY"))
 }
 func TestNativeRAOldHelperRefusedBeforeUpdate(t *testing.T) {

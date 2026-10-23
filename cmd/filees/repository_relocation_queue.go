@@ -71,14 +71,17 @@ func (p *daemonProvisioner) runQueuedRelocation(ctx context.Context, id string) 
 // Publication uncertainty and receipted local operations never gain this bypass.
 func relocationMutationBlocked(r localrepo.Record) bool {
 	if !r.RelocationPreserveRecovery {
-		return commit.HasPendingLocalMutation(r.LocalPath)
+		return commit.HasUnresolvedCommit(r.LocalPath) || commit.HasPendingLocalMutation(r.LocalPath)
 	}
-	if commit.HasUnresolvedCommit(r.LocalPath) || commit.HasPendingLocalTransaction(r.LocalPath) {
+	if commit.HasPendingLocalTransaction(r.LocalPath) {
+		return true
+	}
+	if commit.HasUnresolvedCommit(r.LocalPath) && !publicationRelocationAllowed(r, r.LocalPath) {
 		return true
 	}
 	// After cross-volume target rename the old pathname may not exist. The
 	// transferred state must be checked before activating the new location.
-	return r.RelocationCopyJournal != "" && (commit.HasUnresolvedCommit(r.PendingLocalPath) || commit.HasPendingLocalTransaction(r.PendingLocalPath))
+	return r.RelocationCopyJournal != "" && ((commit.HasUnresolvedCommit(r.PendingLocalPath) && !publicationRelocationAllowed(r, r.PendingLocalPath)) || commit.HasPendingLocalTransaction(r.PendingLocalPath))
 }
 
 // Quiesce may have waited for a writer which created durable recovery proof.

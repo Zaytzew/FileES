@@ -22,9 +22,24 @@ func (r *recoveryRelocator) RelocateRecoveryRepository(_ context.Context, _, _, 
 }
 
 func TestRecoveryRelocationMenuAndConfirmationUseExplicitIntent(t *testing.T) {
+	testRecoveryRelocationIntent(t, false)
+}
+
+func TestPublicationRelocationMenuPreservesUncertainPublication(t *testing.T) {
+	testRecoveryRelocationIntent(t, true)
+}
+
+func testRecoveryRelocationIntent(t *testing.T, publication bool) {
 	source := filepath.Join(t.TempDir(), "Project")
 	repo := app.RepoViewModel{ID: "r", ServerID: "s", Attached: true, Access: "rw", LocalPath: source, State: contract.StateDegraded, WorkingCopyRecovery: &contract.WorkingCopyRecoveryStatus{Phase: "blocked"}}
 	vm := app.ViewModel{Connected: true, Capabilities: map[string]bool{contract.CapRepoRelocate: true, contract.CapRepoRelocateRecovery: true}, Repos: []app.RepoViewModel{repo}}
+	if publication {
+		repo.WorkingCopyRecovery = nil
+		repo.CommitRecoveryRequired = true
+		repo.LocalCopy = &contract.LocalCopySummary{Kind: "working_copy"}
+		vm.Capabilities[contract.CapRepoRelocatePublication] = true
+		vm.Repos = []app.RepoViewModel{repo}
+	}
 	r := &recoveryRelocator{}
 	fake := &platformtest.Fake{
 		PickFolderFunc: func(context.Context, platform.PickFolderRequest) (platform.PickFolderResult, error) {

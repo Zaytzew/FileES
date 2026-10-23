@@ -860,6 +860,12 @@ func workingCopyRootPresent(root string) bool {
 // relocating record is written before quiesce, so a restart can distinguish
 // the pre-rename and post-rename positions without a second checkout.
 func (p *daemonProvisioner) runMoveExisting(ctx context.Context, record localrepo.Record, profile clientprofile.Profile, svn attachmentSVN, target string) {
+	var bindErr error
+	record, bindErr = p.bindPublicationRelocation(record)
+	if bindErr != nil {
+		talk.With("relocation:"+record.OperationID).Errorf("publication relocation snapshot refused: %v", bindErr)
+		return
+	}
 	if record.RelocationCopyJournal != "" {
 		p.runCrossVolumeMove(ctx, record, profile, svn, target)
 		return
@@ -926,6 +932,10 @@ func (p *daemonProvisioner) runMoveExisting(ctx context.Context, record localrep
 	}
 	if err := ensureWorkingCopyIdentity(target, expected); err != nil {
 		talk.With("relocation:"+record.OperationID).Errorf("moved working-copy validation failed; pending intent preserved: %v", err)
+		return
+	}
+	if record.PublicationRelocationProof != "" && !publicationRelocationAllowed(record, target) {
+		talk.With("relocation:" + record.OperationID).Errorf("publication changed during move; pending intent retained")
 		return
 	}
 	updated, err := p.local.CompleteRelocation(record.OperationID)

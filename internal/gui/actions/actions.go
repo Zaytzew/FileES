@@ -1316,7 +1316,7 @@ func (c *Controller) startMoveRepository(ctx context.Context, serverID, repoID s
 			return
 		}
 		confirmation := platform.ConfirmRequest{PresentationKey: "confirm.moveFolder", PresentationArgs: map[string]string{"name": name, "source": repo.LocalPath, "target": target}, Title: "Przenieś folder FileES", Text: "FileES zatrzyma synchronizację, przeniesie cały folder wraz z lokalnymi zmianami i wznowi pracę w nowej lokalizacji.", ConfirmText: "Przenieś", CancelText: "Anuluj"}
-		preserveRecovery := repo.WorkingCopyRecovery != nil && vm.HasCap(contract.CapRepoRelocateRecovery)
+		preserveRecovery := (repo.WorkingCopyRecovery != nil && vm.HasCap(contract.CapRepoRelocateRecovery)) || (repo.CommitRecoveryRequired && vm.HasCap(contract.CapRepoRelocatePublication))
 		if preserveRecovery {
 			confirmation.PresentationKey = "confirm.moveFolderRecovery"
 			confirmation.Title = "Przenieś folder ze stanem odzyskiwania"

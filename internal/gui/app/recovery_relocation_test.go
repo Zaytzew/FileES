@@ -35,3 +35,31 @@ func TestRecoveryMoveIsAvailableWithoutHealthyCFAPI(t *testing.T) {
 		})
 	}
 }
+
+func TestPublicationMoveNeedsOrdinaryCopyAndDedicatedCapability(t *testing.T) {
+	vm := ViewModel{Connected: true, Capabilities: map[string]bool{contract.CapRepoRelocate: true, contract.CapRepoRelocatePublication: true}}
+	repo := RepoViewModel{Attached: true, Access: "rw", LocalPath: "source", State: contract.StateActive, CommitRecoveryRequired: true, LocalCopy: &contract.LocalCopySummary{Kind: "working_copy"}}
+	if !vm.CanMoveRepository(repo) {
+		t.Fatal("ordinary publication relocation hidden")
+	}
+	for _, variant := range []string{"legacy", "virtual", "sparse", "revoked", "busy"} {
+		r := repo
+		v := vm
+		switch variant {
+		case "legacy":
+			v.Capabilities = map[string]bool{contract.CapRepoRelocate: true, contract.CapRepoRelocateRecovery: true}
+		case "virtual":
+			r.LocalCopy = &contract.LocalCopySummary{Kind: "virtual"}
+		case "sparse":
+			r.Sparse = true
+		case "revoked":
+			r.State = contract.StateRevoked
+		case "busy":
+			op := "commit"
+			r.CurrentOp = &op
+		}
+		if v.CanMoveRepository(r) {
+			t.Fatal("unsafe offer", variant)
+		}
+	}
+}

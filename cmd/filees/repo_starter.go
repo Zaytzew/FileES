@@ -871,13 +871,14 @@ func reservationHasLocalChanges(entry client.LockEntry) bool {
 // daemonRepoStarter binds generic supervisor lifecycle to concrete daemon
 // pipelines. daemonCtx, not the reconcile context, owns running instances.
 type daemonRepoStarter struct {
-	pause          *runtime.SyncPause
-	daemonCtx      context.Context
-	repos          map[reposupervisor.Key]repoRuntime
-	newSVN         svnFactory
-	startReadWrite readWriteFactory
-	retryInterval  time.Duration
-	reservations   *reservationProjectionCoordinator
+	preparePublicationLocation func(config.Repo) error
+	pause                      *runtime.SyncPause
+	daemonCtx                  context.Context
+	repos                      map[reposupervisor.Key]repoRuntime
+	newSVN                     svnFactory
+	startReadWrite             readWriteFactory
+	retryInterval              time.Duration
+	reservations               *reservationProjectionCoordinator
 	// Read-only attachments journal what their updates bring in, like the
 	// read-write path; before, only the owner's own commits reached the
 	// journal (owner, 2026-09-28).
@@ -905,6 +906,11 @@ func (s *daemonRepoStarter) Start(startCtx context.Context, desired reposupervis
 	runtime.config.RepoURL = desired.URL
 	runtime.config.EditingPolicy = desired.EditingPolicy
 	runtime.config.EditPassports = passportsRequired(desired.EditingPolicy)
+	if s.preparePublicationLocation != nil {
+		if err := s.preparePublicationLocation(runtime.config); err != nil {
+			return nil, err
+		}
+	}
 	svn := s.newSVN(runtime.config)
 	if job, err := readCanonicalJob(runtime.config); err != nil {
 		return nil, err

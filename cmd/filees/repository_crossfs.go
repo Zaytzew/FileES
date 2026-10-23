@@ -40,6 +40,10 @@ func (p *daemonProvisioner) runCrossVolumeMove(ctx context.Context, r localrepo.
 		log.Errorf("cross-volume SVN identity not verified: %v", err)
 		return
 	}
+	if r.PublicationRelocationProof != "" && !publicationRelocationAllowed(r, target) {
+		log.Errorf("publication changed during copy; both copies and relocation receipt retained")
+		return
+	}
 	updated, err := p.local.CompleteRelocation(r.OperationID)
 	if err != nil {
 		log.Errorf("persist cross-volume activation: %v", err)

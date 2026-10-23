@@ -494,11 +494,15 @@ func (vm ViewModel) CanRelocateRepository() bool {
 }
 
 // A failed local SVN recovery must not hide the way off a full volume.
-// The daemon still freezes writers and refuses unresolved publications and
-// receipted local mutations; this only admits the explicit recovery intent.
+// The daemon still freezes writers and preserves unresolved publications;
+// ordinary publication relocation has its own capability. Receipted local
+// mutations and CFAPI publication HOLD are not admitted by this UI offer.
 func (vm ViewModel) CanMoveRepository(repo RepoViewModel) bool {
-	if !vm.CanRelocateRepository() || repo.Purpose != "" || !repo.Attached || repo.ServerDeleted || repo.CommitRecoveryRequired || repo.LocalCleanupPending || repo.LifecycleError != "" || repo.LocalPath == "" || (repo.Conversion != nil && repo.Conversion.Running) {
+	if !vm.CanRelocateRepository() || repo.Purpose != "" || !repo.Attached || repo.ServerDeleted || repo.LocalCleanupPending || repo.LifecycleError != "" || repo.LocalPath == "" || (repo.Conversion != nil && repo.Conversion.Running) {
 		return false
+	}
+	if repo.CommitRecoveryRequired {
+		return vm.HasCap(contract.CapRepoRelocatePublication) && !repo.Sparse && repo.AnchorRuntime == nil && repo.LocalCopy != nil && repo.LocalCopy.Kind == "working_copy" && repo.CurrentOp == nil && repo.Access == "rw" && (repo.State == contract.StateActive || repo.State == contract.StateDegraded)
 	}
 	if repo.DisplayState() == RepoDisplayActive {
 		return true

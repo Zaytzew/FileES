@@ -157,6 +157,7 @@ const (
 	CapRepoAttachApprove       = "repo.attach_approve"
 	CapRepoRelocate            = "repo.relocate"
 	CapRepoRelocateRecovery    = "repo.relocate_recovery"
+	CapRepoRelocatePublication = "repo.relocate_publication"
 	CapRepoLocate              = "repo.locate"
 	CapRepoLoadDump            = "repo.load_dump"
 	CapRepoGrantAccess         = "repo.grant_access"
@@ -242,6 +243,7 @@ var AllCapabilities = []string{
 	CapRepoAttachApprove,
 	CapRepoRelocate,
 	CapRepoRelocateRecovery,
+	CapRepoRelocatePublication,
 	CapRepoLocate,
 	CapRepoLoadDump,
 	CapRepoDetach,

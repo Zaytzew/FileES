@@ -94,6 +94,10 @@ type Record struct {
 	RelocationAdoptExisting    bool `json:"relocation_adopt_existing,omitempty"`
 	RelocationMoveExisting     bool `json:"relocation_move_existing,omitempty"`
 	RelocationPreserveRecovery bool `json:"relocation_preserve_recovery,omitempty"`
+	// Private snapshot authority for rebinding an unfinished publication only
+	// after verified relocation. Survives CompleteRelocation until startup ACK.
+	PublicationRelocationSource string `json:"publication_relocation_source,omitempty"`
+	PublicationRelocationProof  string `json:"publication_relocation_proof,omitempty"`
 	// Kept through CompleteRelocation until the retained source has been
 	// verified and retired. It is a private journal, never a WC pathname.
 	RelocationCopyJournal string `json:"relocation_copy_journal,omitempty"`
@@ -687,6 +691,9 @@ func (s *Store) beginRelocation(serverID, repoID, newLocalPath string, adoptExis
 	if record.ConversionID != "" {
 		return Record{}, errors.New("working copy has a pending conversion")
 	}
+	if record.PublicationRelocationProof != "" {
+		return Record{}, errors.New("publication location binding requires completion")
+	}
 	if record.RelocationCopyJournal != "" {
 		return Record{}, errors.New("working copy has a pending cross-volume transfer or cleanup")
 	}
@@ -764,6 +771,7 @@ func (s *Store) FailRelocation(operationID string, cause error) (Record, error) 
 		record.RelocationQueued = false
 		record.LastErrorKey = "repo.locate_failed"
 		record.RelocationPreserveRecovery = false
+		record.PublicationRelocationSource, record.PublicationRelocationProof = "", ""
 		var fault errcat.Fault
 		if errors.As(cause, &fault) && fault.Code == "REPO-2010" {
 			record.LastErrorKey = string(fault.Key)
@@ -1291,6 +1299,11 @@ func validate(r Record) error {
 	}
 	if r.RelocationPreserveRecovery && (!r.RelocationQueued || !r.RelocationMoveExisting || r.ConversionID != "") {
 		return errors.New("recovery consent requires queued existing-copy relocation")
+	}
+	if r.PublicationRelocationProof != "" || r.PublicationRelocationSource != "" {
+		if r.Anchor || r.Sparse || r.Purpose != "" || !filepath.IsAbs(r.PublicationRelocationSource) || len(r.PublicationRelocationProof) != 64 || strings.Trim(r.PublicationRelocationProof, "0123456789abcdef") != "" || (r.State != StateRelocating && r.State != StateAttached) {
+			return errors.New("invalid private publication relocation binding")
+		}
 	}
 	if r.State == StateRelocating || r.RelocationQueued {
 		if r.RelocationAdoptExisting && r.RelocationMoveExisting {

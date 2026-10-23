@@ -596,6 +596,72 @@ func (s *Service) Run(ctx context.Context, repoID, wc string, events <-chan watc
 	s.unportableWake = make(chan struct{}, 1)
 	runtime.Go(ctx, func() { s.runUnportableSweep(ctx, wc) })
 
+	// A confirmed limited batch owns one coalesced continuation, not a new
+	// timer period. Return to this select between publications so events and
+	// cancellation can run; reacquire all publication gates for each batch.
+	continueBatch := make(chan struct{}, 1)
+	continuationReady := false
+	runBatch := func(at time.Time, what string) {
+		followup := continuationReady
+		continuationReady = false
+		select {
+		case <-continueBatch:
+		default:
+		}
+		cycleID++
+		lastTick = at
+		projectCycle(contract.CycleRunning, time.Time{})
+		more := false
+		if s.isOfflineBackoff() {
+			lg.Debugf("offline: skipping commit attempt (backoff active)")
+			s.saveCache()
+		} else {
+			var err error
+			more, err = s.tryAutomaticBatch(ctx, wc, followup)
+			if saveErr := s.saveCacheChecked(); saveErr != nil {
+				err = errors.Join(err, fmt.Errorf("persist automatic batch queue: %w", saveErr))
+			}
+			if err != nil {
+				more = false
+				s.recordCommitFailureContext(ctx, what, err)
+			} else {
+				s.publicationSucceeded()
+			}
+		}
+		next := time.Now().Add(window)
+		if more {
+			lg.Infof("commit batch confirmed; continuing immediately with %d pending entries", s.stagingLen())
+			continuationReady = true
+			continueBatch <- struct{}{}
+			next = time.Now()
+		}
+		projectCycle(contract.CycleWaiting, next)
+	}
+	finish := func() {
+		if !s.workingCopyAvailable(wc) {
+			lg.Infof("commit service stop: working copy moved")
+			return
+		}
+		if runtime.MemoryStopping(ctx) {
+			runtime.FinalizationError(ctx, s.saveCacheChecked())
+		} else {
+			s.shutdownDrain(wc)
+		}
+		lg.Infof("commit service stop")
+	}
+	acceptQueued := func() (closed, full bool) {
+		batch, closed := queuedBatchEvents(events)
+		if len(batch) > 0 {
+			// These events have left the channel: preserve them even when
+			// cancellation raced this select, as in the shutdown drain.
+			s.acceptEvents(context.Background(), batch)
+		}
+		if closed {
+			finish()
+		}
+		return closed, len(batch) == 64
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -608,25 +674,11 @@ func (s *Service) Run(ctx context.Context, repoID, wc string, events <-chan watc
 			for ev := range events {
 				s.acceptEvent(ev)
 			}
-			if runtime.MemoryStopping(ctx) {
-				runtime.FinalizationError(ctx, s.saveCacheChecked())
-			} else {
-				s.shutdownDrain(wc)
-			}
-			lg.Infof("commit service stop")
+			finish()
 			return
 		case ev, ok := <-events:
 			if !ok {
-				if !s.workingCopyAvailable(wc) {
-					lg.Infof("commit service stop: working copy moved")
-					return
-				}
-				if runtime.MemoryStopping(ctx) {
-					runtime.FinalizationError(ctx, s.saveCacheChecked())
-				} else {
-					s.shutdownDrain(wc)
-				}
-				lg.Infof("commit service stop")
+				finish()
 				return
 			}
 			if !s.workingCopyAvailable(wc) {
@@ -647,40 +699,48 @@ func (s *Service) Run(ctx context.Context, repoID, wc string, events <-chan watc
 				}
 			}
 			s.acceptEvents(ctx, batch)
+			if continuationReady && len(batch) == 64 {
+				continue // Ingest an event backlog before selecting the next batch.
+			}
 			stagedBytes, watermarkEligible := s.watermarkState(time.Now())
 			if stagedBytes >= s.Rules.BacklogFlushBytes && watermarkEligible && !s.isOfflineBackoff() {
 				// A high watermark may accelerate stable modifications, but it must
 				// never bypass NewLatency for a newly-created file. Large files can
 				// cross the watermark while they are still being written or just
 				// before an application atomically renames its temporary path.
-				if err := s.tryCommitMode(ctx, wc, false); err != nil {
-					s.recordCommitFailureContext(ctx, "high-water commit failed", err)
-				} else {
-					s.publicationSucceeded()
-				}
-				s.saveCache()
+				runBatch(time.Now(), "high-water commit failed")
 			}
+		case <-continueBatch:
+			if !s.workingCopyAvailable(wc) {
+				lg.Infof("commit service stop: working copy moved")
+				return
+			}
+			closed, full := acceptQueued()
+			if closed {
+				return
+			}
+			if full {
+				continueBatch <- struct{}{}
+				continue
+			}
+			runBatch(time.Now(), "continuation commit failed")
 		case tickAt := <-ticker.C:
 			if !s.workingCopyAvailable(wc) {
 				lg.Infof("commit service stop: working copy moved")
 				return
 			}
-			cycleID++
-			lastTick = tickAt
-			projectCycle(contract.CycleRunning, time.Time{})
-			if s.isOfflineBackoff() {
-				lg.Debugf("offline: skipping commit tick (backoff active)")
-				s.saveCache()
-				projectCycle(contract.CycleWaiting, tickAt.Add(window))
-				continue
+			// A buffered tick may win the select over our continuation token.
+			// It must observe the same queued edits before publishing the tail.
+			if continuationReady {
+				closed, full := acceptQueued()
+				if closed {
+					return
+				}
+				if full {
+					continue
+				}
 			}
-			if err := s.tryCommit(ctx, wc); err != nil {
-				s.recordCommitFailureContext(ctx, "commit attempt failed", err)
-			} else {
-				s.publicationSucceeded()
-			}
-			s.saveCache()
-			projectCycle(contract.CycleWaiting, tickAt.Add(window))
+			runBatch(tickAt, "commit attempt failed")
 		}
 	}
 }
@@ -1363,7 +1423,7 @@ func (s *Service) tryCommitLocked(ctx context.Context, wc string, force bool) er
 	}
 
 	// size-adaptive interval: jeśli tiery są skonfigurowane, sprawdź czy minął wymagany odstęp
-	if !force && len(s.Rules.SizeTiers) > 0 {
+	if !force && !batchSeriesContinuation(ctx) && len(s.Rules.SizeTiers) > 0 {
 		var totalBytes int64
 		for _, it := range pending {
 			if it.item.Op != watcher.Deleted {
@@ -1389,7 +1449,12 @@ func (s *Service) tryCommitLocked(ctx context.Context, wc string, force bool) er
 		}
 	}
 	sort.Slice(pending, func(i, j int) bool { return pending[i].item.Rel < pending[j].item.Rel })
+	eligibleCount := len(pending)
 	pending = selectBatch(pending, s.Rules.MaxBatchFiles, s.Rules.MaxBatchBytes)
+	if attempt, _ := ctx.Value(automaticBatchKey{}).(*automaticBatchAttempt); attempt != nil {
+		attempt.limited = len(pending) < eligibleCount
+		attempt.commitsBefore = s.commitBatches.Load()
+	}
 
 	// wstępne listy
 	var addPaths, delPaths, commitPaths []string

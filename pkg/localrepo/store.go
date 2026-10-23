@@ -91,10 +91,13 @@ type Record struct {
 	// RelocationAdoptExisting distinguishes a user-selected moved WC from a
 	// normal relocation. The provisioner must validate and adopt this path;
 	// it must never checkout into or otherwise replace it.
-	RelocationAdoptExisting bool   `json:"relocation_adopt_existing,omitempty"`
-	RelocationMoveExisting  bool   `json:"relocation_move_existing,omitempty"`
-	DetachOperationID       string `json:"detach_operation_id,omitempty"`
-	DeleteRepository        bool   `json:"delete_repository,omitempty"`
+	RelocationAdoptExisting bool `json:"relocation_adopt_existing,omitempty"`
+	RelocationMoveExisting  bool `json:"relocation_move_existing,omitempty"`
+	// Kept through CompleteRelocation until the retained source has been
+	// verified and retired. It is a private journal, never a WC pathname.
+	RelocationCopyJournal string `json:"relocation_copy_journal,omitempty"`
+	DetachOperationID     string `json:"detach_operation_id,omitempty"`
+	DeleteRepository      bool   `json:"delete_repository,omitempty"`
 	// DeleteLocal: after the metadata is removed, the folder itself goes to
 	// the recycle bin (owner, 2026-09-28: "Usuń również lokalny folder").
 	// Persisted so a restart finishes what the user chose.
@@ -677,6 +680,9 @@ func (s *Store) beginRelocation(serverID, repoID, newLocalPath string, adoptExis
 	if record.ConversionID != "" {
 		return Record{}, errors.New("working copy has a pending conversion")
 	}
+	if record.RelocationCopyJournal != "" {
+		return Record{}, errors.New("working copy has a pending cross-volume transfer or cleanup")
+	}
 	if (record.State == StateRelocating || record.RelocationQueued) && record.PendingLocalPath == newLocalPath && record.RelocationAdoptExisting == adoptExisting && record.RelocationMoveExisting == moveExisting {
 		return record, nil
 	}
@@ -736,6 +742,9 @@ func (s *Store) CompleteRelocation(operationID string) (Record, error) {
 
 func (s *Store) FailRelocation(operationID string, cause error) (Record, error) {
 	return s.update(operationID, func(record *Record) error {
+		if record.RelocationCopyJournal != "" {
+			return errors.New("cross-volume receipt must be reconciled, not rolled back by path guessing")
+		}
 		if (record.State != StateRelocating && !(record.State == StateAttached && record.RelocationQueued)) || cause == nil || strings.TrimSpace(cause.Error()) == "" {
 			return errors.New("active relocation and failure are required")
 		}
@@ -770,6 +779,9 @@ func (s *Store) BeginReconcile(serverID, repoID string, applyIgnorePolicy bool, 
 	record := s.records[operationID]
 	if record.State == StateReconciling && record.ReconcileOperationID != "" {
 		return record, nil // resume the same attempt, not a new one
+	}
+	if record.RelocationCopyJournal != "" {
+		return Record{}, errors.New("cross-volume cleanup must finish before reconciliation")
 	}
 	if record.State != StateAttached {
 		return Record{}, errors.New("only an attached repository can be reconciled")
@@ -907,6 +919,9 @@ func (s *Store) beginDetachLocked(serverID, repoID string, deleteRepository bool
 	record := s.records[operationID]
 	if record.ConversionID != "" {
 		return Record{}, errors.New("finish or roll back the working-copy conversion before detach")
+	}
+	if record.RelocationCopyJournal != "" {
+		return Record{}, errors.New("cross-volume transfer or cleanup must finish before detach")
 	}
 	targetState := StateDetaching
 	if deleteRepository {
@@ -1201,6 +1216,9 @@ func (s *Store) Get(operationID string) (Record, bool) {
 }
 
 func validate(r Record) error {
+	if r.RelocationCopyJournal != "" && (!filepath.IsAbs(r.RelocationCopyJournal) || r.Anchor || r.ConversionID != "") {
+		return errors.New("invalid cross-volume relocation journal")
+	}
 	if err := validateConversionLifecycle(r); err != nil {
 		return err
 	}

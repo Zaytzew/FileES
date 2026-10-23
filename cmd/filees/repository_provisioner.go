@@ -16,6 +16,7 @@ import (
 
 	"filees/internal/durable"
 	"filees/internal/trash"
+	"filees/internal/wcmove"
 	"filees/pkg/client"
 	"filees/pkg/clientprofile"
 	"filees/pkg/clientview"
@@ -38,7 +39,8 @@ type daemonProvisioner struct {
 	provisioning            *provisioning.Store
 	mu                      sync.RWMutex
 	detachMu                sync.Mutex
-	localIntentMu           sync.Mutex   // lifecycle intent admission versus explicit CFAPI actions
+	localIntentMu           sync.Mutex // lifecycle intent admission versus explicit CFAPI actions
+	crossMoveCleanupMu      sync.Mutex
 	creationWaiters         atomic.Int32 // metadata observers yield to queued creation preparation
 	conversionRoot          string
 	conversionMu            sync.Mutex
@@ -56,6 +58,7 @@ type daemonProvisioner struct {
 	projectAnchorWorkItem   func(context.Context, config.Repo, client.ProjectionRemoval) error
 	completeAnchorWorkItems func(context.Context, config.Repo) error
 	relocationCheck         func(localrepo.Record) error // fresh projected authority before queued execution
+	moveWorkingCopy         func(string, string) error   // test seam; production uses os.Rename
 	profiles                map[string]clientprofile.Profile
 	queue                   chan string
 	queued                  map[string]bool // deduplicate wakeups; durable journals remain authoritative
@@ -374,6 +377,9 @@ func (p *daemonProvisioner) retryPendingCleanup(ctx context.Context) {
 	}
 	defer release()
 	for _, record := range p.local.List() {
+		if record.State == localrepo.StateAttached && record.RelocationCopyJournal != "" && !record.RemoteDeletionObserved {
+			p.cleanupCrossVolumeMove(ctx, record)
+		}
 		if record.State == localrepo.StateDeleting && record.ServerDeleteCompleted && !record.LocalCleanupCompleted {
 			p.retryLocalCleanup(ctx, record.OperationID)
 		}
@@ -853,6 +859,10 @@ func workingCopyRootPresent(root string) bool {
 // relocating record is written before quiesce, so a restart can distinguish
 // the pre-rename and post-rename positions without a second checkout.
 func (p *daemonProvisioner) runMoveExisting(ctx context.Context, record localrepo.Record, profile clientprofile.Profile, svn attachmentSVN, target string) {
+	if record.RelocationCopyJournal != "" {
+		p.runCrossVolumeMove(ctx, record, profile, svn, target)
+		return
+	}
 	source := record.LocalPath
 	sourceInfo, sourceErr := os.Lstat(source)
 	targetInfo, targetErr := os.Lstat(target)
@@ -886,7 +896,20 @@ func (p *daemonProvisioner) runMoveExisting(ctx context.Context, record localrep
 		if record.Anchor && p.traceAnchorRelocation != nil {
 			p.traceAnchorRelocation(ctx, record, "move_before")
 		}
-		if err := moveWorkingCopyWithRetry(ctx, source, target, os.Rename); err != nil {
+		rename := p.moveWorkingCopy
+		if rename == nil {
+			rename = os.Rename
+		}
+		if err := moveWorkingCopyWithRetry(ctx, source, target, rename); err != nil {
+			if wcmove.IsCrossDevice(err) && !record.Anchor {
+				updated, saveErr := p.local.BeginRelocationCopy(record.OperationID)
+				if saveErr != nil {
+					talk.With("relocation:"+record.OperationID).Errorf("persist cross-volume intent: %v", saveErr)
+					return
+				}
+				p.runCrossVolumeMove(ctx, updated, profile, svn, target)
+				return
+			}
 			p.rollbackRelocation(ctx, record, profile, fmt.Errorf("move working copy within one volume: %w", err))
 			return
 		}
@@ -930,6 +953,9 @@ func moveWorkingCopyWithRetry(ctx context.Context, source, target string, rename
 		}
 		if last = rename(source, target); last == nil {
 			return nil
+		}
+		if wcmove.IsCrossDevice(last) {
+			return last
 		}
 		select {
 		case <-ctx.Done():
@@ -1510,6 +1536,11 @@ func (p *daemonProvisioner) rollbackReconcile(ctx context.Context, record localr
 }
 
 func (p *daemonProvisioner) rollbackRelocation(ctx context.Context, record localrepo.Record, profile clientprofile.Profile, cause error) {
+	if record.RelocationCopyJournal != "" {
+		_ = p.local.RecordRelocationCopyError(record.OperationID, cause)
+		talk.With("relocation:"+record.OperationID).Errorf("cross-volume receipt retained; source runtime not guessed: %v", cause)
+		return
+	}
 	if record.RelocationQueued && ctx.Err() != nil {
 		return
 	}

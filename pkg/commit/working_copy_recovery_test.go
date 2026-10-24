@@ -9,7 +9,33 @@ import (
 
 	"filees/pkg/client"
 	contract "filees/pkg/contract/v1"
+	"filees/pkg/runtime"
 )
+
+func TestDeferredPausedRecoveryRunsBeforeUnchangedHead(t *testing.T) {
+	wc := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wc, ".filees", "state"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	pause := &runtime.SyncPause{}
+	pause.SetManual(true)
+	c := &revisionClient{local: 512, remote: 512}
+	s := &Service{Cli: c, Pause: pause, RepoURL: "svn://fixture/repo"}
+	s.BindWorkingCopy("repo", wc)
+	s.DeferWorkingCopyRecovery()
+	s.pollOnce(t.Context(), wc, filepath.Join(wc, ".filees", "state", "head.rev"))
+	if c.cleanupCalls != 0 || HasPendingWorkingCopyRecovery(wc) {
+		t.Fatal("paused recovery mutated WC")
+	}
+	pause.SetManual(false)
+	if err := s.tryCommit(t.Context(), wc); !errors.Is(err, ErrWorkingCopyRecoveryPending) {
+		t.Fatal("publication crossed deferred fence", err)
+	}
+	s.pollOnce(t.Context(), wc, filepath.Join(wc, ".filees", "state", "head.rev"))
+	if c.cleanupCalls != 1 || c.update != 1 || s.workingRecoveryRequired.Load() || HasPendingWorkingCopyRecovery(wc) {
+		t.Fatal("unchanged HEAD hid paused startup recovery")
+	}
+}
 
 func TestWorkingCopyRecoveryRetriesBeforeUnchangedHeadShortcut(t *testing.T) {
 	wc := t.TempDir()

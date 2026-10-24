@@ -54,6 +54,17 @@ func (s *Service) setWorkingCopyRecovery(wc, phase string, cause error) error {
 	return err
 }
 
+// DeferWorkingCopyRecovery keeps paused startup work ahead of publication and
+// the unchanged-HEAD shortcut. It performs no filesystem or SVN mutation while
+// paused. Every paused restart establishes this fence again; the first admitted
+// poll persists the normal recovery marker before cleanup/update.
+func (s *Service) DeferWorkingCopyRecovery() {
+	s.workingRecoveryRequired.Store(true)
+	if s.OnWorkingCopyRecovery != nil {
+		s.OnWorkingCopyRecovery(&contract.WorkingCopyRecoveryStatus{Phase: "waiting"})
+	}
+}
+
 // RecoverWorkingCopy is startup-only before the service's periodic workers.
 // It does not call another locking service method from a native callback.
 func (s *Service) RecoverWorkingCopy(ctx context.Context, wc string) (string, error) {

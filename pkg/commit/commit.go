@@ -2463,6 +2463,14 @@ func (s *Service) loadCache() {
 	s.mu.Lock()
 	s.intentReceipts = receipts
 	for _, e := range entries {
+		// Abs is a derived lookup path, not durable publication identity.
+		// A verified move preserves cache bytes, so they may still name the
+		// retired WC. Never interpret that missing old path as a cancelled add
+		// (or read an unrelated occupant if the old location is reused).
+		abs := e.Abs
+		if s.wc != "" && safeIntentPath(e.Rel) {
+			abs = filepath.Join(s.wc, filepath.FromSlash(e.Rel))
+		}
 		lastSeen := e.LastSeen
 		if lastSeen.IsZero() {
 			// Cache written before LastSeen existed, or never updated:
@@ -2473,7 +2481,7 @@ func (s *Service) loadCache() {
 		s.staging[e.Rel] = &stageItem{
 			ResolutionID:   e.ResolutionID,
 			Rel:            e.Rel,
-			Abs:            e.Abs,
+			Abs:            abs,
 			OldRel:         e.OldRel,
 			RenameVerified: e.RenameVerified,
 			MoveScheduled:  e.MoveScheduled,

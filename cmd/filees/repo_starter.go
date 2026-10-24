@@ -258,6 +258,9 @@ func (s *passportSession) stop() {
 func recoverReadWriteWorkingCopy(ctx context.Context, svn client.Client, wc string, service *commit.Service, sink *errmap.Sink, logger talk.Logger, received ...func(string)) bool {
 	leave, err := service.Pause.Enter(ctx, "", false)
 	if err != nil {
+		if errors.Is(err, runtime.ErrSyncPaused) {
+			service.DeferWorkingCopyRecovery()
+		}
 		return false
 	}
 	defer leave()

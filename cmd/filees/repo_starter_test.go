@@ -21,6 +21,7 @@ import (
 	"filees/pkg/ipcserver"
 	"filees/pkg/passport"
 	"filees/pkg/reposupervisor"
+	"filees/pkg/runtime"
 	"filees/pkg/talk"
 	"filees/pkg/watcher"
 )
@@ -362,6 +363,34 @@ type recoveryClient struct {
 	entries                 []client.StatusEntry
 	statusErr               error
 	updateErr               error
+}
+
+func TestPausedStartupRetainsWorkingCopyRecovery(t *testing.T) {
+	wc := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wc, ".filees", "state"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(wc, ".svn"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	pause := &runtime.SyncPause{}
+	pause.SetManual(true)
+	var status *contract.WorkingCopyRecoveryStatus
+	fake := &recoveryClient{}
+	service := &commit.Service{Cli: fake, Pause: pause, OnWorkingCopyRecovery: func(p *contract.WorkingCopyRecoveryStatus) { status = p }}
+	if recoverReadWriteWorkingCopy(t.Context(), fake, wc, service, nil, talk.Logger{}) {
+		t.Fatal("paused recovery ran")
+	}
+	if fake.cleanup != 0 || status == nil || status.Phase != "waiting" {
+		t.Fatalf("deferred startup lost recovery: cleanup=%d status=%+v", fake.cleanup, status)
+	}
+	pause.SetManual(false)
+	if _, err := service.RecoverWorkingCopy(t.Context(), wc); err != nil {
+		t.Fatal(err)
+	}
+	if fake.cleanup != 1 || fake.update != 1 || status != nil {
+		t.Fatal("recovery did not complete after resume")
+	}
 }
 
 func (f *recoveryClient) Cleanup(context.Context, string) (string, error) {

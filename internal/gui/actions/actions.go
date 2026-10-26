@@ -21,7 +21,6 @@ import (
 	"filees/internal/gui/journal"
 	"filees/internal/gui/platform"
 	"filees/internal/gui/tray"
-	contract "filees/pkg/contract/v1"
 	"filees/pkg/localpin"
 	"filees/pkg/portablepath"
 	"filees/pkg/realmbranding"
@@ -1316,7 +1315,7 @@ func (c *Controller) startMoveRepository(ctx context.Context, serverID, repoID s
 			return
 		}
 		confirmation := platform.ConfirmRequest{PresentationKey: "confirm.moveFolder", PresentationArgs: map[string]string{"name": name, "source": repo.LocalPath, "target": target}, Title: "Przenieś folder FileES", Text: "FileES zatrzyma synchronizację, przeniesie cały folder wraz z lokalnymi zmianami i wznowi pracę w nowej lokalizacji.", ConfirmText: "Przenieś", CancelText: "Anuluj"}
-		preserveRecovery := (repo.WorkingCopyRecovery != nil && vm.HasCap(contract.CapRepoRelocateRecovery)) || (repo.CommitRecoveryRequired && vm.HasCap(contract.CapRepoRelocatePublication))
+		preserveRecovery := vm.MovePreservesRecovery(repo)
 		if preserveRecovery {
 			confirmation.PresentationKey = "confirm.moveFolderRecovery"
 			confirmation.Title = "Przenieś folder ze stanem odzyskiwania"

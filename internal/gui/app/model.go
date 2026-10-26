@@ -493,6 +493,14 @@ func (vm ViewModel) CanRelocateRepository() bool {
 	return vm.Connected && !vm.Stale && vm.HasCap(contract.CapRepoRelocate)
 }
 
+// MovePreservesRecovery selects the explicit recovery consent for an already
+// admitted move. Capability names belong here, not in the action controller;
+// CanMoveRepository and the daemon still own admission and its recheck.
+func (vm ViewModel) MovePreservesRecovery(repo RepoViewModel) bool {
+	return (repo.WorkingCopyRecovery != nil && vm.HasCap(contract.CapRepoRelocateRecovery)) ||
+		(repo.CommitRecoveryRequired && vm.HasCap(contract.CapRepoRelocatePublication))
+}
+
 // A failed local SVN recovery must not hide the way off a full volume.
 // The daemon still freezes writers and preserves unresolved publications;
 // ordinary publication relocation has its own capability. Receipted local

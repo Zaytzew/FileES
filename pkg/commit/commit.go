@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"filees/internal/durable"
+	"filees/internal/snapshotfile"
 	"filees/pkg/activity"
 	"filees/pkg/client"
 	"filees/pkg/cloudfiles"
@@ -2448,7 +2449,7 @@ func opFromName(s string) watcher.OpType {
 }
 
 func (s *Service) loadCache() {
-	data, err := os.ReadFile(s.cachePath)
+	data, err := snapshotfile.ReadFile(s.cachePath)
 	if err != nil {
 		return
 	} // no cache yet = normal on first run
@@ -2734,7 +2735,7 @@ func atomicWriteJSONSliceInExistingDir(path string, v any) error {
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, path); err != nil {
+	if err := snapshotfile.Replace(tmp, path); err != nil {
 		return err
 	}
 	return durable.SyncDirectory(dir)

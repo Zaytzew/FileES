@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"filees/internal/snapshotfile"
 	"filees/pkg/client"
 	"filees/pkg/commit"
 	contract "filees/pkg/contract/v1"
@@ -949,7 +950,7 @@ type cacheEntry struct {
 // can hold and this cannot count is a projection that disagrees with the
 // daemon about whether there is work.
 func readPendingStats(path string) contract.PendingStats {
-	data, err := os.ReadFile(path)
+	data, err := snapshotfile.ReadFile(path)
 	if err != nil {
 		return contract.PendingStats{}
 	}

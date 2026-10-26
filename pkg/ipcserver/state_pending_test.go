@@ -2,9 +2,14 @@ package ipcserver
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+
+	"filees/internal/snapshotfile"
+	contract "filees/pkg/contract/v1"
 )
 
 func TestReadPendingStatsCountsFilesAndKnownBytes(t *testing.T) {
@@ -96,5 +101,80 @@ func TestReadPendingStatsSeparatesHeldRenames(t *testing.T) {
 	got := readPendingStats(cache)
 	if got.Renamed != 0 || got.RenameUncertain != 1 {
 		t.Fatalf("held rename must not be counted as an ordinary one: %+v", got)
+	}
+}
+
+// Exercise the real IPC status reader against the same replacement gate as
+// the commit writer, with legacy and receipted queue formats. A torn/missing
+// read would falsely project an empty queue and must not be accepted here.
+func TestPendingStatusConcurrentWithQueueReplacement(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "pending.bin")
+	if err := os.WriteFile(file, []byte("12345"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "cache.json")
+	entries := []cacheEntry{
+		{Abs: file, Op: "added"}, {Abs: file, Op: "modified"},
+		{Abs: file, Op: "deleted"}, {Abs: file, Op: "renamed"},
+		{Abs: file, Op: "rename_uncertain"},
+	}
+	legacy, err := json.Marshal(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipted, err := json.Marshal(map[string]any{
+		"schema": "filees.commit-cache/v2", "entries": entries,
+		"receipts": []map[string]string{{"plan_id": "retained-decision"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, legacy, 0600); err != nil {
+		t.Fatal(err)
+	}
+	want := contract.PendingStats{Added: 1, Modified: 1, Deleted: 1, Renamed: 1, RenameUncertain: 1, TotalBytes: 20}
+	stop := make(chan struct{})
+	errs := make(chan error, 4)
+	var readers sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		readers.Add(1)
+		go func() {
+			defer readers.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				if got := readPendingStats(path); got != want {
+					errs <- fmt.Errorf("pending snapshot = %+v, want %+v", got, want)
+					return
+				}
+			}
+		}()
+	}
+	var writeErr error
+	for i := 0; i < 80; i++ {
+		raw := legacy
+		if i%2 == 0 {
+			raw = receipted
+		}
+		tmp := path + ".next"
+		if writeErr = os.WriteFile(tmp, raw, 0600); writeErr != nil {
+			break
+		}
+		if writeErr = snapshotfile.Replace(tmp, path); writeErr != nil {
+			break
+		}
+	}
+	close(stop)
+	readers.Wait()
+	close(errs)
+	if writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	for err := range errs {
+		t.Error(err)
 	}
 }

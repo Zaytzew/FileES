@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"sort"
 	"time"
 
@@ -28,10 +29,11 @@ func BatchScope(serverID string, view clientview.View) string {
 }
 
 type BatchRequest struct {
-	Schema string            `json:"schema"`
-	Scope  string            `json:"scope"`
-	After  string            `json:"after,omitempty"`
-	Known  map[string]string `json:"known,omitempty"`
+	Schema string             `json:"schema"`
+	Scope  string             `json:"scope"`
+	After  string             `json:"after,omitempty"`
+	Known  map[string]string  `json:"known,omitempty"`
+	Chunk  *BatchChunkRequest `json:"chunk,omitempty"`
 }
 
 type BatchEntry struct {
@@ -42,18 +44,21 @@ type BatchEntry struct {
 	Generation      string        `json:"generation"`
 	ViewGeneratedAt *time.Time    `json:"view_generated_at"`
 	StorageWrite    *StorageWrite `json:"storage_write,omitempty"`
+	Chunk           *BatchChunk   `json:"chunk,omitempty"`
+	Unavailable     string        `json:"unavailable,omitempty"`
 }
 
 type BatchResponse struct {
-	Schema       string       `json:"schema"`
-	ServerID     string       `json:"server_id"`
-	ClientID     string       `json:"client_id"`
-	RealmID      string       `json:"realm_id"`
-	Scope        string       `json:"scope"`
-	After        string       `json:"after"`
-	Next         string       `json:"next"`
-	Repositories []string     `json:"repositories"`
-	Entries      []BatchEntry `json:"entries"`
+	Schema       string             `json:"schema"`
+	ServerID     string             `json:"server_id"`
+	ClientID     string             `json:"client_id"`
+	RealmID      string             `json:"realm_id"`
+	Scope        string             `json:"scope"`
+	After        string             `json:"after"`
+	Next         string             `json:"next"`
+	Repositories []string           `json:"repositories"`
+	Entries      []BatchEntry       `json:"entries"`
+	Chunk        *BatchChunkRequest `json:"chunk,omitempty"`
 }
 
 func batchDigest(v any) string {
@@ -69,8 +74,11 @@ func batchHash(h string) bool {
 }
 
 func (r BatchRequest) Validate() error {
-	if r.Schema != BatchSchema || !batchHash(r.Scope) || (r.After != "" && !batchID(r.After)) || len(r.Known) > BatchMaxRepositories {
+	if (r.Schema != BatchSchema && r.Schema != BatchPagedSchema) || !batchHash(r.Scope) || (r.After != "" && !batchID(r.After)) || len(r.Known) > BatchMaxRepositories {
 		return errors.New("invalid reservation batch request")
+	}
+	if r.Chunk != nil && (r.Schema != BatchPagedSchema || !r.Chunk.valid()) {
+		return errors.New("invalid reservation chunk request")
 	}
 	for id, version := range r.Known {
 		if !batchID(id) || !batchHash(version) {
@@ -121,7 +129,7 @@ func BatchPage(ids []string, after string) ([]string, string, error) {
 // revision, ownership, errors or authority. Sorting is not done here: producer
 // ordering is canonical; a reordered payload safely becomes a full update.
 func BatchVersion(scope string, r Result) string {
-	r.AsOf, r.Generation, r.ViewGeneratedAt, r.StorageWrite = time.Time{}, "", nil, nil
+	r = batchContent(r)
 	return batchDigest(struct {
 		Scope  string
 		Result Result
@@ -149,8 +157,22 @@ func ParseBatchResponse(raw []byte) (BatchResponse, error) {
 
 func (r BatchResponse) validateShape() error {
 	page, next, err := BatchPage(r.Repositories, r.After)
-	if err != nil || r.Repositories == nil || r.Entries == nil || r.Schema != BatchSchema || !batchHash(r.Scope) || r.ServerID == "" || !batchID(r.ClientID) || !batchID(r.RealmID) || next != r.Next || len(page) != len(r.Entries) {
+	if err != nil || r.Repositories == nil || r.Entries == nil || (r.Schema != BatchSchema && r.Schema != BatchPagedSchema) || !batchHash(r.Scope) || r.ServerID == "" || !batchID(r.ClientID) || !batchID(r.RealmID) || next != r.Next {
 		return errors.New("invalid reservation batch response")
+	}
+	if r.Chunk != nil {
+		if r.Schema != BatchPagedSchema || !r.Chunk.valid() || !slices.Contains(page, r.Chunk.RepoID) {
+			return errors.New("invalid reservation chunk response")
+		}
+		page = []string{r.Chunk.RepoID}
+	}
+	if len(page) != len(r.Entries) {
+		return errors.New("invalid reservation batch entries")
+	}
+	for i, entry := range r.Entries {
+		if entry.RepoID != page[i] || !batchHash(entry.Version) || validateBatchEntry(r.Schema, entry) != nil {
+			return errors.New("invalid reservation batch entry")
+		}
 	}
 	return nil
 }
@@ -159,7 +181,7 @@ func (r BatchResponse) validateShape() error {
 // use local request START, not response arrival or completion of all pages.
 func ApplyBatch(req BatchRequest, r BatchResponse, serverID, clientID, realmID string, cached map[string]Result) (map[string]Result, error) {
 	fail := errors.New("reservation batch does not match request or cache")
-	if req.Validate() != nil || r.validateShape() != nil || r.Scope != req.Scope || r.After != req.After || r.ServerID != serverID || r.ClientID != clientID || r.RealmID != realmID {
+	if ValidateBatchEnvelope(req, r, serverID, clientID, realmID) != nil || req.Chunk != nil {
 		return nil, fail
 	}
 	ids, next, err := BatchPage(r.Repositories, req.After)
@@ -168,7 +190,7 @@ func ApplyBatch(req BatchRequest, r BatchResponse, serverID, clientID, realmID s
 	}
 	results := make(map[string]Result, len(ids))
 	for i, e := range r.Entries {
-		if e.RepoID != ids[i] || !batchHash(e.Version) {
+		if e.RepoID != ids[i] || !batchHash(e.Version) || e.Chunk != nil || e.Unavailable != "" {
 			return nil, fail
 		}
 		var result Result

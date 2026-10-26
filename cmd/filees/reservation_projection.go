@@ -57,6 +57,7 @@ type reservationProjectionCoordinator struct {
 	views            map[string]clientview.View
 	viewEpochs       map[string]uint64
 	batchLegacyUntil map[string]time.Time
+	pagedLegacyUntil map[string]time.Time
 	results          map[reposupervisor.Key]cachedReservationResult
 	// detached remembers which servers have told us this client is no longer
 	// one of theirs, so the fact is stated once instead of every cycle.
@@ -102,6 +103,7 @@ func newReservationProjectionCoordinator(ctx context.Context, ipc *ipcserver.Ser
 		views:            make(map[string]clientview.View),
 		viewEpochs:       make(map[string]uint64),
 		batchLegacyUntil: make(map[string]time.Time),
+		pagedLegacyUntil: make(map[string]time.Time),
 		results:          make(map[reposupervisor.Key]cachedReservationResult),
 		detached:         make(map[string]bool),
 		paused:           make(map[string]bool),
@@ -143,6 +145,7 @@ func (coordinator *reservationProjectionCoordinator) UpdateProfile(profile clien
 	if exists && (old.ClientID != profile.ClientID || old.Address != profile.Address || old.SSHPort != profile.SSHPort || old.IdentityFile != profile.IdentityFile || old.KnownHosts != profile.KnownHosts) {
 		coordinator.profileEpochs[profile.ServerID]++
 		delete(coordinator.batchLegacyUntil, profile.ServerID)
+		delete(coordinator.pagedLegacyUntil, profile.ServerID)
 		for key := range coordinator.results {
 			if key.ServerID == profile.ServerID {
 				delete(coordinator.results, key)

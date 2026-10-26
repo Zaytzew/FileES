@@ -118,7 +118,7 @@ func runReservationProjectionWorker(configPath string, args []string, in io.Read
 	var selector struct {
 		Schema string `json:"schema"`
 	}
-	if json.Unmarshal(raw, &selector) == nil && selector.Schema == reservationv1.BatchSchema {
+	if json.Unmarshal(raw, &selector) == nil && (selector.Schema == reservationv1.BatchSchema || selector.Schema == reservationv1.BatchPagedSchema) {
 		req, err := reservationv1.ParseBatchRequest(raw)
 		if err != nil {
 			report(stderr, "reservation batch request", err)

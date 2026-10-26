@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"filees/pkg/repoworker"
@@ -79,7 +80,13 @@ func reservationBatchAttempt(ctx context.Context, config serverconfig.Config, cl
 		if err != nil {
 			return err
 		}
-		r := reservationv1.BatchResponse{Schema: reservationv1.BatchSchema, ServerID: config.ServerID, ClientID: clientID, RealmID: view.RealmID, Scope: req.Scope, After: req.After, Next: next, Repositories: ids, Entries: []reservationv1.BatchEntry{}}
+		if req.Chunk != nil {
+			if !slices.Contains(page, req.Chunk.RepoID) {
+				return errors.New("reservation chunk outside authorized page")
+			}
+			page = []string{req.Chunk.RepoID}
+		}
+		r := reservationv1.BatchResponse{Schema: req.Schema, ServerID: config.ServerID, ClientID: clientID, RealmID: view.RealmID, Scope: req.Scope, After: req.After, Next: next, Repositories: ids, Entries: []reservationv1.BatchEntry{}, Chunk: req.Chunk}
 		for _, id := range page {
 			if err := ctx.Err(); err != nil {
 				return err
@@ -90,6 +97,14 @@ func reservationBatchAttempt(ctx context.Context, config serverconfig.Config, cl
 			} // no partial ACK or stale fallback on authority failure
 			if result.RepoID != id || result.Schema != reservationv1.AutolockSchema || result.RepositoryState != "active" {
 				return errors.New("invalid reservation batch source")
+			}
+			if req.Schema == reservationv1.BatchPagedSchema {
+				entry, err := reservationv1.PagedBatchEntry(req.Scope, result, req.Known[id], req.Chunk)
+				if err != nil {
+					return err
+				}
+				r.Entries = append(r.Entries, entry)
+				continue
 			}
 			sourceRaw, err := json.Marshal(result)
 			if err != nil {

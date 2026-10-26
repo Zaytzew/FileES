@@ -8,6 +8,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	reservationv1 "filees/pkg/reservation/v1"
 )
@@ -56,6 +57,46 @@ func TestBatchPinnedSSHNegotiation(t *testing.T) {
 			cancel()
 			if _, err = c.FetchBatch(ctx, reservationv1.BatchRequest{Schema: reservationv1.BatchSchema, Scope: strings.Repeat("a", 64)}); err == nil || errors.Is(err, ErrBatchUnsupported) {
 				t.Fatal("cancel negotiated legacy")
+			}
+		})
+	}
+}
+
+func TestPagedBatchPinnedSSHAndExplicitNegotiation(t *testing.T) {
+	for _, mode := range []string{"ok", "old", "denied", "malformed"} {
+		t.Run(mode, func(t *testing.T) {
+			host, _ := generateKey(t)
+			identity, private := generateKey(t)
+			address := startReservationSSHResponse(t, host, identity.PublicKey(), func(in *bufio.Reader, out, stderr *bytes.Buffer) uint32 {
+				line, _ := in.ReadString('\n')
+				req, err := reservationv1.ParseBatchRequest([]byte(line))
+				if err != nil || req.Schema != reservationv1.BatchPagedSchema {
+					t.Error("wrong request", err)
+					return 1
+				}
+				if mode == "old" {
+					stderr.WriteString("reservation request schema mismatch")
+					return 1
+				}
+				if mode == "denied" {
+					stderr.WriteString("access denied")
+					return 1
+				}
+				chunk := &reservationv1.BatchChunk{Total: 9 << 20, Data: bytes.Repeat([]byte("x"), reservationv1.BatchChunkBytes)}
+				if mode == "malformed" {
+					chunk.Total = reservationv1.BatchMaxItemBytes + 1
+				}
+				r := reservationv1.BatchResponse{Schema: reservationv1.BatchPagedSchema, Scope: req.Scope, ServerID: "lab", ClientID: testRepoID, RealmID: testRepoID, Repositories: []string{testRepoID}, Entries: []reservationv1.BatchEntry{{RepoID: testRepoID, Version: strings.Repeat("a", 64), AsOf: time.Now(), Generation: "1", Chunk: chunk}}}
+				json.NewEncoder(out).Encode(r)
+				return 0
+			})
+			c := configuredClient(t, address, host.PublicKey(), private)
+			r, err := c.FetchPagedBatch(t.Context(), reservationv1.BatchRequest{Schema: reservationv1.BatchPagedSchema, Scope: strings.Repeat("b", 64)})
+			if (err == nil) != (mode == "ok") || errors.Is(err, ErrBatchUnsupported) != (mode == "old") {
+				t.Fatal(mode, err)
+			}
+			if mode == "ok" && len(r.Entries[0].Chunk.Data) != reservationv1.BatchChunkBytes {
+				t.Fatal("chunk changed on wire")
 			}
 		})
 	}

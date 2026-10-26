@@ -12,6 +12,15 @@ import (
 
 var ErrBatchUnsupported = errors.New("server does not support reservation batches")
 
+// FetchPagedBatch is explicit capability negotiation. Only an old schema
+// rejection permits the caller to try v1; transport/authority failures do not.
+func (c *Client) FetchPagedBatch(ctx context.Context, req reservationv1.BatchRequest) (reservationv1.BatchResponse, error) {
+	if req.Schema != reservationv1.BatchPagedSchema {
+		return reservationv1.BatchResponse{}, errors.New("paged reservation schema required")
+	}
+	return c.FetchBatch(ctx, req)
+}
+
 func (c *Client) FetchBatch(ctx context.Context, req reservationv1.BatchRequest) (reservationv1.BatchResponse, error) {
 	if err := req.Validate(); err != nil {
 		return reservationv1.BatchResponse{}, err

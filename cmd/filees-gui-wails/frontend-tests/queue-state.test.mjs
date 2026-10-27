@@ -10,14 +10,19 @@ test("zero uploads never claims that an unfinished local SVN operation is comple
   assert.deepEqual(result,{value:0,note:"progress.localRecovery.blocked"});
 });
 
-test("initial incremental count excludes cached repositories and stays explicitly partial",()=>{
+test("initial incremental scan hides partial counts and bytes until complete",()=>{
   const snapshot={connected:true,stale:true,repositories:[{...ready,pending_files:900}],
     queue_scan:{observed:1,total:60,files:2,bytes:30}};
-  assert.deepEqual(queueSummary(snapshot,t,String),{value:"2+",note:"summary.pendingBytes · queue.loading · 1/60"});
+  assert.deepEqual(queueSummary(snapshot,t,String),{value:"…",note:"summary.loading"});
   assert.deepEqual(queueSummary({...snapshot,queue_scan:{observed:0,total:60,files:0,bytes:0}},t,String),
-    {value:"…",note:"queue.loading · 0/60"});
+    {value:"…",note:"summary.loading"});
   assert.equal(queueSummary({...snapshot,connected:false},t,String).value,900);
   assert.equal(queueSummary({...snapshot,stale:false,queue_scan:null,repositories:[ready]},t,String).value,0);
+  for (const files of [0,4,5000]) {
+    const bytesMustNotBeFormatted = () => { throw new Error("partial bytes must not be displayed"); };
+    assert.deepEqual(queueSummary({...snapshot,queue_scan:{observed:59,total:60,files,bytes:102400}},t,bytesMustNotBeFormatted),
+      {value:"…",note:"summary.loading"});
+  }
 });
 
 test("startup does not declare an empty queue before local runtime is ready",()=>{
@@ -27,11 +32,12 @@ test("startup does not declare an empty queue before local runtime is ready",()=
     {local_copy_presence:"checking"},
   ]) {
     assert.equal(queuePreparing(repo),true);
-    assert.deepEqual(queueSummary({connected:true,repositories:[repo]},t,String),{value:"…",note:"queue.loading"});
+    assert.deepEqual(queueSummary({connected:true,repositories:[repo]},t,String),{value:"…",note:"summary.loading"});
   }
   assert.equal(queuePreparing(ready),false); // cycle zero with scheduled runtime is ready
   assert.deepEqual(queueSummary({connected:true,repositories:[ready]},t,String),{value:0,note:"summary.emptyQueue"});
-  assert.equal(queueSummary({connected:true,repositories:[ready,{local_copy_presence:"present",pending_files:1,pending_bytes:10}]},t,String).value,"1+");
+  assert.deepEqual(queueSummary({connected:true,repositories:[ready,{local_copy_presence:"present",pending_files:1,pending_bytes:10}]},t,String),{value:"…",note:"summary.loading"});
+  assert.equal(queuedChangesLine({...ready,display_state:"initializing",pending_files:4,pending_bytes:10},t,String),"summary.loading");
 });
 
 test("remote, missing, shelf and offline folders never spin indefinitely",()=>{
@@ -49,4 +55,5 @@ test("blocked pending work is distinguished from ordinary waiting",()=>{
   }
   assert.equal(queuedChangesLine({...ready,pending_files:1,pending_bytes:10},t,String),"1 · 10");
   for(const language of languages) for(const key of ["loading","attention","offline","paused"]) assert.equal(typeof language.messages[`queue.${key}`],"string");
+  for(const language of languages) for(const key of ["summary.loading","summary.dataUnavailable"]) assert.equal(typeof language.messages[key],"string");
 });

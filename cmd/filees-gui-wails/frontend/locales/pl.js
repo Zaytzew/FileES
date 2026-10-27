@@ -369,6 +369,8 @@ export default {
   "time.stateAt": "Stan z {time}",
   "summary.pendingBytes": "{size} oczekuje",
   "summary.emptyQueue": "kolejka jest pusta",
+  "summary.loading": "Wczytywanie",
+  "summary.dataUnavailable": "Brak danych",
   "summary.lastKnown": "ostatni znany stan · demon offline",
   "summary.lastKnownUnverified": "ostatni znany stan · aktualność niepotwierdzona",
   "summary.partialLocks": "co najmniej {count} {locks} · {missing} bez emisji",

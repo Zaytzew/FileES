@@ -386,27 +386,26 @@ function renderMetrics(snapshot) {
 
   $("#metric-servers").textContent = snapshot.servers?.length ?? 0;
   $("#metric-repos").textContent = repos.length;
-  $("#metric-pending").textContent = queue.value;
+  renderWaitingCount("#metric-pending", queue.value, queue.value === "…");
   $("#metric-servers-note").textContent = t("summary.activations");
   $("#metric-repos-note").textContent = t("summary.inView");
   $("#metric-attention-note").textContent = t("summary.notes");
   $("#metric-pending-note").textContent = queue.note;
   renderWaitingCount("#metric-reservations", reservationsOffline
     ? reservations.length
-    : reservationsPartial ? `${reservations.length}+?` : reservations.length,
-    waiting && reservationsPartial && !reservationsOffline, `${reservations.length}+`);
+    : reservationsPartial ? "…" : reservations.length,
+    waiting && reservationsPartial && !reservationsOffline);
   $("#metric-reservations-note").textContent = reservationsOffline
     ? t("summary.lastKnown")
     : reservationsPartial
-    ? t("summary.partialLocks", { count: reservations.length, locks: tn("count.locks", reservations.length), missing: reservationState.unavailable.length })
+    ? t(waiting ? "summary.loading" : "summary.dataUnavailable")
     : tn("count.locks", reservations.length);
   // Refreshing a known inventory is routine, not a loss of knowledge.
   const sharesLoading = snapshot.connected && !snapshot.public_shares_known && (snapshot.public_shares_loading
     || (snapshot.public_shares_loading === undefined && waiting));
-  renderWaitingCount("#metric-public-shares", snapshot.public_shares_known ? activePublicShares : "?",
-    sharesLoading, snapshot.public_shares_known ? `${activePublicShares} ` : "");
+  renderWaitingCount("#metric-public-shares", snapshot.public_shares_known ? activePublicShares : "…", sharesLoading);
   $("#metric-public-shares-note").textContent = sharesLoading
-    ? t(snapshot.public_shares_known ? "summary.lastKnownUnverified" : "fresh.refreshing")
+    ? t("summary.loading")
     : (reservationsOffline || publicSharesStale) && snapshot.public_shares_known
     ? t(snapshot.connected ? "summary.lastKnownUnverified" : "summary.lastKnown")
     : snapshot.public_shares_known
@@ -439,14 +438,13 @@ function countWaitsForServer(snapshot) {
     && !(snapshot.servers || []).some(server => ["server_unavailable", "daemon_offline"].includes(server.health));
 }
 
-function renderWaitingCount(selector, value, loading, prefix = "") {
+function renderWaitingCount(selector, value, loading) {
   const node = $(selector);
   node.innerHTML = "";
-  node.textContent = value;
+  node.textContent = loading ? "…" : value;
   node.setAttribute("aria-busy", String(loading));
-  node.setAttribute("aria-label", loading ? t("fresh.refreshing") : String(value));
-  node.title = loading ? t("fresh.refreshing") : "";
-  if (loading) node.innerHTML = `${prefix}<span class="action-spinner metric-spinner" aria-hidden="true"></span>`;
+  node.setAttribute("aria-label", loading ? t("summary.loading") : String(value));
+  node.title = loading ? t("summary.loading") : "";
 }
 
 function plural(value, one, few, many) {
@@ -914,8 +912,8 @@ function renderReservations(snapshot) {
   const reservationsOffline = reservationState.state === "daemon_offline";
   const reservationsPartial = reservationState.state === "partial";
 	card.hidden = reservations.length === 0 && holderRequests.length === 0 && !reservationsPartial && !reservationsOffline && reservationState.offline.length === 0 && reservationState.stale.length === 0;
-  renderWaitingCount("#reservations-count", reservationsPartial ? `${reservations.length}+?` : reservations.length,
-    countWaitsForServer(snapshot) && reservationsPartial && !reservationsOffline, `${reservations.length}+`);
+  renderWaitingCount("#reservations-count", reservationsPartial ? "…" : reservations.length,
+    countWaitsForServer(snapshot) && reservationsPartial && !reservationsOffline);
 	const availabilityHTML = reservationsPartial
 		? `<p class="muted">${escapeHTML(t("locks.partial", { servers: reservationState.unavailable.map((server) => server.display_name || server.id || t("locks.server")).join(", ") }))}</p>`
 		: reservationsOffline && (reservations.length || holderRequests.length)

@@ -369,6 +369,8 @@ export default {
   "time.stateAt": "Estado a las {time}",
   "summary.pendingBytes": "{size} en espera",
   "summary.emptyQueue": "la cola está vacía",
+  "summary.loading": "Cargando",
+  "summary.dataUnavailable": "Datos no disponibles",
   "summary.lastKnown": "último estado conocido · servicio sin conexión",
   "summary.lastKnownUnverified": "último estado conocido · vigencia sin confirmar",
   "summary.partialLocks": "al menos {count} {locks} · {missing} no disponibles",

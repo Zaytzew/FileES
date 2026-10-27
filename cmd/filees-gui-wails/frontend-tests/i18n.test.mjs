@@ -448,7 +448,7 @@ test("freshness and partial locks preserve state and literal server details", ()
     }
     render.renderReservations({reservation_status: {state: "partial", unavailable: [{display_name: "Żółć <raw>"}], offline: [], stale: []}});
     assert.equal(node("#reservations-card").hidden, false);
-    assert.equal(node("#reservations-count").textContent, "0+?");
+    assert.equal(node("#reservations-count").textContent, "…");
     assert.ok(node("#reservations").html.includes("Żółć &lt;raw>"));
     render.renderReservations({reservation_status: {state: "current", unavailable: [], offline: [], stale: []}});
     assert.equal(node("#reservations-card").hidden, true);

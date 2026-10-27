@@ -22,9 +22,10 @@ test("reservation card uses the same pending count as the header and stops on fa
   for (const state of ["server_unverified", "refreshing"]) {
     snapshot.projection.state = state;
     context.renderReservations(snapshot);
-    assert.match(count.innerHTML, /^0\+<span class="action-spinner metric-spinner"/);
+    assert.equal(count.innerHTML, "");
+    assert.equal(count.textContent, "…");
     assert.equal(count["aria-busy"], "true");
-    assert.equal(count["aria-label"], "fresh.refreshing");
+    assert.equal(count["aria-label"], "summary.loading");
     assert.equal(get("#reservations-card").hidden, false);
   }
   for (const state of ["current", "server_unavailable", "daemon_offline"]) {
@@ -32,7 +33,7 @@ test("reservation card uses the same pending count as the header and stops on fa
     snapshot.connected = state !== "daemon_offline";
     context.renderReservations(snapshot);
     assert.equal(count.innerHTML, "");
-    assert.equal(count.textContent, "0+?");
+    assert.equal(count.textContent, "…");
     assert.equal(count["aria-busy"], "false");
     assert.equal(count.title, "");
   }
@@ -74,7 +75,7 @@ test("stale public shares do not claim a connected daemon is offline", () => {
   assert.equal(get("#metric-public-shares-note").textContent, "count.links");
 });
 
-test("public share spinner only waits for an unknown inventory and keeps known counts calm", () => {
+test("public share loading hides unknown counts and keeps known counts calm", () => {
  const source=readFileSync(new URL("../frontend/app.js",import.meta.url),"utf8");
  const nodes=new Map(); const get=key=>{if(!nodes.has(key))nodes.set(key,{dataset:{},setAttribute(name,value){this[name]=value}});return nodes.get(key)};
  const ctx={queueSummary,$:get,t:key=>key,tn:key=>key,bytes:()=>""};
@@ -82,8 +83,9 @@ test("public share spinner only waits for an unknown inventory and keeps known c
  const snapshot={connected:true,projection:{state:"current"},public_shares_known:false,public_shares_loading:true,reservation_status:{state:"complete"}};
  ctx.renderMetrics(snapshot);
  assert.equal(get("#metric-public-shares")["aria-busy"],"true");
- assert.match(get("#metric-public-shares").innerHTML,/metric-spinner/);
- assert.equal(get("#metric-public-shares-note").textContent,"fresh.refreshing");
+ assert.equal(get("#metric-public-shares").textContent,"…");
+ assert.equal(get("#metric-public-shares").innerHTML,"");
+ assert.equal(get("#metric-public-shares-note").textContent,"summary.loading");
  snapshot.public_shares_known=true; snapshot.public_shares_stale=true; snapshot.public_shares=[{state:"active",stale:true}];
  ctx.renderMetrics(snapshot);
  assert.equal(get("#metric-public-shares")["aria-busy"],"false");
@@ -103,7 +105,7 @@ test("public share spinner only waits for an unknown inventory and keeps known c
  assert.equal(get("#metric-public-shares-note").textContent,"summary.lastKnownUnverified");
 });
 
-test("unknown metrics spin only while the projection waits, then settle to data or unavailable", () => {
+test("unknown metrics use neutral loading, then settle to data or unavailable", () => {
   const source = readFileSync(new URL("../frontend/app.js", import.meta.url), "utf8");
   const render = source.slice(source.indexOf("function renderMetrics("), source.indexOf("function plural("));
   const nodes = new Map();
@@ -120,20 +122,23 @@ test("unknown metrics spin only while the projection waits, then settle to data 
     snapshot.projection.state = state;
     context.renderMetrics(snapshot);
     for (const id of ["#metric-public-shares", "#metric-reservations"]) {
-      assert.match(get(id).innerHTML, /action-spinner metric-spinner/);
+      assert.equal(get(id).innerHTML, "");
+      assert.equal(get(id).textContent, "…");
       assert.equal(get(id)["aria-busy"], "true");
-      assert.equal(get(id)["aria-label"], "fresh.refreshing");
+      assert.equal(get(id)["aria-label"], "summary.loading");
     }
-    assert.match(get("#metric-reservations").innerHTML, /^1\+/);
+    assert.equal(get("#metric-reservations-note").textContent, "summary.loading");
   }
   for (const state of ["current", "server_unavailable", "daemon_offline"]) {
     snapshot.projection.state = state;
     snapshot.connected = state !== "daemon_offline";
     context.renderMetrics(snapshot);
     assert.equal(get("#metric-public-shares").innerHTML, "");
-    assert.equal(get("#metric-public-shares").textContent, "?");
+    assert.equal(get("#metric-public-shares").textContent, "…");
     assert.equal(get("#metric-public-shares")["aria-busy"], "false");
     assert.equal(get("#metric-reservations").innerHTML, "");
+    assert.equal(get("#metric-reservations").textContent, "…");
+    assert.equal(get("#metric-reservations-note").textContent, "summary.dataUnavailable");
   }
   snapshot.connected = true;
   snapshot.public_shares_known = true;
@@ -153,4 +158,34 @@ test("unknown metrics spin only while the projection waits, then settle to data 
   snapshot.servers = [{health:"server_unavailable"}];
   context.renderMetrics(snapshot);
   assert.equal(get("#metric-public-shares").innerHTML, "");
+});
+
+test("header never exposes partial queue counts or bytes, then shows the complete total", () => {
+  const source = readFileSync(new URL("../frontend/app.js", import.meta.url), "utf8");
+  const nodes = new Map();
+  const get = key => {
+    if (!nodes.has(key)) nodes.set(key, {dataset:{}, setAttribute(name, value) { this[name] = value; }});
+    return nodes.get(key);
+  };
+  const context = {queueSummary, $:get, t:key=>key, tn:key=>key, bytes:String};
+  runInNewContext(source.slice(source.indexOf("function renderMetrics("), source.indexOf("function plural(")), context);
+  const snapshot = {connected:true, projection:{state:"current"},
+    queue_scan:{files:4,bytes:987654,observed:59,total:60},
+    reservation_status:{state:"partial",unavailable:[{}]},reservations:[{},{}]};
+  for (let refresh = 0; refresh < 3; refresh++) {
+    context.renderMetrics(snapshot);
+    assert.equal(get("#metric-pending").textContent,"…");
+    assert.equal(get("#metric-pending-note").textContent,"summary.loading");
+    assert.equal(get("#metric-pending")["aria-busy"],"true");
+    assert.equal(get("#metric-reservations").textContent,"…");
+    assert.equal(get("#metric-reservations-note").textContent,"summary.dataUnavailable");
+    assert.equal(get("#metric-reservations")["aria-busy"],"false");
+  }
+  snapshot.queue_scan = null;
+  snapshot.repositories = [{attached:true,display_state:"active",cycle:{phase:"waiting"},pending_files:4,pending_bytes:987654}];
+  snapshot.reservation_status.state = "complete";
+  context.renderMetrics(snapshot);
+  assert.equal(get("#metric-pending").textContent,4);
+  assert.equal(get("#metric-pending")["aria-busy"],"false");
+  assert.equal(get("#metric-reservations").textContent,2);
 });

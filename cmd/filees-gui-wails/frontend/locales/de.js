@@ -369,6 +369,8 @@ export default {
   "time.stateAt": "Stand: {time}",
   "summary.pendingBytes": "{size} warten",
   "summary.emptyQueue": "Warteschlange ist leer",
+  "summary.loading": "Wird geladen",
+  "summary.dataUnavailable": "Keine Daten verfügbar",
   "summary.lastKnown": "letzter bekannter Zustand · Dienst offline",
   "summary.lastKnownUnverified": "letzter bekannter Zustand · Aktualität unbestätigt",
   "summary.partialLocks": "mindestens {count} {locks} · {missing} nicht verfügbar",

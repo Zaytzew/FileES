@@ -369,6 +369,8 @@ export default {
   "time.stateAt": "État à {time}",
   "summary.pendingBytes": "{size} en attente",
   "summary.emptyQueue": "la file d’attente est vide",
+  "summary.loading": "Chargement",
+  "summary.dataUnavailable": "Données indisponibles",
   "summary.lastKnown": "dernier état connu · service hors ligne",
   "summary.lastKnownUnverified": "dernier état connu · actualité non confirmée",
   "summary.partialLocks": "au moins {count} {locks} · {missing} indisponibles",

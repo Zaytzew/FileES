@@ -110,16 +110,17 @@ func explorerAnchors(ipc *ipcserver.Server, lifecycle *localrepo.Store, provisio
 // survive them. A folder whose record is gone or detached is left alone:
 // taking a registration down is the detach path's decision, not this loop's.
 type anchorManager struct {
-	registration   registrationEvidence
-	helper         string
-	nativeSVN      string
-	profiles       string
-	lifecycle      *localrepo.Store
-	repos          func(serverID, repoID string) *ipcserver.RepoState
-	log            talk.Logger
-	reconcileEvery time.Duration
-	stateEvery     time.Duration
-	wake           chan struct{} // bounded lifecycle notification; durable records remain authoritative
+	fetchDiagnostics atomic.Pointer[anchorFetchTrace]
+	registration     registrationEvidence
+	helper           string
+	nativeSVN        string
+	profiles         string
+	lifecycle        *localrepo.Store
+	repos            func(serverID, repoID string) *ipcserver.RepoState
+	log              talk.Logger
+	reconcileEvery   time.Duration
+	stateEvery       time.Duration
+	wake             chan struct{} // bounded lifecycle notification; durable records remain authoritative
 	// newSVN builds the client for a server; nil means the activated
 	// profile's identity (profileSVN). Tests hand over a local client.
 	newSVN                func(serverID string) (client.Client, error)
@@ -279,6 +280,11 @@ func anchorKey(record localrepo.Record) string { return record.ServerID + "\x00"
 
 // run reconciles until ctx ends: every attached anchor gets one connect.
 func (m *anchorManager) run(ctx context.Context) {
+	if runtime.GOOS == "windows" && os.Getenv("FILEES_CFAPI_FETCH_TRACE") == "1" && filepath.IsAbs(m.profiles) {
+		diagnosticCtx, stop := context.WithCancel(ctx)
+		defer stop()
+		m.fetchDiagnostics.Store(newAnchorFetchTrace(diagnosticCtx, filepath.Join(filepath.Dir(m.profiles), "cfapi-fetch-trace"), func(err error) { m.log.Warnf("CFAPI fetch trace stopped: %v", err) }))
+	}
 	defer m.releaseQueueJobs.Wait()
 	period := m.reconcileEvery
 	if period <= 0 {

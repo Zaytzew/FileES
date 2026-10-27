@@ -84,6 +84,7 @@ type anchorBridge struct {
 	received func(identity string, revision int64, size *int64)
 	guard    *anchorGuard
 	log      talk.Logger
+	trace    *anchorFetchSession
 
 	fetchMu   sync.Mutex
 	revisions map[string]anchorFetched
@@ -127,6 +128,7 @@ const (
 // anchorHelperStreams is how a helper process is started. Tests hand over
 // plain pipes; the daemon hands over the real process.
 type anchorHelperStreams struct {
+	trace       *anchorFetchSession
 	providerPID uint32
 	stdout      io.Reader
 	stdin       io.WriteCloser
@@ -134,11 +136,24 @@ type anchorHelperStreams struct {
 	abort       func()
 }
 
-func startAnchorHelper(ctx context.Context, helper, root string) (*anchorHelperStreams, error) {
+func startAnchorHelper(ctx context.Context, helper, root string, traces ...*anchorFetchSession) (*anchorHelperStreams, error) {
 	if !filepath.IsAbs(helper) || !filepath.IsAbs(root) {
 		return nil, errors.New("explorer anchor needs absolute helper and anchor paths")
 	}
 	command := exec.CommandContext(ctx, helper, "connect", "--root", root)
+	var diagnostic *anchorFetchSession
+	if len(traces) > 0 {
+		diagnostic = traces[0]
+	}
+	for _, entry := range os.Environ() {
+		name, _, _ := strings.Cut(entry, "=")
+		if !strings.EqualFold(name, "FILEES_CFAPI_FETCH_TRACE") {
+			command.Env = append(command.Env, entry)
+		}
+	}
+	if diagnostic != nil {
+		command.Env = append(command.Env, "FILEES_CFAPI_FETCH_TRACE=1")
+	}
 	// Own the output pipe: Wait may run independently without closing the
 	// scanner's read end before the remaining ACKs have been drained.
 	stdout, output, err := os.Pipe()
@@ -162,11 +177,16 @@ func startAnchorHelper(ctx context.Context, helper, root string) (*anchorHelperS
 		_ = stdin.Close()
 		return nil, err
 	}
+	if diagnostic != nil {
+		diagnostic.pid.Store(uint32(command.Process.Pid))
+		diagnostic.event("provider_started", "", "")
+	}
 	_ = output.Close()
 	exited := make(chan struct{})
 	var waitErr error
 	go func() { waitErr = command.Wait(); close(exited) }()
 	return &anchorHelperStreams{
+		trace:       diagnostic,
 		providerPID: uint32(command.Process.Pid),
 		stdout:      stdout, stdin: stdin,
 		wait:  func() error { <-exited; _ = stdout.Close(); return waitErr },
@@ -179,6 +199,18 @@ func startAnchorHelper(ctx context.Context, helper, root string) (*anchorHelperS
 func (bridge *anchorBridge) serve(ctx context.Context, streams *anchorHelperStreams) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if bridge.trace == nil {
+		bridge.trace = streams.trace
+	}
+	if bridge.trace != nil {
+		defer func() {
+			outcome := "native_not_observed_incomplete"
+			if bridge.trace.nativeReady.Load() {
+				outcome = "provider_stream_ended"
+			}
+			bridge.trace.event("connection_end", outcome, "")
+		}()
+	}
 	bridge.queueMu.Lock()
 	bridge.ready = sync.NewCond(&bridge.queueMu)
 	bridge.stopStateWriter = streams.abort
@@ -214,6 +246,8 @@ func (bridge *anchorBridge) serve(ctx context.Context, streams *anchorHelperStre
 	for reader.Scan() {
 		line := reader.Text()
 		switch {
+		case strings.HasPrefix(line, "fetch-timing\t"):
+			bridge.trace.native(strings.TrimPrefix(line, "fetch-timing\t"))
 		case strings.HasPrefix(line, "rename-request\t"), strings.HasPrefix(line, "rename-complete\t"), strings.HasPrefix(line, "rename-acked\t"):
 			renames.receive(line)
 		case strings.HasPrefix(line, "delete-request\t"), strings.HasPrefix(line, "delete-complete\t"), strings.HasPrefix(line, "delete-acked\t"):
@@ -236,11 +270,13 @@ func (bridge *anchorBridge) serve(ctx context.Context, streams *anchorHelperStre
 				bridge.answer(request.id, "", errors.New("malformed fetch request"))
 				continue
 			}
+			requestCtx := bridge.trace.request(ctx, request)
 			if refusal := bridge.guard.allow(request.process, request.identity, time.Now()); refusal != nil {
+				bridge.trace.event("request_refused", "guard", request.id)
 				bridge.answer(request.id, "", refusal)
 				continue
 			}
-			work(func() { bridge.handle(ctx, request) })
+			work(func() { bridge.handle(requestCtx, request) })
 		case strings.HasPrefix(line, "fetched\t"), strings.HasPrefix(line, "hydrated\t"):
 			fields := strings.Split(line, "\t")
 			// New helpers report every completed range. Legacy EOF candidates
@@ -325,13 +361,16 @@ func parseAnchorFetch(line string) (anchorFetch, bool) {
 }
 
 func (bridge *anchorBridge) handle(ctx context.Context, request anchorFetch) {
+	var err error
+	finished := fetchTraceSpan(ctx, "materialize")
+	defer func() { finished(err) }()
 	if bridge.materialize == nil {
-		bridge.answer(request.id, "", errors.New("materialization unavailable"))
+		err = errors.New("materialization unavailable")
+		bridge.answer(request.id, "", err)
 		return
 	}
 	var file string
 	var revision int64
-	var err error
 	approved := bridge.guard.approval(request.process, request.identity)
 	if approved.revision > 0 {
 		if bridge.materializePinned == nil {
@@ -361,6 +400,7 @@ func (bridge *anchorBridge) handle(ctx context.Context, request anchorFetch) {
 		bridge.fetchMu.Unlock()
 	}
 	bridge.answer(request.id, file, err)
+	bridge.trace.event("answer_queued", "not_a_windows_receipt", request.id)
 }
 
 // hydrated: the file is whole on disk. Adopt it at the revision it was read
@@ -619,7 +659,21 @@ func (bridge *anchorBridge) writeAnswers(writer io.Writer) {
 		line := bridge.queued[0]
 		bridge.queued = bridge.queued[1:]
 		bridge.queueMu.Unlock()
-		if _, err := io.WriteString(writer, line+"\n"); err != nil {
+		verb, rest, _ := strings.Cut(line, "\t")
+		id, _, _ := strings.Cut(rest, "\t")
+		isFetchReply := bridge.trace != nil && (verb == "ok" || verb == "err")
+		if isFetchReply {
+			bridge.trace.event("pipe_write_begin", verb, id)
+		}
+		_, err := io.WriteString(writer, line+"\n")
+		if isFetchReply {
+			outcome := "ok"
+			if err != nil {
+				outcome = "error"
+			}
+			bridge.trace.event("pipe_write_end", outcome, id)
+		}
+		if err != nil {
 			return
 		}
 	}

@@ -326,7 +326,7 @@ func (m *anchorManager) startRegisteredAnchorHelper(ctx context.Context, record 
 		}
 		return nil, nil, commit.ErrLocalStatusBusy
 	}
-	streams, err := startAnchorHelper(ctx, m.helper, record.LocalPath)
+	streams, err := startAnchorHelper(ctx, m.helper, record.LocalPath, m.fetchSession(record.LocalPath, record.RepoID))
 	if err != nil {
 		finished()
 		return nil, nil, err

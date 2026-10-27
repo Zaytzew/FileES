@@ -48,11 +48,34 @@ static CRITICAL_SECTION g_lock;
 static struct slot g_slots[FILEES_BRIDGE_SLOTS];
 static int g_next_id = 1;
 static int g_started;
+static int g_fetch_trace;
 
 void filees_bridge_start(void)
 {
+    char enabled[4] = {0};
+    g_fetch_trace = GetEnvironmentVariableA("FILEES_CFAPI_FETCH_TRACE", enabled, sizeof enabled) == 1 && enabled[0] == '1';
     InitializeCriticalSection(&g_lock);
     g_started = 1;
+}
+
+/* Optional metadata on the already drained stdout protocol. No paths, command
+ * lines or document identities. Requester PID is not the callback thread ID. */
+void filees_bridge_trace_fetch(const CF_CALLBACK_INFO *info, const char *phase, int id,
+    DWORD flags, LONGLONG offset, LONGLONG length, ULONGLONG elapsed, HRESULT result)
+{
+    FILETIME now;
+    ULARGE_INTEGER ticks;
+    if (!g_fetch_trace) return;
+    GetSystemTimePreciseAsFileTime(&now);
+    ticks.LowPart = now.dwLowDateTime; ticks.HighPart = now.dwHighDateTime;
+    EnterCriticalSection(&g_lock);
+    printf("fetch-timing\t{\"schema\":\"filees.cfapi-fetch-native/v1\",\"phase\":\"%s\",\"id\":%d,\"at_ms\":%llu,\"provider_pid\":%lu,\"callback_tid\":%lu,\"requester_pid\":%lu,\"file_id\":\"%016llx\",\"request_key\":\"%016llx\",\"transfer_key\":\"%016llx\",\"flags\":%lu,\"offset\":%lld,\"length\":%lld,\"elapsed_ms\":%llu,\"hr\":%lu}\n",
+        phase,id,ticks.QuadPart/10000-11644473600000ULL,(unsigned long)GetCurrentProcessId(),(unsigned long)GetCurrentThreadId(),
+        (unsigned long)(info && info->ProcessInfo ? info->ProcessInfo->ProcessId : 0),
+        info ? (ULONGLONG)info->FileId.QuadPart : 0ULL, info ? (ULONGLONG)info->RequestKey.QuadPart : 0ULL,
+        info ? (ULONGLONG)info->TransferKey.QuadPart : 0ULL,(unsigned long)flags,offset,length,elapsed,(unsigned long)result);
+    fflush(stdout);
+    LeaveCriticalSection(&g_lock);
 }
 
 static struct slot *take_slot(int *id, int kind)
@@ -150,14 +173,15 @@ void filees_bridge_answer(char *line)
     LeaveCriticalSection(&g_lock);
 }
 
-int filees_bridge_request(const WCHAR *identity, const WCHAR *process, LONGLONG offset, LONGLONG length,
+int filees_bridge_request(const CF_CALLBACK_INFO *info, DWORD flags, const WCHAR *identity, const WCHAR *process, LONGLONG offset, LONGLONG length,
                           filees_bridge_waiting waiting, void *context, WCHAR *path, int *id_out)
 {
     struct slot *slot;
     int id = 0, ok = 0;
+    ULONGLONG started = GetTickCount64();
     if (!g_started) return 0;
     slot = take_slot(&id, 1);
-    if (!slot) return 0;
+    if (!slot) { filees_bridge_trace_fetch(info,"capacity_refused",0,flags,offset,length,0,HRESULT_FROM_WIN32(ERROR_BUSY)); return 0; }
     if (!slot->done) slot->done = CreateEventW(NULL, FALSE, FALSE, NULL);
     if (!slot->done) {
         release_slot(slot);
@@ -165,6 +189,7 @@ int filees_bridge_request(const WCHAR *identity, const WCHAR *process, LONGLONG 
     }
     ResetEvent(slot->done);
     if (id_out) *id_out = id;
+    filees_bridge_trace_fetch(info,"request",id,flags,offset,length,0,S_OK);
     if (!send_request(id, offset, length, identity, process)) {
         release_slot(slot);
         return 0;
@@ -183,6 +208,7 @@ int filees_bridge_request(const WCHAR *identity, const WCHAR *process, LONGLONG 
         if (waiting && !waiting(context)) break;
     }
     release_slot(slot);
+    filees_bridge_trace_fetch(info,"daemon_answer",id,flags,offset,length,GetTickCount64()-started,ok?S_OK:E_FAIL);
     return ok;
 }
 

@@ -90,10 +90,13 @@ func (c *anchorFetchCache) get(ctx context.Context, key anchorFetchKey, load fun
 	if entry := c.entries[key]; entry != nil {
 		entry.used = time.Now()
 		c.mu.Unlock()
+		finished := fetchTraceSpan(ctx, "cache_wait")
 		select {
 		case <-ctx.Done():
+			finished(ctx.Err())
 			return "", ctx.Err()
 		case <-entry.done:
+			finished(entry.err)
 			return entry.path, entry.err
 		}
 	}
@@ -105,7 +108,9 @@ func (c *anchorFetchCache) get(ctx context.Context, key anchorFetchKey, load fun
 	c.entries[key] = entry
 	c.mu.Unlock()
 
+	loadFinished := fetchTraceSpan(ctx, "cache_load")
 	entry.path, entry.err = load()
+	loadFinished(entry.err)
 	var pin *os.File
 	if entry.err == nil {
 		pin, entry.err = anchorOpenMaterialization(entry.path)

@@ -151,6 +151,10 @@ struct progress {
     const CF_CALLBACK_INFO *info;
     LONGLONG total;
     int ticks;
+    int *id;
+    DWORD flags;
+    LONGLONG offset, length;
+    ULONGLONG started;
 };
 
 /* Called about once a second while the daemon works. Explorer shows the
@@ -163,13 +167,16 @@ static int still_waiting(void *context)
     total.QuadPart = state->total;
     done.QuadPart = 0;
     CfReportProviderProgress(state->info->ConnectionKey, state->info->TransferKey, total, done);
-    return ++state->ticks < FILEES_FETCH_TIMEOUT_TICKS;
+    ++state->ticks;
+    if (state->ticks % 5 == 0)
+        filees_bridge_trace_fetch(state->info,"waiting",*state->id,state->flags,state->offset,state->length,GetTickCount64()-state->started,S_OK);
+    return state->ticks < FILEES_FETCH_TIMEOUT_TICKS;
 }
 
 /* Hand over one file, in chunks, from the working copy. Offsets are the
  * filter's, not the file's: Windows asks for the range it needs. */
 static int transfer_file(const CF_CALLBACK_INFO *info, const WCHAR *path,
-                         LARGE_INTEGER offset, LARGE_INTEGER length)
+                         LARGE_INTEGER offset, LARGE_INTEGER length, HRESULT *result)
 {
     HANDLE file;
     BYTE *buffer;
@@ -177,11 +184,14 @@ static int transfer_file(const CF_CALLBACK_INFO *info, const WCHAR *path,
     LARGE_INTEGER done;
     int ok = 1;
 
+    *result = S_OK;
+
     file = filees_cfapi_open_path(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                        NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (file == INVALID_HANDLE_VALUE) return 0;
+    if (file == INVALID_HANDLE_VALUE) { *result = HRESULT_FROM_WIN32(GetLastError()); return 0; }
     buffer = VirtualAlloc(NULL, FILEES_CHUNK, MEM_COMMIT, PAGE_READWRITE);
     if (!buffer) {
+        *result = E_OUTOFMEMORY;
         CloseHandle(file);
         return 0;
     }
@@ -194,7 +204,13 @@ static int transfer_file(const CF_CALLBACK_INFO *info, const WCHAR *path,
         HRESULT hr;
 
         seek.QuadPart = position;
-        if (!SetFilePointerEx(file, seek, NULL, FILE_BEGIN) || !ReadFile(file, buffer, wanted, &read, NULL) || read == 0) {
+        if (!SetFilePointerEx(file, seek, NULL, FILE_BEGIN) || !ReadFile(file, buffer, wanted, &read, NULL)) {
+            *result = HRESULT_FROM_WIN32(GetLastError());
+            ok = 0;
+            break;
+        }
+        if (read == 0) {
+            *result = HRESULT_FROM_WIN32(ERROR_HANDLE_EOF);
             ok = 0;
             break;
         }
@@ -209,6 +225,7 @@ static int transfer_file(const CF_CALLBACK_INFO *info, const WCHAR *path,
         hr = CfExecute(&operation, &answer);
         trace("fetch chunk", hr);
         if (FAILED(hr)) {
+            *result = hr;
             ok = 0;
             break;
         }
@@ -232,32 +249,45 @@ static void CALLBACK on_fetch_data(const CF_CALLBACK_INFO *info, const CF_CALLBA
     struct fetch_guard guard;
     const WCHAR *process;
     int id = 0;
+    HRESULT transfer_result = E_FAIL;
+    ULONGLONG transfer_started;
     LARGE_INTEGER offset = params->FetchData.RequiredFileOffset;
     LARGE_INTEGER length = params->FetchData.RequiredLength;
 
     if (!info->FileIdentity || info->FileIdentityLength < sizeof(WCHAR)) {
+        filees_bridge_trace_fetch(info,"request_invalid",0,params->FetchData.Flags,offset.QuadPart,length.QuadPart,0,E_INVALIDARG);
         fail_fetch(info, offset, length, STATUS_UNSUCCESSFUL);
         return;
     }
     state.info = info;
     state.total = length.QuadPart;
     state.ticks = 0;
+    state.id = &id;
+    state.flags = params->FetchData.Flags;
+    state.offset = offset.QuadPart; state.length = length.QuadPart;
+    state.started = GetTickCount64();
     fetch_begin(&guard, (ULONGLONG)info->FileId.QuadPart);
     /* The identity is what the placeholder was created with: the path inside
      * the repository. The daemon turns it into a path on this disk, which is
      * the only thing this process is allowed to read. */
     process = info->ProcessInfo ? info->ProcessInfo->ImagePath : NULL;
-    if (!filees_bridge_request((const WCHAR *)info->FileIdentity, process, offset.QuadPart, length.QuadPart,
+    if (!filees_bridge_request(info,params->FetchData.Flags,(const WCHAR *)info->FileIdentity, process, offset.QuadPart, length.QuadPart,
                                still_waiting, &state, path, &id)) {
         fetch_end(&guard);
         fail_fetch(info, offset, length, STATUS_UNSUCCESSFUL);
+        filees_bridge_trace_fetch(info,"fetch_end",id,state.flags,offset.QuadPart,length.QuadPart,GetTickCount64()-state.started,E_FAIL);
         return;
     }
-    if (!transfer_file(info, path, offset, length)) {
+    transfer_started = GetTickCount64();
+    filees_bridge_trace_fetch(info,"transfer_begin",id,state.flags,offset.QuadPart,length.QuadPart,0,S_OK);
+    if (!transfer_file(info, path, offset, length, &transfer_result)) {
         fetch_end(&guard);
         fail_fetch(info, offset, length, STATUS_UNSUCCESSFUL);
+        filees_bridge_trace_fetch(info,"transfer_end",id,state.flags,offset.QuadPart,length.QuadPart,GetTickCount64()-transfer_started,transfer_result);
+        filees_bridge_trace_fetch(info,"fetch_end",id,state.flags,offset.QuadPart,length.QuadPart,GetTickCount64()-state.started,transfer_result);
         return;
     }
+    filees_bridge_trace_fetch(info,"transfer_end",id,state.flags,offset.QuadPart,length.QuadPart,GetTickCount64()-transfer_started,S_OK);
     /* This is a range receipt, NOT proof that the placeholder is whole.
      * A PDF trailer reaches EOF before its middle is resident; conversely
      * the final missing range need not reach EOF. The daemon checks fresh
@@ -265,6 +295,7 @@ static void CALLBACK on_fetch_data(const CF_CALLBACK_INFO *info, const CF_CALLBA
      * An older daemon ignores this new candidate message (safe refusal). */
     fetch_end(&guard);
     filees_bridge_say_fetched(id, (const WCHAR *)info->FileIdentity);
+    filees_bridge_trace_fetch(info,"fetch_end",id,state.flags,offset.QuadPart,length.QuadPart,GetTickCount64()-state.started,S_OK);
 }
 
 static void CALLBACK on_cancel_fetch_data(const CF_CALLBACK_INFO *info, const CF_CALLBACK_PARAMETERS *params)
@@ -275,6 +306,8 @@ static void CALLBACK on_cancel_fetch_data(const CF_CALLBACK_INFO *info, const CF
     (void)info;
     (void)params;
     trace("fetch cancelled", S_OK);
+    filees_bridge_trace_fetch(info,"cancel",0,(DWORD)params->Cancel.Flags,
+        params->Cancel.FetchData.FileOffset.QuadPart,params->Cancel.FetchData.Length.QuadPart,0,S_OK);
 }
 
 /* Unread/unadopted seeds cannot be deleted or renamed through Explorer.
@@ -490,6 +523,7 @@ int filees_cfapi_connect(const WCHAR *root)
     /* The caller learns the anchor is live before anything is read from
      * stdin, so a daemon waiting for this line is never waiting on a click. */
     filees_cfapi_ok("connected");
+    filees_bridge_trace_fetch(NULL,"ready",0,0,0,0,0,S_OK);
 
     /* From here this thread is the reader: every line is an answer for a
      * callback waiting on it. Closed stdin, which includes the daemon

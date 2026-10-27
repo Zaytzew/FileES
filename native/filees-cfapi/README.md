@@ -1,5 +1,49 @@
 # filees-cfapi — punkt zaczepienia w Eksploratorze
 
+## Opcjonalny ślad pobrań — 2026-10-27
+
+`FILEES_CFAPI_FETCH_TRACE=1` przy starcie zgodnego demona włącza metadane
+diagnostyczne. Domyślnie OFF; nie zmienia kolejki, uprawnień, timeoutów,
+integrity ani anulowania. Wariant nocfapi nie uruchamia kolektora.
+Wyłączenie: usunąć flagę i uruchomić parę zwykłym torem; zapisane ślady
+pozostają. Samo skasowanie logów nie jest naprawą awarii.
+
+Helper z `fetch_timing_v1` emituje `fetch-timing<TAB>JSON` na istniejącym
+stdout connect. Starszy daemon ignoruje te ramki; starszy helper nie daje
+`ready`, więc nowy ślad jest wtedy niekompletny. Start bez kolektora usuwa
+odziedziczoną flagę z otoczenia pomocnika. Zwykłe stdout request/ACK oraz
+receipty pełnej hydratacji pozostają bez zmian.
+
+Ramka `filees.cfapi-fetch-native/v1`: phase, id, UTC at_ms, provider_pid,
+callback_tid (NIE wątek aplikacji), requester_pid, hex file_id/request_key/
+transfer_key, flags, offset/length, monotoniczne elapsed_ms i HRESULT.
+Fazy: ready, request, waiting (co5s aktywnego oczekiwania), daemon_answer,
+transfer_begin/end, fetch_end, cancel i odmowy capacity/request_invalid.
+Cancel z id0 łączy się po kluczach Windows; sygnał cancel nie twierdzi, że
+materializacja została przerwana. transfer_end/S_OK znaczy przyjęcie
+żądanego zakresu przez CfExecute, nie pełny plik, adopt ani commit.
+
+Demon zapisuje `filees.cfapi-fetch-trace/v1` w owner-only katalogu
+`cfapi-fetch-trace` obok katalogu profiles, POZA WC. RepoID/provider PID
+wiążą sesję z punktem; root/file mają sesyjne HMAC klucze. Tylko basename
+programu, bez ścieżek dokumentów, identity, argv/stderr SSH i treści.
+Kontekst przenosi opaque token do native SVN: client_wait (mutex),
+budget_wait (sloty), process (życie dziecka). Cache rozdziela load i wait.
+answer_queued i pipe_write NIE są potwierdzeniem odbioru przez Windows.
+
+Zapis w tle, dwa kanały po256, lost_total zamiast backpressure, flush250ms.
+Maksymalnie4 pliki po2MiB; stałe sloty fetch-00…03 i exclusive create bez
+nadpisywania, również przy nakładających się kolektorach. Pełna retencja,
+błąd zapisu lub quota zatrzymują capture, nie synchronizację. Limit ma
+marker size_limit_incomplete. Nie czyścić dawnych śladów automatycznie.
+Capture_end/stopped nie dowodzi zakończenia żądań; nagły exit/brak footer,
+brak native ready, unknown requester, luki/licznik lost>0 albo brak części
+chunków uniemożliwiają użycie braku Search* jako dowodu jego nieobecności.
+Nawet kompletny ślad FETCH_DATA nie wyklucza blokowania na metadanych.
+Do ustalenia przyczyny potrzebna korelacja ze stosem indeksatora, nie sama
+zbieżność czasu. Próby natywne wyłącznie na danych syntetycznych; wdrożenie
+nie włącza WSearch ani nie usuwa istniejących rejestracji.
+
 ## Pierwsze pobranie i odświeżanie drzewa — 2026-10-27
 
 `fetch_tree_exclusion_v1`: connected provider odnotowuje dokładny FileID

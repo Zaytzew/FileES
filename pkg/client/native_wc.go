@@ -61,10 +61,15 @@ func (c *execClient) nativeCommandInput(ctx context.Context, dir string, timeout
 			return nil, errors.New("native SVN: command exceeds Windows argument budget before execution")
 		}
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	ctx = nativeTraceOperation(ctx, args[0])
 	remote, _ := ctx.Value(nativeRemoteContextKey{}).(bool)
+	clientWaitDone := nativeTraceSpan(ctx, "client_wait", remote)
+	c.mu.Lock()
+	clientWaitDone(nil)
+	defer c.mu.Unlock()
+	budgetWaitDone := nativeTraceSpan(ctx, "budget_wait", remote)
 	releaseSlot, admissionErr := nativeProcesses.acquire(ctx, remote)
+	budgetWaitDone(admissionErr)
 	if admissionErr != nil {
 		return nil, fmt.Errorf("native SVN %s waiting for process slot: %w", args[0], admissionErr)
 	}
@@ -113,7 +118,9 @@ func (c *execClient) nativeCommandInput(ctx context.Context, dir string, timeout
 		splitter = &progressSplitter{report: report, inner: &stderr}
 		cmd.Stderr = splitter
 	}
+	processDone := nativeTraceSpan(ctx, "process", remote)
 	err = cmd.Run()
+	processDone(errors.Join(err, ctx.Err()))
 	finishPull() // stop the grace timer when the helper is reaped, before decoding its result
 	if projection != nil {
 		err = errors.Join(err, projection.flush())

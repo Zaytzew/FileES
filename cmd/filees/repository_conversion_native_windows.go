@@ -632,7 +632,7 @@ func (f *nativeConversionEffects) connect(ctx context.Context, r localrepo.Conve
 		return nil
 	}
 	providerCtx, cancel := context.WithCancel(ctx)
-	streams, err := startAnchorHelper(providerCtx, f.manager.helper, r.SourcePath)
+	streams, err := startAnchorHelper(providerCtx, f.manager.helper, r.SourcePath, f.manager.fetchSession(r.SourcePath, r.RepoID))
 	if err != nil {
 		cancel()
 		return err

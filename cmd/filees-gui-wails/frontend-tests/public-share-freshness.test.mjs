@@ -3,6 +3,27 @@ import {queueSummary} from "../frontend/queue-state.js";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {runInNewContext} from "node:vm";
+import {languages} from "../frontend/i18n.js";
+
+test("unverified share rows explain disabled management without enabling actions", () => {
+  const source=readFileSync(new URL("../frontend/app.js",import.meta.url),"utf8");
+  const start=source.indexOf("function renderPublicShares(");
+  const render=source.slice(start,source.indexOf("\n}",start)+2);
+  const nodes=new Map();const get=key=>{if(!nodes.has(key))nodes.set(key,{});return nodes.get(key)};
+  const ctx={$:get,t:key=>key,escapeHTML:String,shortDateTime:String,publicShareState:String,
+    selectedPublicShares:new Set(),selectedPublicShareServer:"",replaceHTMLIfChanged:(node,html)=>node.innerHTML=html};
+  runInNewContext(render,ctx);
+  const share={server_id:"cloud",repo_id:"repo",channel_id:"one",address:"realm/share",state:"active",stale:true,can_open:false,can_revoke:false};
+  ctx.renderPublicShares({connected:true,public_shares_known:true,public_shares:[share]});
+  assert.match(get("#public-shares").innerHTML,/aria-disabled="true" tabindex="0" title="share.awaitingRefresh"/);
+  assert.match(get("#public-shares").innerHTML,/<small>share.awaitingRefresh<\/small>/);
+  assert.doesNotMatch(get("#public-shares").innerHTML,/data-action="manage_public_shares"|data-action="revoke_public_share"/);
+  share.stale=false;share.can_open=true;share.can_revoke=true;
+  ctx.renderPublicShares({connected:true,public_shares_known:true,public_shares:[share]});
+  assert.match(get("#public-shares").innerHTML,/data-action="manage_public_shares"/);
+  assert.doesNotMatch(get("#public-shares").innerHTML,/share.awaitingRefresh/);
+  for(const language of languages) assert.equal(typeof language.messages["share.awaitingRefresh"],"string");
+});
 
 test("reservation card uses the same pending count as the header and stops on failure", () => {
   const source = readFileSync(new URL("../frontend/app.js", import.meta.url), "utf8");

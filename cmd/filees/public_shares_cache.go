@@ -140,6 +140,15 @@ func (c *publicShareCache) BeginRefresh(serverID string) uint64 {
 	return c.epochs[serverID]
 }
 
+// This is scheduling, not an extension of the five-minute data lifetime.
+// Only an actual successful response can refresh observed timestamps.
+func (c *publicShareCache) RefreshDue(serverID string) bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return !c.blocked[serverID] && !c.loading[serverID] && !c.mutating[serverID] &&
+		(c.failed[serverID] || c.observed[serverID].IsZero() || c.now().Sub(c.observed[serverID]) >= time.Minute)
+}
+
 func (c *publicShareCache) EndRefresh(serverID string, epoch uint64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

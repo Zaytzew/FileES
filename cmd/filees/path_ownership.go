@@ -49,10 +49,14 @@ func (c *reservationProjectionCoordinator) ownership(ctx context.Context, repo c
 	r := cache.result
 	if reason := ownershipCacheReason(repo, cache, view, hasView, paused, epoch, time.Now()); reason != "" {
 		c.Poll(repo.ServerID)
+		var cause error
+		if reason == "state_lane_offline" {
+			cause = cache.offlineCause
+		}
 		if r.OwnershipDetail != "" {
 			reason += "; server_detail=" + r.OwnershipDetail
 		}
-		return unknown(reason, nil)
+		return unknown(reason, cause)
 	}
 	// Matching pathnames are not proof across a new revision/replacement.
 	if checkHead {
@@ -94,7 +98,11 @@ func (c *reservationProjectionCoordinator) ownership(ctx context.Context, repo c
 	}
 	c.mu.RUnlock()
 	if reason != "" {
-		return unknown("after_svn_check: "+reason, nil)
+		var cause error
+		if reason == "state_lane_offline" {
+			cause = current.offlineCause
+		}
+		return unknown("after_svn_check: "+reason, cause)
 	}
 	result := passport.OwnershipView{Owners: map[string]string{}, Holds: map[string]passport.OwnershipHold{}, ObservedAt: cache.receivedAt}
 	for _, e := range r.PathOwnership.Entries {

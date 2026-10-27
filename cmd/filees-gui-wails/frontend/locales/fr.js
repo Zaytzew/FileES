@@ -371,6 +371,7 @@ export default {
   "summary.emptyQueue": "la file d’attente est vide",
   "summary.loading": "Chargement",
   "summary.dataUnavailable": "Données indisponibles",
+  "share.awaitingRefresh": "Gestion disponible après l’actualisation des données",
   "summary.lastKnown": "dernier état connu · service hors ligne",
   "summary.lastKnownUnverified": "dernier état connu · actualité non confirmée",
   "summary.partialLocks": "au moins {count} {locks} · {missing} indisponibles",

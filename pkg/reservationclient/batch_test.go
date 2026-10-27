@@ -14,7 +14,7 @@ import (
 )
 
 func TestBatchPinnedSSHNegotiation(t *testing.T) {
-	for _, mode := range []string{"ok", "old-schema", "old-field", "denied", "broken", "trailing", "oversize"} {
+	for _, mode := range []string{"ok", "old-schema", "old-field", "denied", "broken", "trailing", "oversize", "item-too-large", "item-error-wrong-exit"} {
 		t.Run(mode, func(t *testing.T) {
 			host, _ := generateKey(t)
 			identity, private := generateKey(t)
@@ -26,6 +26,12 @@ func TestBatchPinnedSSHNegotiation(t *testing.T) {
 					return 1
 				}
 				switch mode {
+				case "item-too-large", "item-error-wrong-exit":
+					stderr.WriteString("reservation batch: reservation batch item exceeds limit\n")
+					if mode == "item-too-large" {
+						return 70
+					}
+					return 1
 				case "old-schema":
 					stderr.WriteString("reservation request schema mismatch")
 					return 1
@@ -53,9 +59,12 @@ func TestBatchPinnedSSHNegotiation(t *testing.T) {
 			if (err == nil) != (mode == "ok") || errors.Is(err, ErrBatchUnsupported) != (strings.HasPrefix(mode, "old-")) {
 				t.Fatalf("%s: %v", mode, err)
 			}
+			if errors.Is(err, ErrBatchItemTooLarge) != (mode == "item-too-large") {
+				t.Fatalf("capacity classification: %s: %v", mode, err)
+			}
 			ctx, cancel := context.WithCancel(t.Context())
 			cancel()
-			if _, err = c.FetchBatch(ctx, reservationv1.BatchRequest{Schema: reservationv1.BatchSchema, Scope: strings.Repeat("a", 64)}); err == nil || errors.Is(err, ErrBatchUnsupported) {
+			if _, err = c.FetchBatch(ctx, reservationv1.BatchRequest{Schema: reservationv1.BatchSchema, Scope: strings.Repeat("a", 64)}); err == nil || errors.Is(err, ErrBatchUnsupported) || errors.Is(err, ErrBatchItemTooLarge) {
 				t.Fatal("cancel negotiated legacy")
 			}
 		})

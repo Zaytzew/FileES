@@ -371,6 +371,7 @@ export default {
   "summary.emptyQueue": "queue is empty",
   "summary.loading": "Loading",
   "summary.dataUnavailable": "Data unavailable",
+  "share.awaitingRefresh": "Management will be available after the data refresh",
   "summary.lastKnown": "last known state · daemon offline",
   "summary.lastKnownUnverified": "last known state · freshness unconfirmed",
   "summary.partialLocks": "at least {count} {locks} · {missing} unavailable",

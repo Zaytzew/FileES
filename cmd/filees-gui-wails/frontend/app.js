@@ -1010,12 +1010,13 @@ function renderPublicShares(snapshot) {
       : t("share.open");
     const objects = t("share.files", { count: share.object_count });
     const freshness = share.stale ? `<small>${escapeHTML(t(snapshot.connected ? "summary.lastKnownUnverified" : "summary.lastKnown"))} · ${escapeHTML(shortDateTime(share.observed_at))}</small>` : "";
+    const unavailableReason = t(share.stale ? "share.awaitingRefresh" : "ui.unavailable");
     const manage = share.can_open
       ? `<button class="dashboard-share-open" type="button" data-action="manage_public_shares" aria-label="${escapeHTML(t("share.openName", { name: share.address }))}">
           <span class="dashboard-share-dot ${activeShare ? "active" : ""}" aria-hidden="true"></span>
           <span class="dashboard-share-copy"><strong>${escapeHTML(share.address || t("share.default"))}</strong><small>${escapeHTML(share.repository)} · ${escapeHTML(objects)} · ${escapeHTML(scope)}</small><time>${escapeHTML(shortDateTime(share.updated_at))}</time></span>
         </button>`
-      : `<div class="dashboard-share-open is-disabled"><span class="dashboard-share-dot ${activeShare ? "active" : ""}" aria-hidden="true"></span><span class="dashboard-share-copy"><strong>${escapeHTML(share.address || t("share.default"))}</strong><small>${escapeHTML(share.repository)} · ${escapeHTML(objects)} · ${escapeHTML(scope)}</small><time>${escapeHTML(shortDateTime(share.updated_at))}</time></span></div>`;
+      : `<div class="dashboard-share-open is-disabled" role="group" aria-disabled="true" tabindex="0" title="${escapeHTML(unavailableReason)}"><span class="dashboard-share-dot ${activeShare ? "active" : ""}" aria-hidden="true"></span><span class="dashboard-share-copy"><strong>${escapeHTML(share.address || t("share.default"))}</strong><small>${escapeHTML(share.repository)} · ${escapeHTML(objects)} · ${escapeHTML(scope)}</small><time>${escapeHTML(shortDateTime(share.updated_at))}</time><small>${escapeHTML(unavailableReason)}</small></span></div>`;
     const revoke = share.can_revoke ? `<button class="dashboard-share-revoke" type="button" data-action="revoke_public_share">${escapeHTML(t("share.revoke"))}</button>` : "";
     return `${serverHeader}<article class="dashboard-share-row ${activeShare ? "is-active" : "is-inactive"}" data-server-id="${escapeHTML(share.server_id)}" data-repo-id="${escapeHTML(share.repo_id)}" data-channel-id="${escapeHTML(share.channel_id)}">
       <label class="dashboard-share-select" title="${escapeHTML(t("share.select"))}">${share.can_revoke ? `<input type="checkbox" data-share-select ${selectedPublicShares.has(share.channel_id) ? "checked" : ""}><span aria-hidden="true"></span>` : ""}</label>${manage}<div class="dashboard-share-policy"><span>${escapeHTML(publicShareState(share.state))} · ${escapeHTML(audience)}</span><small>${escapeHTML(t("share.lifetime"))}</small>${freshness}</div>${revoke}

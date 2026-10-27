@@ -36,6 +36,16 @@ func TestOwnedAccessReportsUnknownOwnershipOnlyWhenItLasts(t *testing.T) {
 	if !strings.Contains(journal.String(), "LOCK-2106") {
 		t.Fatalf("a lasting unknown was not reported: %q", journal.String())
 	}
+	if !strings.Contains(journal.String(), "RETRY_BACKOFF") || strings.Contains(journal.String(), "REQUIRE_ACTION") {
+		t.Fatal("outage asks for manual action", journal.String())
+	}
+	before := journal.Len()
+	for range 5 {
+		s.ReconcileOwnedAccess(t.Context(), "wc")
+	}
+	if journal.Len() != before {
+		t.Fatal("same outage repeatedly reached the journal")
+	}
 
 	// Success ends the streak: the next unknown starts a new grace.
 	journal.Reset()
@@ -46,6 +56,12 @@ func TestOwnedAccessReportsUnknownOwnershipOnlyWhenItLasts(t *testing.T) {
 	if journal.Len() != 0 {
 		t.Fatalf("grace did not restart after a success: %s", journal.String())
 	}
+	s.ownershipUnknownAt = time.Now().Add(-ownershipUnknownGrace - time.Second)
+	s.ReconcileOwnedAccess(t.Context(), "wc")
+	if journal.Len() == 0 {
+		t.Fatal("recovered outage hid a new lasting episode")
+	}
+	journal.Reset()
 
 	// Any other failure is reported at once.
 	result = errors.New("backend cannot list needs-lock paths")

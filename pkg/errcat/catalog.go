@@ -111,7 +111,7 @@ var specs = []Spec{
 	{CodePassportAborted, KeyPassportAborted, SevWarn, HintRetryLocal, nil, "Interrupted passport preparation was durably closed without granting a new lock"},
 	{CodePassportUnavailable, KeyPassportUnavailable, SevError, HintRetryBackoff, nil, "Passport replacement service is unavailable"},
 	{CodePassportRequestConflict, KeyPassportRequestConflict, SevError, HintRequireAction, nil, "Passport operation is bound to another request"},
-	{CodePathOwnerUnavailable, KeyPathOwnerUnavailable, SevWarn, HintRequireAction, nil, "Authoritative path ownership is unavailable"},
+	{CodePathOwnerUnavailable, KeyPathOwnerUnavailable, SevWarn, HintRetryBackoff, nil, "Authoritative path ownership is unavailable"},
 	// Runtime classification (errmap.Classify). These are log/journal
 	// events, not necessarily IPC responses.
 	{CodeNet, KeyNetUnreachable, SevWarn, HintRetryBackoff, nil, "Network unreachable — retrying with backoff"},

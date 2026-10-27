@@ -41,6 +41,9 @@ type reservationProjectionCoordinator struct {
 	// keeps the session count where the server hardening expects it.
 	onServerViewProduced func(serverID string, generation int64, producedAt time.Time)
 	onServerDisplayName  func(serverID, displayName string)
+	// Reuse this lane's existing cadence for independent read-only presenters.
+	// They must not wait for the service working copy's SVN poll to complete.
+	onStatePoll func(string, clientview.View)
 	// onDetached carries the one fact no local measurement can produce: the
 	// server was reached and refused this client. It rides the same fetch,
 	// like onServerViewProduced, rather than asking a question of its own.
@@ -84,9 +87,10 @@ type cachedReservationResult struct {
 	// reached and refused us: this client is no longer one of its own. They
 	// call for opposite responses - wait, versus activate again - so they are
 	// two fields and never one.
-	offline  bool
-	detached bool
-	present  bool
+	offline      bool
+	offlineCause error // preserve the real worker/transport refusal, not only "offline"
+	detached     bool
+	present      bool
 }
 
 type reservationLocalOverlay struct {
@@ -355,6 +359,9 @@ func (coordinator *reservationProjectionCoordinator) refresh(ctx context.Context
 	if !hasProfile || !hasView || paused {
 		return
 	}
+	if coordinator.onStatePoll != nil {
+		coordinator.onStatePoll(serverID, view)
+	}
 	fetcher, err := coordinator.newClient(profile)
 	if err != nil {
 		coordinator.markServerOffline(serverID, view, err)
@@ -470,17 +477,7 @@ func (coordinator *reservationProjectionCoordinator) refresh(ctx context.Context
 			}
 		}
 		if batch == nil {
-			if broker, ok := fetcher.(interface {
-				FetchAutolockStorage(context.Context, string) (reservationv1.Result, error)
-			}); ok {
-				result, fetchErr = broker.FetchAutolockStorage(ctx, repoID)
-			} else if broker, ok := fetcher.(interface {
-				FetchAutolock(context.Context, string) (reservationv1.Result, error)
-			}); ok {
-				result, fetchErr = broker.FetchAutolock(ctx, repoID)
-			} else {
-				result, fetchErr = fetcher.Fetch(ctx, repoID)
-			} // legacy injected transports never confer ownership
+			result, fetchErr = fetchReservationProjection(ctx, fetcher, repoID)
 		}
 		if isDetachedClient(fetchErr) {
 			failed++
@@ -500,6 +497,7 @@ func (coordinator *reservationProjectionCoordinator) refresh(ctx context.Context
 		if fetchErr != nil {
 			cached := coordinator.results[key]
 			cached.offline = true
+			cached.offlineCause = fetchErr
 			coordinator.results[key] = cached
 		} else {
 			// Keep the terminal presentation coherent throughout a validation
@@ -562,6 +560,20 @@ func (coordinator *reservationProjectionCoordinator) refresh(ctx context.Context
 	if coordinator.ipc != nil {
 		coordinator.ipc.Emit(contract.NewEvent("", 0, contract.EvProjectionChanged, "", nil))
 	}
+}
+
+func fetchReservationProjection(ctx context.Context, fetcher reservationFetcher, repoID string) (reservationv1.Result, error) {
+	if broker, ok := fetcher.(interface {
+		FetchAutolockStorage(context.Context, string) (reservationv1.Result, error)
+	}); ok {
+		return broker.FetchAutolockStorage(ctx, repoID)
+	}
+	if broker, ok := fetcher.(interface {
+		FetchAutolock(context.Context, string) (reservationv1.Result, error)
+	}); ok {
+		return broker.FetchAutolock(ctx, repoID)
+	}
+	return fetcher.Fetch(ctx, repoID) // legacy injected transports never confer ownership
 }
 
 func (coordinator *reservationProjectionCoordinator) markTerminalApplied(key reposupervisor.Key) {
@@ -681,6 +693,7 @@ func (coordinator *reservationProjectionCoordinator) markServerOffline(serverID 
 		key := reposupervisor.Key{ServerID: serverID, RepoID: repo.RepoID}
 		cached := coordinator.results[key]
 		cached.offline = true
+		cached.offlineCause = cause
 		coordinator.results[key] = cached
 	}
 	coordinator.mu.Unlock()

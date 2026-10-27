@@ -371,6 +371,7 @@ export default {
   "summary.emptyQueue": "Warteschlange ist leer",
   "summary.loading": "Wird geladen",
   "summary.dataUnavailable": "Keine Daten verfügbar",
+  "share.awaitingRefresh": "Verwaltung nach der Datenaktualisierung verfügbar",
   "summary.lastKnown": "letzter bekannter Zustand · Dienst offline",
   "summary.lastKnownUnverified": "letzter bekannter Zustand · Aktualität unbestätigt",
   "summary.partialLocks": "mindestens {count} {locks} · {missing} nicht verfügbar",

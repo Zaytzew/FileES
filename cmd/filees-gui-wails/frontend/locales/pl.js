@@ -371,6 +371,7 @@ export default {
   "summary.emptyQueue": "kolejka jest pusta",
   "summary.loading": "Wczytywanie",
   "summary.dataUnavailable": "Brak danych",
+  "share.awaitingRefresh": "Zarządzanie dostępne po odświeżeniu danych",
   "summary.lastKnown": "ostatni znany stan · demon offline",
   "summary.lastKnownUnverified": "ostatni znany stan · aktualność niepotwierdzona",
   "summary.partialLocks": "co najmniej {count} {locks} · {missing} bez emisji",

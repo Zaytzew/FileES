@@ -23,6 +23,8 @@ type reservationPagedBatchFetcher interface {
 // Page failures stop the stream; fragment failures affect only that item.
 type reservationBatchReader struct {
 	fetcher      reservationBatchFetcher
+	single       reservationFetcher
+	singlePage   map[string]bool
 	profile      clientprofile.Profile
 	view         clientview.View
 	req          reservationv1.BatchRequest
@@ -35,6 +37,7 @@ type reservationBatchReader struct {
 	pending      map[string]reservationv1.BatchEntry
 	itemErrors   map[string]error
 	wirePage     reservationv1.BatchResponse
+	wireRequest  reservationv1.BatchRequest
 	rejectPaged  func()
 }
 
@@ -48,7 +51,7 @@ func (c *reservationProjectionCoordinator) batchReader(fetcher reservationFetche
 		c.mu.RUnlock()
 		return nil
 	}
-	r := &reservationBatchReader{fetcher: f, profile: profile, view: view, cached: map[string]reservationv1.Result{}, req: reservationv1.BatchRequest{Schema: reservationv1.BatchSchema, Scope: reservationv1.BatchScope(profile.ServerID, view), Known: map[string]string{}}}
+	r := &reservationBatchReader{fetcher: f, single: fetcher, profile: profile, view: view, cached: map[string]reservationv1.Result{}, req: reservationv1.BatchRequest{Schema: reservationv1.BatchSchema, Scope: reservationv1.BatchScope(profile.ServerID, view), Known: map[string]string{}}}
 	for key, cache := range c.results {
 		if key.ServerID == profile.ServerID && cache.present && cache.profileEpoch == c.profileEpochs[profile.ServerID] && cache.result.Schema == reservationv1.AutolockSchema && cache.result.RepositoryState == "active" {
 			r.cached[key.RepoID] = cache.result
@@ -80,6 +83,15 @@ func (r *reservationBatchReader) fetch(ctx context.Context, repoID string) (rese
 		if err := ctx.Err(); err != nil {
 			return reservationv1.Result{}, time.Time{}, err
 		}
+		if r.singlePage[repoID] {
+			delete(r.singlePage, repoID)
+			started := time.Now()
+			result, err := fetchReservationProjection(ctx, r.single, repoID)
+			if ctx.Err() != nil {
+				return reservationv1.Result{}, started, ctx.Err()
+			}
+			return result, started, err
+		}
 		if r.err != nil {
 			return reservationv1.Result{}, time.Time{}, r.err
 		}
@@ -90,7 +102,7 @@ func (r *reservationBatchReader) fetch(ctx context.Context, repoID string) (rese
 			return result, r.started, nil
 		}
 		if entry, ok := r.pending[repoID]; ok {
-			result, err := reservationv1.ResolveBatchEntry(ctx, r.req, r.wirePage, entry, r.profile.ServerID, r.profile.ClientID, r.view.RealmID, r.cached, r.paged.FetchPagedBatch)
+			result, err := reservationv1.ResolveBatchEntry(ctx, r.wireRequest, r.wirePage, entry, r.profile.ServerID, r.profile.ClientID, r.view.RealmID, r.cached, r.paged.FetchPagedBatch)
 			if errors.Is(err, reservationclient.ErrBatchUnsupported) {
 				err = errors.New("reservation batch support lost during chunk transfer")
 			}
@@ -110,31 +122,53 @@ func (r *reservationBatchReader) fetch(ctx context.Context, repoID string) (rese
 		}
 		r.started = time.Now()
 		var response reservationv1.BatchResponse
-		var err error
+		request, err := r.pageRequest()
+		if err != nil {
+			r.err = err
+			continue
+		}
 		if r.paged != nil {
-			response, err = r.paged.FetchPagedBatch(ctx, r.req)
+			response, err = r.paged.FetchPagedBatch(ctx, request)
 			if errors.Is(err, reservationclient.ErrBatchUnsupported) && !r.loaded {
 				r.rejectPaged()
 				r.paged = nil
 				r.req.Schema = reservationv1.BatchSchema
-				response, err = r.fetcher.FetchBatch(ctx, r.req)
+				request.Schema = reservationv1.BatchSchema
+				response, err = r.fetcher.FetchBatch(ctx, request)
 			}
 		} else {
-			response, err = r.fetcher.FetchBatch(ctx, r.req)
+			response, err = r.fetcher.FetchBatch(ctx, request)
+		}
+		if r.paged == nil && errors.Is(err, reservationclient.ErrBatchItemTooLarge) && ctx.Err() == nil {
+			// No bytes from this failed page were accepted. Read at most its
+			// four members through the same autolock contract and bounded parser.
+			// A failed member stays unknown; it cannot poison the next page.
+			page, next, pageErr := reservationv1.BatchPage(reservationv1.BatchInventory(r.view), r.req.After)
+			if pageErr == nil {
+				r.page = nil
+				r.singlePage = map[string]bool{}
+				for _, id := range page {
+					r.singlePage[id] = true
+				}
+				r.loaded, r.done, r.req.After = true, next == "", next
+				continue
+			}
+			err = pageErr
 		}
 		if errors.Is(err, reservationclient.ErrBatchUnsupported) && r.loaded {
 			err = errors.New("reservation batch support lost during pagination")
 		}
 		if err == nil {
 			if r.paged == nil {
-				r.page, err = reservationv1.ApplyBatch(r.req, response, r.profile.ServerID, r.profile.ClientID, r.view.RealmID, r.cached)
+				r.page, err = reservationv1.ApplyBatch(request, response, r.profile.ServerID, r.profile.ClientID, r.view.RealmID, r.cached)
 			} else {
-				err = reservationv1.ValidateBatchEnvelope(r.req, response, r.profile.ServerID, r.profile.ClientID, r.view.RealmID)
+				err = reservationv1.ValidateBatchEnvelope(request, response, r.profile.ServerID, r.profile.ClientID, r.view.RealmID)
 				if err == nil {
 					r.page = map[string]reservationv1.Result{}
 					r.pending = map[string]reservationv1.BatchEntry{}
 					r.itemErrors = map[string]error{}
 					r.wirePage = response
+					r.wireRequest = request
 					for _, entry := range response.Entries {
 						r.pending[entry.RepoID] = entry
 					}
@@ -154,4 +188,20 @@ func (r *reservationBatchReader) fetch(ctx context.Context, repoID string) (rese
 		// Request versions remain the immutable baseline of this pass. Scope
 		// and strict cursor validation prevent loops or mixed authority pages.
 	}
+}
+
+// Known is only a bandwidth hint, not an inventory selector. Old workers may
+// cap stdin at 4KiB: four page-local UUID/hash pairs fit without losing delta
+// reads or changing the server-owned scope, inventory and cursor validation.
+// This also bounds a v2 capability probe after its negative cache expires.
+func (r *reservationBatchReader) pageRequest() (reservationv1.BatchRequest, error) {
+	request := r.req
+	page, _, err := reservationv1.BatchPage(reservationv1.BatchInventory(r.view), request.After)
+	request.Known = map[string]string{}
+	for _, id := range page {
+		if version := r.req.Known[id]; version != "" {
+			request.Known[id] = version
+		}
+	}
+	return request, err
 }

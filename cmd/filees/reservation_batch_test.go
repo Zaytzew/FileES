@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"testing"
@@ -23,10 +24,20 @@ type batchTestFetcher struct {
 	failAt                           int
 	err                              error
 	onCall                           func()
+	legacyLimit                      bool
+	largeID                          string
+	singleError                      error
+	onSingle                         func()
 }
 
 func (f *batchTestFetcher) Fetch(_ context.Context, id string) (reservationv1.Result, error) {
 	f.legacyCalls++
+	if f.onSingle != nil {
+		f.onSingle()
+	}
+	if id == f.largeID && f.singleError != nil {
+		return reservationv1.Result{}, f.singleError
+	}
 	return f.result(id), nil
 }
 func (f *batchTestFetcher) result(id string) reservationv1.Result {
@@ -40,10 +51,21 @@ func (f *batchTestFetcher) FetchBatch(_ context.Context, req reservationv1.Batch
 	if f.err != nil && (f.failAt == 0 || f.batchCalls >= f.failAt) {
 		return reservationv1.BatchResponse{}, f.err
 	}
+	if f.legacyLimit {
+		raw, _ := json.Marshal(req)
+		if len(raw)+1 > 4096 {
+			return reservationv1.BatchResponse{}, errors.New("request exceeds size limit")
+		}
+	}
 	ids := reservationv1.BatchInventory(f.view)
 	page, next, err := reservationv1.BatchPage(ids, req.After)
 	if err != nil {
 		return reservationv1.BatchResponse{}, err
+	}
+	for _, id := range page {
+		if id == f.largeID {
+			return reservationv1.BatchResponse{}, reservationclient.ErrBatchItemTooLarge
+		}
 	}
 	r := reservationv1.BatchResponse{Schema: reservationv1.BatchSchema, Scope: req.Scope, ServerID: "lab", ClientID: f.view.ClientID, RealmID: f.view.RealmID, After: req.After, Next: next, Repositories: ids}
 	for _, id := range page {
@@ -54,6 +76,73 @@ func (f *batchTestFetcher) FetchBatch(_ context.Context, req reservationv1.Batch
 		r.Entries = append(r.Entries, e)
 	}
 	return r, nil
+}
+
+func TestReservationLegacyBatchBoundsKnownToPage(t *testing.T) {
+	c, f := batchCoordinatorFixture(t, 55)
+	f.legacyLimit = true
+	c.refresh(t.Context(), "lab")
+	c.refresh(t.Context(), "lab")
+	for _, r := range c.results {
+		if !r.present || r.offline {
+			t.Fatal("large Known map poisoned legacy refresh")
+		}
+	}
+	if f.batchCalls != 28 || f.changed != 55 || f.legacyCalls != 0 {
+		t.Fatal("not a differential batch", f.batchCalls, f.changed, f.legacyCalls)
+	}
+}
+
+func TestReservationLegacyOversizeIsolatesPageAndKeepsAuthorityClosed(t *testing.T) {
+	c, f := batchCoordinatorFixture(t, 9)
+	c.refresh(t.Context(), "lab")
+	f.largeID = f.view.Repositories[4].RepoID
+	f.singleError = errors.New("single result exceeds limit")
+	key := reposupervisor.Key{ServerID: "lab", RepoID: f.largeID}
+	before := c.results[key]
+	f.batchCalls = 0
+	c.refresh(t.Context(), "lab")
+	for k, r := range c.results {
+		if k == key {
+			if !r.offline || !r.receivedAt.Equal(before.receivedAt) {
+				t.Fatal("failed item became fresh")
+			}
+			continue
+		}
+		if !r.present || r.offline {
+			t.Fatal("healthy sibling poisoned", k)
+		}
+	}
+	if f.batchCalls != 3 || f.legacyCalls != 4 {
+		t.Fatal("unbounded fallback", f.batchCalls, f.legacyCalls)
+	}
+}
+
+func TestReservationLegacyCapacityFallbackKeepsCancellationAndEpoch(t *testing.T) {
+	for _, mode := range []string{"cancel", "activation"} {
+		t.Run(mode, func(t *testing.T) {
+			c, f := batchCoordinatorFixture(t, 4)
+			f.largeID = f.view.Repositories[0].RepoID
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			if mode == "cancel" {
+				f.onSingle = cancel
+				reader := c.batchReader(f, c.profiles["lab"], f.view)
+				if _, _, err := reader.fetch(ctx, f.largeID); !errors.Is(err, context.Canceled) {
+					t.Fatal("canceled fallback returned authority", err)
+				}
+			} else {
+				f.onSingle = func() { c.mu.Lock(); c.profileEpochs["lab"]++; c.mu.Unlock() }
+				c.refresh(ctx, "lab")
+				if len(c.results) != 0 {
+					t.Fatal("old activation fallback published state")
+				}
+			}
+			if f.legacyCalls != 1 {
+				t.Fatal("fallback kept running", f.legacyCalls)
+			}
+		})
+	}
 }
 
 func batchCoordinatorFixture(t *testing.T, n int) (*reservationProjectionCoordinator, *batchTestFetcher) {

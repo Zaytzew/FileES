@@ -371,6 +371,7 @@ export default {
   "summary.emptyQueue": "la cola está vacía",
   "summary.loading": "Cargando",
   "summary.dataUnavailable": "Datos no disponibles",
+  "share.awaitingRefresh": "La gestión estará disponible tras actualizar los datos",
   "summary.lastKnown": "último estado conocido · servicio sin conexión",
   "summary.lastKnownUnverified": "último estado conocido · vigencia sin confirmar",
   "summary.partialLocks": "al menos {count} {locks} · {missing} no disponibles",

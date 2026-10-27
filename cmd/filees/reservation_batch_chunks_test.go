@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strconv"
 	"strings"
@@ -25,6 +26,12 @@ type pagedTestFetcher struct {
 
 func (f *pagedTestFetcher) FetchPagedBatch(ctx context.Context, req reservation.BatchRequest) (reservation.BatchResponse, error) {
 	f.calls++
+	if f.legacyLimit {
+		raw, _ := json.Marshal(req)
+		if len(raw)+1 > 4096 {
+			return reservation.BatchResponse{}, errors.New("request exceeds size limit before schema negotiation")
+		}
+	}
 	if f.reject {
 		return reservation.BatchResponse{}, reservationclient.ErrBatchUnsupported
 	}
@@ -58,6 +65,25 @@ func (f *pagedTestFetcher) FetchPagedBatch(ctx context.Context, req reservation.
 		r.Entries = append(r.Entries, e)
 	}
 	return r, ctx.Err()
+}
+
+func TestReservationPagedReprobeFitsLegacyLimitAfterCapabilityExpiry(t *testing.T) {
+	c, old := batchCoordinatorFixture(t, 55)
+	old.legacyLimit = true
+	f := &pagedTestFetcher{batchTestFetcher: old, reject: true}
+	c.newClient = func(clientprofile.Profile) (reservationFetcher, error) { return f, nil }
+	c.refresh(t.Context(), "lab")
+	c.refresh(t.Context(), "lab")
+	c.pagedLegacyUntil["lab"] = time.Now().Add(-time.Second)
+	c.refresh(t.Context(), "lab")
+	if f.calls != 2 || f.batchCalls != 42 || f.legacyCalls != 0 || f.changed != 55 {
+		t.Fatal("reprobe lost delta or bypassed batch", f.calls, f.batchCalls, f.legacyCalls, f.changed)
+	}
+	for _, r := range c.results {
+		if !r.present || r.offline {
+			t.Fatal("capability expiry revived request-size outage")
+		}
+	}
 }
 
 func TestReservationPagedCoordinatorPaginationDeltaAndFailureIsolation(t *testing.T) {

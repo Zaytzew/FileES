@@ -65,6 +65,7 @@ func (c ownershipSVN) GetInfo(context.Context, string) (string, error) {
 }
 
 func TestOwnershipDiagnosticPreservesEveryGateAndCancellation(t *testing.T) {
+	workerFailure := errors.New("authenticated worker request exceeds size limit")
 	repo := config.Repo{ID: uuid.NewString(), ServerID: "lab", RealmID: uuid.NewString(), RepoURL: "svn://example/repo", LocalPath: t.TempDir()}
 	incarnation := uuid.NewString()
 	for _, tc := range []struct {
@@ -88,6 +89,7 @@ func TestOwnershipDiagnosticPreservesEveryGateAndCancellation(t *testing.T) {
 		}},
 		{"state_lane_offline", func(_ *reservationProjectionCoordinator, r *cachedReservationResult, _ *ownershipSVN) {
 			r.offline = true
+			r.offlineCause = workerFailure
 		}},
 		{"client_detached", func(_ *reservationProjectionCoordinator, r *cachedReservationResult, _ *ownershipSVN) {
 			r.detached = true
@@ -150,6 +152,9 @@ func TestOwnershipDiagnosticPreservesEveryGateAndCancellation(t *testing.T) {
 			}
 			if (s.revisionErr != nil || s.infoErr != nil) && !errors.Is(err, context.Canceled) {
 				t.Fatal("lost wrapped cancellation")
+			}
+			if tc.reason == "state_lane_offline" && !errors.Is(err, workerFailure) {
+				t.Fatal("worker failure lost behind generic offline", err)
 			}
 			// The observational heartbeat must keep all binding gates, but
 			// deliberately does not spend a session checking unrelated HEAD.

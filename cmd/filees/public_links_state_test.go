@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"filees/pkg/clientview"
 	contract "filees/pkg/contract/v1"
@@ -19,6 +20,43 @@ type stateLinksFixture struct {
 	requests []publicstate.Request
 	legacy   int
 	err      error
+}
+
+func TestStatePollRenewsPublicLinksWithoutServiceWCSuccess(t *testing.T) {
+	c, state := batchCoordinatorFixture(t, 1)
+	view := c.views["lab"]
+	f := &stateLinksFixture{binding: publicstate.Binding{ServerID: "lab", ClientID: view.ClientID, RealmID: view.RealmID}}
+	f.items = []publicstate.Item{{RepoDisplayName: "project", Share: control.PublicShareSummary{ChannelID: uuid.NewString(), RepoID: view.Repositories[0].RepoID, State: "active"}}}
+	cache := newPublicShareCache()
+	cache.Bind("lab", view.ClientID, "host", 22, "")
+	now := time.Now()
+	cache.now = func() time.Time { return now }
+	shares := newPublicShareRefreshCoordinator(t.Context(), f, cache, nil)
+	c.onStatePoll = shares.PollDue
+	c.refresh(t.Context(), "lab")
+	waitPublicShareIdle(t, shares)
+	if len(f.requests) != 1 || cache.Snapshot().Stale {
+		t.Fatal("initial state poll did not verify links")
+	}
+	c.refresh(t.Context(), "lab")
+	waitPublicShareIdle(t, shares)
+	if len(f.requests) != 1 {
+		t.Fatal("fresh inventory caused a redundant request")
+	}
+	now = now.Add(61 * time.Second)
+	state.err = errors.New("reservation lane failed")
+	c.refresh(t.Context(), "lab")
+	waitPublicShareIdle(t, shares)
+	if len(f.requests) != 2 || len(f.requests[1].Known) != 1 || cache.Snapshot().Stale {
+		t.Fatal("lock failure or idle SVN monitor blocked differential link refresh")
+	}
+	c.paused["lab"] = true
+	now = now.Add(61 * time.Second)
+	c.refresh(t.Context(), "lab")
+	waitPublicShareIdle(t, shares)
+	if len(f.requests) != 2 {
+		t.Fatal("detached state still polled links")
+	}
 }
 
 func (f *stateLinksFixture) ListPublicShares(context.Context, string, string) ([]contract.PublicShareSummary, error) {

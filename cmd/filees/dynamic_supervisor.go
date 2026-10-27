@@ -117,6 +117,17 @@ func (coordinator *publicShareRefreshCoordinator) Poll(serverID string, view cli
 	coordinator.requestRefresh(serverID, view, false)
 }
 
+// The state lane is independent of the service-WC monitor. Use its existing
+// ticks only when a fresh observation is due, without a second ticker or a
+// redundant read immediately after a view-triggered refresh. An item ACK
+// deliberately does not extend the complete inventory's observation time.
+func (coordinator *publicShareRefreshCoordinator) PollDue(serverID string, view clientview.View) {
+	if cache, ok := coordinator.cache.(interface{ RefreshDue(string) bool }); ok && !cache.RefreshDue(serverID) {
+		return
+	}
+	coordinator.Poll(serverID, view)
+}
+
 func (coordinator *publicShareRefreshCoordinator) requestRefresh(serverID string, view clientview.View, invalidate bool) {
 	if coordinator == nil || coordinator.lister == nil || coordinator.cache == nil || serverID == "" || view.RealmID == "" {
 		return
@@ -478,6 +489,7 @@ func runDynamicSupervisedRepositories(ctx context.Context, repos []config.Repo, 
 	monitored := make(map[string]bool)
 	currentViews := make(map[string]clientview.View)
 	shareRefreshes := newPublicShareRefreshCoordinator(ctx, shareLister, shareCache, ipc)
+	reservationRefreshes.onStatePoll = shareRefreshes.PollDue
 	startMonitor := func(serverID, displayName, address, clientID, identityFile, knownHosts string, sshPort int, serviceURL string, syncConfig clientview.SyncConfig, interval, timeout time.Duration, resumeCached bool) error {
 		if timeout <= 0 {
 			timeout = clientprofile.DefaultSessionTimeout

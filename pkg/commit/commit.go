@@ -205,6 +205,7 @@ type Service struct {
 	receivedDeletes          map[string]bool // successful update removals, guarded by wcOpMu
 	lastShout                time.Time
 	ownershipUnknownAt       time.Time // first failed owned-access reconcile in a row; guarded by mu
+	ownershipUnknownReported bool      // one journal warning per continuing unknown episode; guarded by mu
 	lastCommit               time.Time // last successful commit (for size-adaptive interval)
 	// One-shot shouting commit. Comment is consumed by the next tryCommitMode
 	// that actually publishes; last_seen then jumps to that revision so this
@@ -1188,6 +1189,7 @@ func (s *Service) ReconcileOwnedAccess(ctx context.Context, wc string) {
 	s.mu.Lock()
 	if err == nil {
 		s.ownershipUnknownAt = time.Time{}
+		s.ownershipUnknownReported = false
 		s.mu.Unlock()
 		return
 	}
@@ -1203,8 +1205,12 @@ func (s *Service) ReconcileOwnedAccess(ctx context.Context, wc string) {
 		s.ownershipUnknownAt = now
 	}
 	quiet := transient && now.Sub(s.ownershipUnknownAt) < ownershipUnknownGrace
+	reported := transient && s.ownershipUnknownReported
+	if transient && !quiet && !reported {
+		s.ownershipUnknownReported = true
+	}
 	s.mu.Unlock()
-	if quiet {
+	if quiet || reported {
 		s.Logger.Infof("autolock local access waits for path ownership: %v", err)
 		return
 	}

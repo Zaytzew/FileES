@@ -24,6 +24,7 @@ var requiredAnchorFeatures = []string{
 	"file_delete_bound_v1",
 	"download_integrity_v1",
 	"workqueue_projection_bound_v1",
+	"workqueue_projection_retain_v1",
 }
 
 type cfapiVersion struct {

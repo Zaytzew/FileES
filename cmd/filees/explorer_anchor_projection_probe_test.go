@@ -3,6 +3,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -25,6 +26,148 @@ import (
 	"filees/pkg/talk"
 	"golang.org/x/sys/windows"
 )
+
+func TestAnchorRecoveryRetainNativePinsResidentObject(t *testing.T) {
+	for _, partial := range []bool{false, true} {
+		t.Run(fmt.Sprintf("partial=%t", partial), func(t *testing.T) {
+			root := t.TempDir()
+			data := bytes.Repeat([]byte("fixture bytes not deletion authority\n"), 1<<18)
+			source := filepath.Join(t.TempDir(), "source.bin")
+			if err := os.WriteFile(source, data, 0600); err != nil {
+				t.Fatal(err)
+			}
+			identity, _ := anchorRemoteIdentity("resident.bin", 7, int64(len(data)))
+			p := newLocalStateProbe(t, root, source, fmt.Sprintf("f\t%d\t%s\tresident.bin\n", len(data), identity))
+			path := filepath.Join(root, "resident.bin")
+			if partial {
+				wide, _ := windows.UTF16PtrFromString(path)
+				file, err := windows.CreateFile(wide, windows.FILE_READ_ATTRIBUTES|windows.WRITE_DAC, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				hr, _, _ := windows.NewLazySystemDLL("cldapi.dll").NewProc("CfHydratePlaceholder").Call(uintptr(file), uintptr(len(data)-4096), 4096, 0, 0)
+				windows.CloseHandle(file)
+				if uint32(hr) != 0 {
+					t.Fatalf("partial hydration 0x%08x", hr)
+				}
+			} else {
+				probeRun(t, root, p.helper, "hydrate", "--root", root, "--rel", "resident.bin")
+			}
+			select {
+			case <-p.fetch:
+			default:
+				t.Fatal("fixture was not hydrated")
+			}
+			// Windows may validate the first block as well as the requested
+			// tail while completing this explicit fixture hydration.
+			for len(p.fetch) != 0 {
+				<-p.fetch
+			}
+			before, err := inspectAnchorDeleteFileState(t.Context(), p.helper, root, "resident.bin")
+			if err != nil || !anchorProjectionRetainState(before) || before.Partial != partial {
+				t.Fatal("resident fixture", before, err)
+			}
+			// Finish the explicit range request's validation callback before
+			// measuring the metadata-only operation, then take a fresh proof.
+			for len(p.fetch) != 0 {
+				<-p.fetch
+			}
+			before, err = inspectAnchorDeleteFileState(t.Context(), p.helper, root, "resident.bin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			noFetch := func(stage string) {
+				t.Helper()
+				select {
+				case request := <-p.fetch:
+					t.Fatal(stage, request)
+				default:
+				}
+			}
+			noFetch("after fixture metadata")
+			retain := func(id, usn string) string {
+				p.write(strings.Join([]string{"recovery-retain", "fixture", "resident.bin", identity, fmt.Sprint(len(data)), id, usn}, "\t"))
+				select {
+				case reply := <-p.reply:
+					return reply[2]
+				case <-time.After(10 * time.Second):
+					t.Fatal("retain timed out")
+					return ""
+				}
+			}
+			if retain("0:1", before.USN) == hresultOK || retain(before.FileID, "1") == hresultOK {
+				t.Fatal("stale object accepted")
+			}
+			noFetch("after stale retain")
+			if !partial {
+				wide, _ := windows.UTF16PtrFromString(path)
+				writer, err := windows.CreateFile(wide, windows.FILE_APPEND_DATA, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_OPEN_NO_RECALL, 0)
+				if err != nil {
+					t.Fatal(err)
+				}
+				hr := retain(before.FileID, before.USN)
+				windows.CloseHandle(writer)
+				if hr == hresultOK {
+					t.Fatal("concurrent writer accepted")
+				}
+			}
+			for range 2 {
+				if hr := retain(before.FileID, before.USN); hr != hresultOK {
+					t.Fatal("retain/replayed ACK", hr)
+				}
+			}
+			noFetch("after exact retain")
+			nextIdentity, _ := anchorRemoteIdentity("resident.bin", 8, int64(len(data)))
+			for _, mutation := range []struct {
+				size             int
+				identity, remove string
+				allowed          bool
+			}{
+				{len(data), identity, "0", true},
+				{len(data), nextIdentity, "0", false},
+				{len(data) + 1, identity, "0", false},
+				{len(data), identity, "1", false},
+			} {
+				p.write(strings.Join([]string{"tree-set", "fixture", "resident.bin", "f", fmt.Sprint(mutation.size), identity, mutation.identity, mutation.remove}, "\t"))
+				select {
+				case reply := <-p.reply:
+					if (reply[2] == hresultOK) != mutation.allowed {
+						t.Fatal("resident no-op/mutation admission", mutation, reply)
+					}
+				case <-time.After(10 * time.Second):
+					t.Fatal("resident tree check timed out")
+				}
+			}
+			noFetch("after resident tree no-op/refusals")
+			after, err := inspectAnchorDeleteFileState(t.Context(), p.helper, root, "resident.bin")
+			if err != nil || after.FileID != before.FileID || after.USN != before.USN || after.OnDisk != before.OnDisk || after.Modified != before.Modified || !anchorProjectionRetainState(after) {
+				t.Fatal("retention mutated object", before, after, err)
+			}
+			if !partial {
+				got, err := os.ReadFile(path)
+				if err != nil || !bytes.Equal(got, data) {
+					t.Fatal("resident bytes changed", err)
+				}
+			}
+			select {
+			case request := <-p.fetch:
+				t.Fatal("retention hydrated", request)
+			default:
+			}
+			if !partial {
+				// Adoption refuses partial data; use a fully resident local edit
+				// to check the actual refusal instead of forging clean metadata.
+				if hr := p.set("resident.bin", after.USN, false); hr != hresultOK {
+					t.Fatal("dirty fixture", hr)
+				}
+				dirty, err := inspectAnchorDeleteFileState(t.Context(), p.helper, root, "resident.bin")
+				if err != nil || anchorProjectionRetainState(dirty) || retain(dirty.FileID, dirty.USN) == hresultOK {
+					t.Fatal("dirty object accepted", dirty, err)
+				}
+			}
+		})
+	}
+}
 
 func TestAnchorRecoveryRemoveNativePinsObjectAndExcludesWriters(t *testing.T) {
 	root := t.TempDir()
@@ -81,7 +224,7 @@ func TestAnchorRecoveryRemoveNativePinsObjectAndExcludesWriters(t *testing.T) {
 // Real SVN creates and retains its own file-remove work item. Neither fixture
 // nor product inserts/deletes SQL rows. Only a disposable point is registered.
 func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
-	for _, scenario := range []string{"resume", "lost-ack", "replacement", "busy", "restore-obstruction"} {
+	for _, scenario := range []string{"resume", "lost-ack", "resident", "resident-lost-ack", "partial", "dirty", "replacement", "busy", "restore-obstruction"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 			defer cancel()
@@ -94,10 +237,16 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 			}
 			const rel = "mobile/Camera/photo 新.bin"
 			const second = "mobile/Camera/second.bin"
+			firstData := []byte("seed")
+			if scenario == "partial" {
+				firstData = bytes.Repeat(firstData, 1<<20)
+			}
+			firstSize := int64(len(firstData))
+			firstSizeText := fmt.Sprint(firstSize)
 			if err := os.MkdirAll(filepath.Join(seed, "mobile", "Camera"), 0700); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(filepath.Join(seed, rel), []byte("seed"), 0600); err != nil {
+			if err := os.WriteFile(filepath.Join(seed, rel), firstData, 0600); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.WriteFile(filepath.Join(seed, second), []byte("seed"), 0600); err != nil {
@@ -128,14 +277,14 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 			if err := os.MkdirAll(filepath.Join(point, ".filees", "state"), 0700); err != nil {
 				t.Fatal(err)
 			}
-			identity, _ := anchorRemoteIdentity(rel, 1, 4)
+			identity, _ := anchorRemoteIdentity(rel, 1, firstSize)
 			secondIdentity, _ := anchorRemoteIdentity(second, 1, 4)
 			mobileID, _ := anchorRemoteIdentity("mobile", 1, 0)
 			cameraID, _ := anchorRemoteIdentity("mobile/Camera", 1, 0)
-			p := newLocalStateProbe(t, point, "", fmt.Sprintf("d\t0\t%s\tmobile\n", mobileID))
+			p := newLocalStateProbe(t, point, filepath.Join(seed, rel), fmt.Sprintf("d\t0\t%s\tmobile\n", mobileID))
 			for _, command := range []string{
 				strings.Join([]string{"tree-set", "fixture", "mobile/Camera", "d", "0", "", cameraID, "0"}, "\t"),
-				strings.Join([]string{"tree-set", "fixture", rel, "f", "4", "", identity, "0"}, "\t"),
+				strings.Join([]string{"tree-set", "fixture", rel, "f", firstSizeText, "", identity, "0"}, "\t"),
 				strings.Join([]string{"tree-set", "fixture", second, "f", "4", "", secondIdentity, "0"}, "\t"),
 			} {
 				p.write(command)
@@ -157,7 +306,7 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			p.write(strings.Join([]string{"stream-set", "fixture", rel, metadata.USN, metadata.FileID, identity, "4"}, "\t"))
+			p.write(strings.Join([]string{"stream-set", "fixture", rel, metadata.USN, metadata.FileID, identity, firstSizeText}, "\t"))
 			select {
 			case reply := <-p.reply:
 				if reply[2] != hresultOK {
@@ -192,6 +341,40 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 			case fetch := <-p.fetch:
 				t.Fatalf("task creation requested hydration: %v", fetch)
 			default:
+			}
+			var retained anchorDeleteFileState
+			if strings.HasPrefix(scenario, "resident") || scenario == "dirty" || scenario == "partial" {
+				if scenario == "partial" {
+					wide, _ := windows.UTF16PtrFromString(filepath.Join(point, rel))
+					file, openErr := windows.CreateFile(wide, windows.FILE_READ_ATTRIBUTES|windows.WRITE_DAC, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
+					if openErr != nil {
+						t.Fatal(openErr)
+					}
+					hr, _, _ := windows.NewLazySystemDLL("cldapi.dll").NewProc("CfHydratePlaceholder").Call(uintptr(file), uintptr(firstSize-4096), 4096, 0, 0)
+					windows.CloseHandle(file)
+					if uint32(hr) != 0 {
+						t.Fatalf("partial hydration: 0x%08x", hr)
+					}
+				} else {
+					probeRun(t, base, p.helper, "hydrate", "--root", point, "--rel", rel)
+				}
+				select {
+				case <-p.fetch:
+				default:
+					t.Fatal("resident fixture did not fetch")
+				}
+				retained, err = inspectAnchorDeleteFileState(ctx, p.helper, point, rel)
+				if scenario == "partial" {
+					retained, err = inspectAnchorDeleteFileState(ctx, p.helper, point, rel)
+				}
+				if err != nil || !anchorProjectionRetainState(retained) {
+					t.Fatal("resident fixture", retained, err)
+				}
+				if scenario == "dirty" {
+					if hr := p.set(rel, retained.USN, false); hr != hresultOK {
+						t.Fatal(hr)
+					}
+				}
 			}
 			p.stop()
 			countQueue := func() string {
@@ -232,7 +415,7 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 			}
 			closeAnchorReleaseGuards(guards)
 			tree := anchorRemoteTree{Schema: "filees.anchor-tree/v1", Operation: r.OperationID, URL: authority, Root: root, Revision: 1,
-				Nodes: []anchorRemoteNode{{HistoryTreeNode: client.HistoryTreeNode{Path: rel, Kind: "file", Size: 4}, Identity: identity}}}
+				Nodes: []anchorRemoteNode{{HistoryTreeNode: client.HistoryTreeNode{Path: rel, Kind: "file", Size: firstSize}, Identity: identity}}}
 			tree.Nodes = append(tree.Nodes, anchorRemoteNode{HistoryTreeNode: client.HistoryTreeNode{Path: second, Kind: "file", Size: 4}, Identity: secondIdentity})
 			for _, path := range []string{"mobile", "mobile/Camera"} {
 				id, _ := anchorRemoteIdentity(path, 1, 0)
@@ -305,7 +488,7 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 				if err := m.projectSVNWorkItem(c, cfg, request); err != nil {
 					return err
 				}
-				if scenario == "lost-ack" && lost {
+				if strings.HasSuffix(scenario, "lost-ack") && lost && (scenario != "resident-lost-ack" || request.Path == rel) {
 					lost = false
 					return errors.New("isolated lost reply after exact physical removal")
 				}
@@ -336,6 +519,13 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 				m.localIntentMu.Lock()
 			}
 			_, err = service.RecoverWorkingCopy(ctx, point)
+			if scenario == "dirty" {
+				st, inspectErr := inspectAnchorDeleteFileState(ctx, p.helper, point, rel)
+				if err == nil || !commit.HasPendingWorkingCopyRecovery(point) || st.FileID != retained.FileID || st.OnDisk != retained.OnDisk || inspectErr != nil || countQueue() == "0/0" {
+					t.Fatal("dirty object/fence not preserved", st, err, inspectErr)
+				}
+				return
+			}
 			if scenario == "restore-obstruction" {
 				if err == nil || !commit.HasPendingWorkingCopyRecovery(point) || recoveryPhase != "blocked" || countQueue() != "0/0" {
 					t.Fatal("view restoration failure was declared complete", recoveryPhase, err)
@@ -366,7 +556,7 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 				}
 				return
 			}
-			if scenario == "lost-ack" {
+			if strings.HasSuffix(scenario, "lost-ack") {
 				if err == nil || !commit.HasPendingWorkingCopyRecovery(point) {
 					t.Fatal("lost ACK was accepted", err)
 				}
@@ -376,7 +566,7 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 				_, err = service.RecoverWorkingCopy(ctx, point)
 			}
 			wantCalls := 2
-			if scenario == "busy" {
+			if scenario == "busy" || scenario == "resident-lost-ack" {
 				wantCalls = 3
 			}
 			if err != nil || calls != wantCalls || commit.HasPendingWorkingCopyRecovery(point) {
@@ -387,8 +577,17 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 			}
 			for _, path := range []string{rel, second} {
 				st, inspectErr := inspectAnchorDeleteFileState(ctx, p.helper, point, path)
-				id, _ := anchorRemoteIdentity(path, 1, 4)
-				if inspectErr != nil || !anchorDeleteRemoteState(st, id) {
+				size := int64(4)
+				if path == rel {
+					size = firstSize
+				}
+				id, _ := anchorRemoteIdentity(path, 1, size)
+				resident := path == rel && (strings.HasPrefix(scenario, "resident") || scenario == "partial")
+				valid := anchorDeleteRemoteState(st, id)
+				if resident {
+					valid = anchorProjectionRetainState(st) && st.FileID == retained.FileID && st.OnDisk == retained.OnDisk && st.USN == retained.USN
+				}
+				if inspectErr != nil || !valid {
 					t.Fatal("virtual view not restored before clearing fence", path, st, inspectErr)
 				}
 			}
@@ -400,7 +599,19 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 			// must consume the durable hint, not just a manually issued create.
 			m.refreshRemoteTree(ctx, r, bridge, &anchorTreeRefresh{})
 			st, err := inspectAnchorDeleteFileState(ctx, p.helper, point, rel)
-			if err != nil || !anchorDeleteRemoteState(st, identity) || fetches.Load() != 0 {
+			valid := anchorDeleteRemoteState(st, identity)
+			if strings.HasPrefix(scenario, "resident") || scenario == "partial" {
+				valid = anchorProjectionRetainState(st) && st.FileID == retained.FileID && st.USN == retained.USN
+				if scenario == "partial" {
+					valid = valid && st.Partial && st.OnDisk == retained.OnDisk
+				} else {
+					got, readErr := os.ReadFile(filepath.Join(point, rel))
+					if readErr != nil || !bytes.Equal(got, firstData) {
+						t.Fatal("retained bytes", readErr)
+					}
+				}
+			}
+			if err != nil || !valid || fetches.Load() != 0 {
 				t.Fatal("reprojection hydrated/changed data", st, err, fetches.Load())
 			}
 			completedHints, err := loadAnchorRemoteTreeAt(r, root, anchorReprojectionPath(point))

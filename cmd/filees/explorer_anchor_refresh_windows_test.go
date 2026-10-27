@@ -1,0 +1,178 @@
+//go:build windows && !nocfapi
+
+package main
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sync"
+	"testing"
+	"time"
+
+	"filees/pkg/client"
+	"filees/pkg/ipcserver"
+	"filees/pkg/localrepo"
+)
+
+type anchorDelayedTreeReader struct {
+	client.Client
+	started, proceed chan struct{}
+	headUnavailable  bool
+}
+
+func TestAnchorRefreshBusyDoesNotDelayNextTurn(t *testing.T) {
+	m := &anchorManager{localIntentMu: &sync.Mutex{}}
+	refresh := &anchorTreeRefresh{}
+	m.localIntentMu.Lock()
+	m.refreshRemoteTree(t.Context(), localrepo.Record{}, nil, refresh)
+	m.localIntentMu.Unlock()
+	if !refresh.next.IsZero() || refresh.target != nil {
+		t.Fatal("busy admission delayed the next metadata turn", refresh)
+	}
+}
+
+func (r anchorDelayedTreeReader) Revision(context.Context, string) (int64, error) {
+	if r.headUnavailable {
+		return 0, errors.New("HEAD unavailable")
+	}
+	return 8, nil
+}
+func (r anchorDelayedTreeReader) HistoryListTree(_ context.Context, _ string, revision int64, out string) (client.HistoryTreeSummary, error) {
+	close(r.started)
+	<-r.proceed // Simulate even a late result after caller cancellation.
+	return client.HistoryTreeSummary{Revision: revision}, os.WriteFile(out, nil, 0600)
+}
+
+func TestAnchorRefreshNetworkReleasesIntentAndRevalidates(t *testing.T) {
+	for _, mode := range []string{"normal", "detach", "move", "root-replaced", "new-manifest", "cancel", "seed", "seed-changed"} {
+		t.Run(mode, func(t *testing.T) {
+			base := t.TempDir()
+			point := filepath.Join(base, "point")
+			if err := os.MkdirAll(filepath.Join(point, ".filees"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			store, err := localrepo.Open(filepath.Join(base, "lifecycle.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			record, err := store.BeginAnchorAttach("server", "repo", point, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = store.ApproveAttach(record.OperationID, "server", "repo", "svn+ssh://host/repo", "rw"); err != nil {
+				t.Fatal(err)
+			}
+			record, err = store.MarkAttached(record.OperationID, "repo")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ipc := ipcserver.New("unused")
+			ipc.RegisterRepoAccess("repo", record.RepoURL, point, "server", "rw")
+			reader := anchorDelayedTreeReader{started: make(chan struct{}), proceed: make(chan struct{}), headUnavailable: mode == "seed" || mode == "seed-changed"}
+			m := &anchorManager{lifecycle: store, repos: ipc.RepoState, localIntentMu: &sync.Mutex{}, newSVN: func(string) (client.Client, error) { return reader, nil }}
+			root, leave, err := m.lockAnchorTreeRefresh(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			leave()
+			old := anchorRemoteTree{Schema: "filees.anchor-tree/v1", Operation: record.OperationID, URL: record.RepoURL, Root: root, Revision: 7}
+			seed := mode == "seed" || mode == "seed-changed"
+			if seed {
+				err = os.WriteFile(anchorSeedPath(point), []byte(`{"schema":"filees.anchor-seed/v1","revision":7}`), 0600)
+			} else {
+				err = saveAnchorRemoteTree(record, old)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan struct{})
+			refresh := &anchorTreeRefresh{}
+			go func() { defer close(done); m.refreshRemoteTree(ctx, record, nil, refresh) }()
+			select {
+			case <-reader.started:
+			case <-time.After(5 * time.Second):
+				t.Fatal("listing did not start")
+			}
+			// These are the actual admission paths used by replay callbacks and
+			// user moves. Neither may wait for this network operation.
+			observer, err := m.enterObserverIntent()
+			if err != nil {
+				close(reader.proceed)
+				<-done
+				t.Fatal("listing monopolized observer admission", err)
+			}
+			observer()
+			moveCtx, stop := context.WithTimeout(ctx, 200*time.Millisecond)
+			move, err := m.enterMoveIntent(moveCtx)
+			stop()
+			if err != nil {
+				close(reader.proceed)
+				<-done
+				t.Fatal("listing blocked user move", err)
+			}
+			switch mode {
+			case "detach":
+				_, err = store.BeginDetach("server", "repo", false)
+			case "move", "root-replaced":
+				err = os.Rename(point, filepath.Join(base, "moved"))
+				if err == nil && mode == "root-replaced" {
+					err = os.MkdirAll(filepath.Join(point, ".filees"), 0700)
+				}
+			case "new-manifest":
+				old.Revision = 9
+				err = saveAnchorRemoteTree(record, old)
+			case "cancel":
+				cancel()
+			case "seed-changed":
+				err = os.WriteFile(anchorSeedPath(point), []byte(`{"schema":"filees.anchor-seed/v1","revision":9}`), 0600)
+			}
+			move()
+			if err != nil {
+				close(reader.proceed)
+				<-done
+				t.Fatal(err)
+			}
+			close(reader.proceed)
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("listing did not finish")
+			}
+			got, readErr := loadAnchorRemoteTree(record, root)
+			switch mode {
+			case "normal":
+				if readErr != nil || got.Revision != 8 {
+					t.Fatal("fresh listing not published", got, readErr)
+				}
+			case "move", "root-replaced", "seed-changed":
+				if !os.IsNotExist(readErr) {
+					t.Fatal("stale listing created a manifest", got, readErr)
+				}
+			case "seed":
+				if readErr != nil || got.Revision != 7 {
+					t.Fatal("seed baseline lost", got, readErr)
+				}
+			default:
+				if readErr != nil || !reflect.DeepEqual(got, old) {
+					t.Fatal("stale listing replaced baseline", got, old, readErr)
+				}
+			}
+			if mode == "new-manifest" {
+				previous := old
+				previous.Revision = 7
+				pending := previous
+				pending.Revision = 8
+				m.refreshRemoteTree(t.Context(), record, nil, &anchorTreeRefresh{baseline: &previous, target: &pending})
+				got, err := loadAnchorRemoteTree(record, root)
+				if err != nil || got.Revision != 9 {
+					t.Fatal("later batch overwrote newer manifest", got, err)
+				}
+			}
+		})
+	}
+}

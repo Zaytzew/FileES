@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,6 +39,7 @@ type anchorTreeChange struct {
 type anchorTreeRefresh struct {
 	reprojection string
 	next         time.Time
+	baseline     *anchorRemoteTree
 	target       *anchorRemoteTree
 	changes      []anchorTreeChange
 	cursor       int
@@ -259,63 +261,38 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 	}
 	turn, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	unlock, err := m.enterObserverIntent()
+	var old, target anchorRemoteTree
+	var err error
+	if refresh.target == nil {
+		old, target, err = m.readAnchorTreeRefresh(turn, record)
+		if !errors.Is(err, commit.ErrLocalStatusBusy) {
+			refresh.next = time.Now().Add(time.Minute)
+		}
+		if err != nil {
+			return
+		}
+	}
+	root, unlock, err := m.lockAnchorTreeRefresh(record)
 	if err != nil {
 		return
 	}
 	defer unlock()
 	refresh.next = time.Now().Add(time.Minute)
-	if m.currentReleaseRecord(record) != nil || commit.HasPendingLocalMutation(record.LocalPath) {
+	if turn.Err() != nil {
 		return
 	}
-	guards, err := guardAnchorReleaseDirectories(record.LocalPath, record.LocalPath)
-	if err != nil {
-		return
+	if refresh.target != nil && refresh.baseline != nil {
+		current, loadErr := loadAnchorRemoteTree(record, root)
+		if loadErr != nil || !reflect.DeepEqual(current, *refresh.baseline) {
+			refresh.target = nil
+			return
+		}
 	}
-	defer closeAnchorReleaseGuards(guards)
-	var info windows.ByHandleFileInformation
-	if windows.GetFileInformationByHandle(guards[len(guards)-1], &info) != nil {
-		return
-	}
-	root := anchorReleaseID(info)
 	if refresh.target == nil {
-		old, loadErr := loadAnchorRemoteTree(record, root)
-		if os.IsNotExist(loadErr) {
-			raw, readErr := os.ReadFile(anchorSeedPath(record.LocalPath))
-			seed := anchorSeed{Revision: -1}
-			if readErr != nil || len(raw) > 4096 || json.Unmarshal(raw, &seed) != nil || seed.Schema != anchorSeedSchema || seed.Revision < 0 || (seed.Revision == 0 && (seed.Dirs != 0 || seed.Files != 0)) {
-				return
-			}
-			old = anchorRemoteTree{Schema: "filees.anchor-tree/v1", Operation: record.OperationID, URL: record.RepoURL, Root: root, Revision: seed.Revision}
-			old.Nodes, loadErr = m.readRemoteTree(turn, record, seed.Revision, true)
-			if loadErr == nil {
-				// Persist the known seed baseline before attempting any HEAD
-				// refresh. Merge publication needs this bound revision even if
-				// the WC writer delays physical placeholder updates. This is
-				// not a receipt of those updates or proof of clean local bytes.
-				loadErr = saveAnchorRemoteTree(record, old)
-			}
-		}
-		if loadErr != nil {
-			m.log.Warnf("remote tree metadata unavailable: %v", loadErr)
-			return
-		}
-		svn, svnErr := m.svn(record.ServerID)
-		if svnErr != nil {
-			return
-		}
-		reader, ok := svn.(anchorTreeReader)
-		if !ok {
-			return
-		}
-		revision, readErr := reader.Revision(turn, record.RepoURL)
-		if readErr != nil {
-			return
-		}
-		target := old
-		target.Revision = revision
-		target.Nodes, readErr = m.readRemoteTree(turn, record, revision, false)
-		if readErr != nil {
+		current, loadErr := loadAnchorRemoteTree(record, root)
+		// Network I/O held neither global intent nor directory handles. A
+		// move, a new seed, or a newer manifest invalidates this whole result.
+		if loadErr != nil || root != old.Root || !reflect.DeepEqual(current, old) {
 			return
 		}
 		hints, hintErr := loadAnchorRemoteTreeAt(record, root, anchorReprojectionPath(record.LocalPath))
@@ -327,6 +304,7 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 		// Hints only force a safe add/identity check through the existing
 		// provider. They never authorize deletion or replacement of local data.
 		baseline := anchorReprojectionBaseline(old.Nodes, target.Nodes, hints.Nodes)
+		refresh.baseline = &old
 		refresh.target, refresh.changes, refresh.cursor = &target, anchorTreeChanges(baseline, target.Nodes), 0
 	}
 	if refresh.target.Root != root {
@@ -401,6 +379,101 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 		}
 		refresh.target = nil
 	}
+}
+
+// Never carry global intent (or handles that prevent moving the root) across
+// Revision/listing. Reacquire and compare the exact baseline before effects.
+func (m *anchorManager) readAnchorTreeRefresh(ctx context.Context, record localrepo.Record) (old, target anchorRemoteTree, err error) {
+	root, leave, err := m.lockAnchorTreeRefresh(record)
+	if err != nil {
+		return old, target, err
+	}
+	old, err = loadAnchorRemoteTree(record, root)
+	var seedRaw []byte
+	if os.IsNotExist(err) {
+		seedRaw, err = os.ReadFile(anchorSeedPath(record.LocalPath))
+		seed := anchorSeed{Revision: -1}
+		if err == nil && (len(seedRaw) > 4096 || json.Unmarshal(seedRaw, &seed) != nil || seed.Schema != anchorSeedSchema || seed.Revision < 0 || (seed.Revision == 0 && (seed.Dirs != 0 || seed.Files != 0))) {
+			err = errors.New("remote tree seed unavailable")
+		}
+		old = anchorRemoteTree{Schema: "filees.anchor-tree/v1", Operation: record.OperationID, URL: record.RepoURL, Root: root, Revision: seed.Revision}
+	}
+	leave()
+	if err != nil {
+		m.log.Warnf("remote tree metadata unavailable: %v", err)
+		return old, target, err
+	}
+	if seedRaw != nil {
+		old.Nodes, err = m.readRemoteTree(ctx, record, old.Revision, true)
+		if err != nil {
+			m.log.Warnf("remote tree metadata unavailable: %v", err)
+			return old, target, err
+		}
+		currentRoot, done, lockErr := m.lockAnchorTreeRefresh(record)
+		if lockErr != nil {
+			return old, target, lockErr
+		}
+		// Publish only this unchanged seed's baseline, even if a later HEAD
+		// query fails. It is not a receipt of physical placeholder updates.
+		_, treeErr := loadAnchorRemoteTree(record, currentRoot)
+		currentSeed, seedErr := os.ReadFile(anchorSeedPath(record.LocalPath))
+		if ctx.Err() != nil || currentRoot != root || !os.IsNotExist(treeErr) || seedErr != nil || string(currentSeed) != string(seedRaw) {
+			err = errors.New("remote tree seed changed during listing")
+		} else {
+			err = saveAnchorRemoteTree(record, old)
+		}
+		done()
+		if err != nil {
+			return old, target, err
+		}
+	}
+	svn, err := m.svn(record.ServerID)
+	if err != nil {
+		return old, target, err
+	}
+	reader, ok := svn.(anchorTreeReader)
+	if !ok {
+		return old, target, errors.New("remote tree reader unavailable")
+	}
+	revision, err := reader.Revision(ctx, record.RepoURL)
+	if err != nil {
+		return old, target, err
+	}
+	if revision < old.Revision {
+		return old, target, errors.New("remote tree revision regressed")
+	}
+	target = old
+	target.Revision = revision
+	target.Nodes, err = m.readRemoteTree(ctx, record, revision, false)
+	return old, target, err
+}
+
+func (m *anchorManager) lockAnchorTreeRefresh(record localrepo.Record) (anchorReleaseFileID, func(), error) {
+	var root anchorReleaseFileID
+	leave, err := m.enterObserverIntent()
+	if err != nil {
+		return root, nil, err
+	}
+	if err = m.currentReleaseRecord(record); err == nil && commit.HasPendingLocalMutation(record.LocalPath) {
+		err = commit.ErrLocalStatusBusy
+	}
+	if err != nil {
+		leave()
+		return root, nil, err
+	}
+	guards, err := guardAnchorReleaseDirectories(record.LocalPath, record.LocalPath)
+	if err != nil {
+		leave()
+		return root, nil, err
+	}
+	var info windows.ByHandleFileInformation
+	if err = windows.GetFileInformationByHandle(guards[len(guards)-1], &info); err != nil {
+		closeAnchorReleaseGuards(guards)
+		leave()
+		return root, nil, err
+	}
+	root = anchorReleaseID(info)
+	return root, func() { closeAnchorReleaseGuards(guards); leave() }, nil
 }
 
 // Force an add only for paths still present in the bound target. Keep old

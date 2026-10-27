@@ -154,7 +154,8 @@ static HRESULT inspect(HANDLE file, const WCHAR *root, struct state *out)
     return SUCCEEDED(hr) && out->directory ? E_INVALIDARG : hr;
 }
 
-/* Only remote, clean, byte-free placeholders can change. No READ_DATA,
+/* Only remote, clean, byte-free placeholders can change; an exact no-op
+ * may acknowledge resident bytes without changing them. No READ_DATA,
  * DEHYDRATE, convert/revert or recursive delete is used. A share-none handle
  * excludes readers, writes and replacement from the final proof to effect.
  * S_FALSE means a protected local obstruction, not successful mutation. */
@@ -211,7 +212,7 @@ static HRESULT remote_tree(const WCHAR *root, const WCHAR *relative, const WCHAR
     if (hr == S_OK && expected_id && (strcmp(before.file_id, expected_id) ||
         before.usn != expected_usn || before.size != size)) hr = HRESULT_FROM_WIN32(ERROR_RETRY);
     if (SUCCEEDED(hr) && (!before.placeholder || before.local || !before.clean ||
-        before.on_disk != 0 || before.modified != 0 || before.directory != directory ||
+        before.modified != 0 || before.directory != directory ||
         (strcmp(before.identity, old_utf8) && strcmp(before.identity, new_utf8)))) hr = S_FALSE;
     if (hr == S_OK && !GetFileInformationByHandle(file, &object)) hr = HRESULT_FROM_WIN32(GetLastError());
     if (hr == S_OK && object.nNumberOfLinks != 1) hr = S_FALSE;
@@ -220,6 +221,9 @@ static HRESULT remote_tree(const WCHAR *root, const WCHAR *relative, const WCHAR
         CloseHandle(file);
         return S_OK; /* Exact no-op: also supports a partly seeded restart. */
     }
+    /* An exact no-op above preserves resident bytes. Any actual mutation or
+     * removal still requires a byte-free object: clean flags are not a hash. */
+    if (hr == S_OK && before.on_disk != 0) hr = S_FALSE;
     if (hr == S_OK && remove) {
         FILE_DISPOSITION_INFO disposition = { TRUE };
         /* Bound admission stays until closing the deletion handle. A folder
@@ -258,6 +262,39 @@ HRESULT filees_recovery_remove(const WCHAR *root, const WCHAR *relative,
     if (!expected_id || !*expected_id || strlen(expected_id) > 32 || expected_usn <= 0)
         return E_INVALIDARG;
     return remote_tree(root, relative, identity, identity, size, 0, 1, expected_id, expected_usn);
+}
+
+/* A real SVN file-remove may be retiring sparse WC metadata, not asking this
+ * provider to delete downloaded data. Keep that exact bound resident object.
+ * This grants NO removal permission and performs NO data read/write, identity
+ * change or dehydration. Even a stale clean flag cannot cause data loss here. */
+HRESULT filees_recovery_retain(const WCHAR *root, const WCHAR *relative,
+    const WCHAR *identity, LONGLONG size, const char *expected_id, LONGLONG expected_usn)
+{
+    WCHAR path[FILEES_CFAPI_MAX_PATH];
+    char wanted[FILEES_CFAPI_MAX_IDENTITY * 4];
+    struct state before;
+    BY_HANDLE_FILE_INFORMATION object;
+    HANDLE file;
+    HRESULT hr = local_path(root, relative, path);
+    if (FAILED(hr) || size < 0 || !expected_id || !*expected_id || strlen(expected_id) > 32 || expected_usn <= 0 ||
+        wcsncmp(identity, L"filees.remote/v1:", 17) ||
+        !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, identity, -1, wanted, sizeof wanted, NULL, NULL))
+        return FAILED(hr) ? hr : E_INVALIDARG;
+    /* APPEND access is an exclusion fence, not a write. Attributes-only
+     * handles do not exclude an existing writer; OPEN_NO_RECALL avoids fetch. */
+    file = filees_cfapi_open_path(path, FILE_READ_ATTRIBUTES | FILE_APPEND_DATA, 0,
+        NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, NULL);
+    if (file == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(GetLastError());
+    hr = inspect_tree(file, root, &before);
+    if (SUCCEEDED(hr) && (!before.placeholder || before.local || before.directory || !before.clean ||
+        before.modified != 0 || before.on_disk <= 0 || before.on_disk > size || before.size != size ||
+        before.usn != expected_usn || strcmp(before.file_id, expected_id) || strcmp(before.identity, wanted)))
+        hr = HRESULT_FROM_WIN32(ERROR_RETRY);
+    if (SUCCEEDED(hr) && !GetFileInformationByHandle(file, &object)) hr = HRESULT_FROM_WIN32(GetLastError());
+    if (SUCCEEDED(hr) && object.nNumberOfLinks != 1) hr = E_ACCESSDENIED;
+    CloseHandle(file);
+    return hr;
 }
 
 static HRESULT move_object(HANDLE file, const WCHAR *root, const char *expected_id,

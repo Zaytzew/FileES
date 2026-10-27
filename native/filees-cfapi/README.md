@@ -1,5 +1,31 @@
 # filees-cfapi — punkt zaczepienia w Eksploratorze
 
+## Zachowanie pobranych zakresów przy replay — 2026-10-27
+
+`workqueue_projection_retain_v1` dodaje prywatne `recovery-retain` z tymi
+samymi polami co `recovery-remove`: id, rel, identity, size, FileID, USN.
+Wyłącznie rzeczywisty callback SVN wybiera ten tor dla czystego zdalnego
+placeholdera z pobranymi zakresami. Helper sprawdza własny punkt, tożsamość,
+rozmiar, USN i pojedynczy link pod uchwytem wykluczającym zapis. Nie usuwa
+obiektu, nie zmienia tożsamości, nie czyta ani nie pobiera treści. Zachowuje
+również częściową hydratację. ACK pozwala SVN rozliczyć własną pracę
+administracyjną, nie jest potwierdzeniem publikacji lub usunięcia w repo.
+
+To istotne, kiedy SVN usunął już BASE z NODES: czysta flaga nie dowodzi
+zgodności bajtów z dawnym pristine. Nie zgadujemy checksum i nie odrzucamy
+danych. Brudny, lokalny, obcy lub zastąpiony obiekt nadal zatrzymuje replay.
+Zwykłe `recovery-remove` nadal wymaga OnDisk=0. Dokładny `tree-set` no-op
+potwierdza ten sam zachowany obiekt, lecz jakakolwiek zmiana identity,
+rozmiaru lub usunięcie nadal wymaga bezbajtowego placeholdera.
+
+Listing HEAD i odtworzenie bazy seed nie trzymają globalnego intent ani
+uchwytów blokujących przeniesienie korzenia. Przed zapisem lub partią
+projekcji demon ponawia admission i kontrolę lifecycle, FileID korzenia,
+trwałych blokad oraz dokładnej generacji manifestu. Spóźniony wynik nie
+nadpisuje nowego przypięcia/manifestu. Pod writerem callback nadal nigdy
+nie czeka na globalny intent; busy oznacza odroczenie, nie zgodę zastępczą.
+Wymaga nowego demona i helpera; testy izolowane nie są odbiorem żywej pary.
+
 ## Wewnętrzne usuwanie z kolejki SVN — 2026-10-21
 
 `workqueue_projection_bound_v1` dotyczy wyłącznie prywatnego kanału
@@ -13,8 +39,8 @@ dotychczasowe związanie z PID dostawcy i konkretnym obiektem.
 To nie nowa intencja usunięcia w repozytorium ani komenda menu/CLI.
 Wywołanie pochodzi z rzeczywistego zadania SVN pod writerem. Go utrwala
 wskazówkę ponownej projekcji przed efektem, a SVN sam potwierdza swoją
-kolejkę. Lokalne bajty, zamiana obiektu, USN lub utrata połączenia dają
-odmowę; nie ma rekursywnego kasowania, hydratacji ani fallbacku unlink.
+kolejkę. W tym torze usuwania lokalne bajty, zamiana obiektu, USN lub utrata
+połączenia dają odmowę; nie ma rekursywnego kasowania, hydratacji ani fallbacku unlink.
 Szkielet katalogów pozostaje w gestii dostawcy. Przed zdjęciem trwałej
 blokady naprawy przywracany jest przypięty widok wirtualny; późniejszy
 obserwator HEAD nie może zgubić nowszej wskazówki ani ukryć usunięcia

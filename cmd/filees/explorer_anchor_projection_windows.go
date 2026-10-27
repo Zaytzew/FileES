@@ -98,7 +98,8 @@ func (m *anchorManager) projectSVNWorkItemHeld(ctx context.Context, record local
 		return err
 	}
 	rel, revision, size, valid := parseAnchorRemoteIdentity(state.Identity)
-	if !valid || rel != request.Path || revision > tree.Revision || state.FileID != request.FileID || !anchorDeleteRemoteState(state, state.Identity) {
+	retain := anchorProjectionRetainState(state)
+	if !valid || rel != request.Path || revision > tree.Revision || state.FileID != request.FileID || (!anchorDeleteRemoteState(state, state.Identity) && !retain) {
 		return fmt.Errorf("SVN projection refused: identity_valid=%t path_matches=%t revision=%d bound_revision=%d file_id_matches=%t placeholder=%t local=%t in_sync=%t on_disk=%d modified=%d metrics_known=%t",
 			valid, rel == request.Path, revision, tree.Revision, state.FileID == request.FileID, state.Placeholder, state.Local, state.InSync, state.OnDisk, state.Modified, state.sizesKnown)
 	}
@@ -146,8 +147,22 @@ func (m *anchorManager) projectSVNWorkItemHeld(ctx context.Context, record local
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return connection.bridge.connectedCommand(ctx, "recovery-remove", "tree-set", request.Path, state.Identity,
+	command := "recovery-remove"
+	if retain {
+		command = "recovery-retain"
+	}
+	return connection.bridge.connectedCommand(ctx, command, "tree-set", request.Path, state.Identity,
 		strconv.FormatInt(size, 10), request.FileID, state.USN)
+}
+
+// This is retention evidence, NEVER deletion/content publication proof. SVN
+// has already removed BASE for an old sparse file-remove; keep downloaded
+// ranges rather than guessing their old pristine hash or discarding them.
+func anchorProjectionRetainState(s anchorDeleteFileState) bool {
+	_, revision, size, valid := parseAnchorRemoteIdentity(s.Identity)
+	usn, err := strconv.ParseInt(s.USN, 10, 64)
+	return valid && revision > 0 && s.sizesKnown && s.OK && s.Placeholder && !s.Directory && !s.Local && s.InSync &&
+		s.OnDisk > 0 && s.OnDisk <= size && s.Modified == 0 && s.Size != nil && *s.Size == size && err == nil && usn > 0 && strconv.FormatInt(usn, 10) == s.USN
 }
 
 // The service still owns its writer and pending fence. Restore the pinned

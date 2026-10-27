@@ -1084,7 +1084,10 @@ func TestConversionNativeProcessChild(t *testing.T) {
 		}
 		return adapter, err
 	}
-	daemonConversionFixture{p: p, r: r, events: events}.run(t, t.Context())
+	// Native process startup/CFAPI/retirement can exceed the unit fixture's
+	// five seconds on a cold run. Use the native fixture budget, retaining the
+	// exact checkpoint os.Exit(73) and all parent recovery assertions.
+	daemonConversionFixture{p: p, r: r, events: events}.runWithin(t, t.Context(), 30*time.Second)
 	t.Fatal("child boundary not reached")
 }
 

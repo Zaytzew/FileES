@@ -3,12 +3,30 @@
 package main
 
 import (
+	"context"
 	"golang.org/x/sys/windows"
 	"os"
 	"path/filepath"
 	"testing"
 	"unsafe"
 )
+
+func TestConversionSnapshotKeepsRootBeforePunctuationChildren(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "source")
+	for _, name := range []string{"!!!", " space", "#early", "normal"} {
+		if err := os.MkdirAll(filepath.Join(root, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pin, err := conversionPinTree(context.Background(), root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pin.close()
+	if pin.Objects[0].Path != "." || !pin.Objects[0].Directory {
+		t.Fatalf("snapshot root displaced by child: %+v", pin.Objects[0])
+	}
+}
 
 func TestConversionWindowsBuffersAreAlignedAndZeroed(t *testing.T) {
 	for _, size := range []int{1, 20, 42, 4096} {

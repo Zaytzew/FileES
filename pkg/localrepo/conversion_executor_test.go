@@ -3,6 +3,7 @@ package localrepo
 import (
 	"context"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -80,6 +81,47 @@ func executorFixture(t *testing.T) (*ConversionExecutor, *conversionEffectStub) 
 	s := &conversionEffectStub{point: ConversionPoint{"point-file-id", "fixture-provider"}, prepare: ConversionPreparation{
 		SourceFileID: "source-file-id", Revision: 0, PlanPath: filepath.Join(t.TempDir(), "plan"), PlanSHA256: strings.Repeat("ab", 32), LocalObjects: 3}}
 	return &ConversionExecutor{Journal: j, Effects: s}, s
+}
+
+type rootInspectionStub struct {
+	*conversionEffectStub
+	inspect func(context.Context, ConversionRecord) (string, error)
+}
+
+func (s *rootInspectionStub) PreparedRootIdentity(ctx context.Context, r ConversionRecord) (string, error) {
+	return s.inspect(ctx, r)
+}
+
+func TestConversionExecutorRootCorrectionReceiptPrecedesEffects(t *testing.T) {
+	for _, cancelBeforeReceipt := range []bool{false, true} {
+		t.Run(fmt.Sprint(cancelBeforeReceipt), func(t *testing.T) {
+			e, s := executorFixture(t)
+			before := conversionPrepared(t, e.Journal)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			e.Effects = &rootInspectionStub{s, func(context.Context, ConversionRecord) (string, error) {
+				if cancelBeforeReceipt {
+					cancel()
+				}
+				return "actual-root", nil
+			}}
+			e.Progress = func(p ConversionProgress) {
+				if p.Boundary == "root_identity_receipt" {
+					cancel()
+				}
+			}
+			r, err := e.Run(ctx)
+			if !errors.Is(err, context.Canceled) || r.Phase != ConversionRetaining || strings.Contains(strings.Join(s.calls, ","), "retain") {
+				t.Fatal("effect crossed receipt interruption", r, err, s.calls)
+			}
+			if cancelBeforeReceipt && r.RootFileID != "" || !cancelBeforeReceipt && r.RootFileID != "actual-root" {
+				t.Fatal("wrong correction boundary", r)
+			}
+			if r.PlanSHA256 != before.PlanSHA256 || r.SourceFileID != before.SourceFileID {
+				t.Fatal("original evidence changed")
+			}
+		})
+	}
 }
 
 func TestConversionExecutorCannotDeferPreparedRevalidation(t *testing.T) {

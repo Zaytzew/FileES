@@ -197,7 +197,10 @@ func conversionPinTreeProgress(ctx context.Context, root string, observed, compl
 		p.close()
 		return nil, err
 	}
-	sort.Slice(p.Objects, func(i, j int) bool { return p.Objects[i].Path < p.Objects[j].Path })
+	sort.Slice(p.Objects, func(i, j int) bool {
+		a, b := p.Objects[i].Path, p.Objects[j].Path
+		return a != b && (a == "." || b != "." && a < b)
+	})
 	return p, nil
 }
 

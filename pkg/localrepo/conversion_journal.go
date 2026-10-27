@@ -55,16 +55,19 @@ type ConversionRecord struct {
 	Phase        ConversionPhase `json:"phase"`
 	RollbackFrom ConversionPhase `json:"rollback_from,omitempty"`
 	SourceFileID string          `json:"source_file_id,omitempty"`
-	Prepared     bool            `json:"prepared,omitempty"`
-	Revision     int64           `json:"revision"` // meaningful only with Prepared; r0 is valid
-	PlanPath     string          `json:"plan_path,omitempty"`
-	PlanSHA256   string          `json:"plan_sha256,omitempty"`
-	LocalObjects int64           `json:"local_objects"`
-	PointFileID  string          `json:"point_file_id,omitempty"`
-	ProviderID   string          `json:"provider_id,omitempty"`
-	Blocked      string          `json:"blocked,omitempty"`
-	CreatedAt    time.Time       `json:"created_at"`
-	UpdatedAt    time.Time       `json:"updated_at"`
+	// RootFileID corrects only the legacy root-order defect. The original
+	// SourceFileID, plan path and digest remain immutable evidence.
+	RootFileID   string    `json:"root_file_id,omitempty"`
+	Prepared     bool      `json:"prepared,omitempty"`
+	Revision     int64     `json:"revision"` // meaningful only with Prepared; r0 is valid
+	PlanPath     string    `json:"plan_path,omitempty"`
+	PlanSHA256   string    `json:"plan_sha256,omitempty"`
+	LocalObjects int64     `json:"local_objects"`
+	PointFileID  string    `json:"point_file_id,omitempty"`
+	ProviderID   string    `json:"provider_id,omitempty"`
+	Blocked      string    `json:"blocked,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	UpdatedAt    time.Time `json:"updated_at"`
 }
 
 type ConversionJournal struct {
@@ -154,6 +157,23 @@ func (j *ConversionJournal) Get() ConversionRecord {
 	return j.record
 }
 
+func (r ConversionRecord) SourceRootID() string {
+	if r.RootFileID != "" {
+		return r.RootFileID
+	}
+	return r.SourceFileID
+}
+
+// ConfirmPreparedRoot records a native, full-tree custody proof before the
+// first retain. It grants no filesystem authority and cannot rewrite a plan.
+func (j *ConversionJournal) ConfirmPreparedRoot(expected ConversionRecord, rootID string) (ConversionRecord, error) {
+	if expected.Phase != ConversionRetaining || !expected.Prepared || expected.Blocked != "" ||
+		expected.RootFileID != "" || rootID == "" || rootID == expected.SourceFileID {
+		return ConversionRecord{}, errors.New("conversion root correction is not admissible")
+	}
+	return j.change(expected, ConversionRetaining, func(r *ConversionRecord) { r.RootFileID = rootID })
+}
+
 // Prepare is recorded after quiesce/clean inspection, before the rename. The
 // private immutable plan and the actual source FileID must already be durable.
 // A restart in retaining must inspect paths/identity before attempting rename.
@@ -213,7 +233,7 @@ func (j *ConversionJournal) BeginRollback(expected ConversionRecord) (Conversion
 // The coordinator must first prove the restored original FileID, preservation
 // of every local object, and absence of an unaccounted-for new point.
 func (j *ConversionJournal) MarkRolledBack(expected ConversionRecord, restoredFileID string) (ConversionRecord, error) {
-	if !expected.Prepared || restoredFileID != expected.SourceFileID || expected.Phase != ConversionRollingBack {
+	if !expected.Prepared || restoredFileID != expected.SourceRootID() || expected.Phase != ConversionRollingBack {
 		return ConversionRecord{}, errors.New("conversion rollback has no matching source receipt")
 	}
 	return j.change(expected, expected.Phase, func(r *ConversionRecord) { r.Phase = ConversionRolledBack; r.Blocked = "" })
@@ -346,7 +366,7 @@ func validateConversion(r ConversionRecord) error {
 		return errors.New("rollback origin exists outside recovery")
 	}
 	if n == 0 {
-		if r.Prepared || r.SourceFileID != "" || r.Revision != 0 || r.PlanPath != "" || r.PlanSHA256 != "" || r.LocalObjects != 0 {
+		if r.Prepared || r.SourceFileID != "" || r.RootFileID != "" || r.Revision != 0 || r.PlanPath != "" || r.PlanSHA256 != "" || r.LocalObjects != 0 {
 			return errors.New("unprepared conversion carries a snapshot receipt")
 		}
 	} else {
@@ -357,12 +377,15 @@ func validateConversion(r ConversionRecord) error {
 			return errors.New("conversion is missing its prepared snapshot")
 		}
 	}
+	if r.RootFileID != "" && r.RootFileID == r.SourceFileID {
+		return errors.New("conversion root correction is redundant")
+	}
 	needsPoint := n >= 4
 	if rollback {
 		needsPoint = phase[r.RollbackFrom] >= 4
 	}
 	if needsPoint {
-		if r.PointFileID == "" || r.PointFileID == r.SourceFileID || r.ProviderID == "" {
+		if r.PointFileID == "" || r.PointFileID == r.SourceFileID || r.PointFileID == r.SourceRootID() || r.ProviderID == "" {
 			return errors.New("conversion is missing its distinct point receipt")
 		}
 	} else if r.PointFileID != "" || r.ProviderID != "" {

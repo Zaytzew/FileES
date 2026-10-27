@@ -36,6 +36,52 @@ func conversionPrepared(t *testing.T, j *ConversionJournal) ConversionRecord {
 	return r
 }
 
+func TestConversionJournalRootCorrectionIsDurableBoundAndOneWay(t *testing.T) {
+	j, _ := conversionFixture(t)
+	r := conversionPrepared(t, j)
+	if _, err := j.ConfirmPreparedRoot(r, r.SourceFileID); err == nil {
+		t.Fatal("redundant identity accepted")
+	}
+	blocked, err := j.Block(r, errors.New("legacy root"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.ConfirmPreparedRoot(blocked, "actual-root"); err == nil {
+		t.Fatal("implicit retry")
+	}
+	r, err = j.Retry(blocked)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixed, err := j.ConfirmPreparedRoot(r, "actual-root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fixed.SourceRootID() != "actual-root" || fixed.SourceFileID != r.SourceFileID || fixed.PlanPath != r.PlanPath || fixed.PlanSHA256 != r.PlanSHA256 {
+		t.Fatal("original evidence changed", fixed)
+	}
+	if _, err := j.ConfirmPreparedRoot(r, "other-root"); err == nil {
+		t.Fatal("stale CAS accepted")
+	}
+	j, err = OpenConversionJournal(j.path)
+	if err != nil || j.Get() != fixed {
+		t.Fatal("correction lost on restart", err)
+	}
+	if _, err := j.ConfirmPreparedRoot(fixed, "other-root"); err == nil {
+		t.Fatal("correction replaced")
+	}
+	r, err = j.BeginRollback(fixed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := j.MarkRolledBack(r, r.SourceFileID); err == nil {
+		t.Fatal("legacy child accepted as restored root")
+	}
+	if _, err := j.MarkRolledBack(r, "actual-root"); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestConversionJournalPersistsEveryBoundaryAndRejectsStaleReceipts(t *testing.T) {
 	j, attachment := conversionFixture(t)
 	waiting := j.Get()

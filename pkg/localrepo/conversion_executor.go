@@ -51,6 +51,14 @@ type ConversionEffects interface {
 	Rollback(context.Context, ConversionRecord) (restoredFileID string, err error)
 }
 
+// Optional, narrow compatibility boundary. Called under Acquire only before
+// retain and only after explicit retry cleared a prior failure. A nonempty
+// identity requires the adapter to prove the complete original source tree,
+// the exact legacy plan and the absence of any filesystem effect.
+type ConversionPreparedRootInspector interface {
+	PreparedRootIdentity(context.Context, ConversionRecord) (string, error)
+}
+
 // ConversionProgress reports actual effect/receipt boundaries, not percentages.
 // An observer is advisory only; it cannot grant a receipt or suppress an error.
 type ConversionProgress struct {
@@ -131,6 +139,24 @@ func (e *ConversionExecutor) run(ctx context.Context, rollback bool) (Conversion
 	defer release()
 	if j.Get() != r {
 		return j.Get(), errors.New("conversion receipt changed before execution")
+	}
+	if r.Phase == ConversionRetaining && r.RootFileID == "" {
+		if inspector, ok := e.Effects.(ConversionPreparedRootInspector); ok {
+			rootID, err := inspector.PreparedRootIdentity(ctx, r)
+			if err != nil {
+				return e.fail(ctx, r, err, false)
+			}
+			if err := ctx.Err(); err != nil {
+				return j.Get(), err
+			}
+			if rootID != "" {
+				r, err = j.ConfirmPreparedRoot(r, rootID)
+				if err != nil {
+					return j.Get(), err
+				}
+				e.report(r.Phase, "root_identity_receipt")
+			}
+		}
 	}
 	for !conversionTerminal(r.Phase) {
 		if err := ctx.Err(); err != nil {
@@ -238,7 +264,7 @@ func (e *ConversionExecutor) run(ctx context.Context, rollback bool) (Conversion
 			if err := ctx.Err(); err != nil {
 				return j.Get(), err
 			}
-			if id != r.SourceFileID {
+			if id != r.SourceRootID() {
 				return e.fail(ctx, r, errors.New("rollback did not restore the original source identity"), false)
 			}
 			next, stepErr = j.MarkRolledBack(r, id)

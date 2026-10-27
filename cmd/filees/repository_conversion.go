@@ -193,6 +193,16 @@ func (e *provisionerConversionEffects) Revalidate(ctx context.Context, intent lo
 	return e.conversionEffectsAdapter.Revalidate(ctx, intent)
 }
 
+func (e *provisionerConversionEffects) PreparedRootIdentity(ctx context.Context, intent localrepo.ConversionRecord) (string, error) {
+	if _, err := e.current(intent); err != nil {
+		return "", err
+	}
+	if inspector, ok := e.conversionEffectsAdapter.(localrepo.ConversionPreparedRootInspector); ok {
+		return inspector.PreparedRootIdentity(ctx, intent)
+	}
+	return "", nil
+}
+
 func (p *daemonProvisioner) runConversion(ctx context.Context, operationID string) {
 	r, ok := p.local.Get(operationID)
 	if !ok || r.ConversionID == "" || r.RemoteDeletionObserved {

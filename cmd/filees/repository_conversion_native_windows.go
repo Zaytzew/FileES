@@ -181,46 +181,11 @@ func (f *nativeConversionEffects) Acquire(ctx context.Context, r localrepo.Conve
 }
 
 func (f *nativeConversionEffects) Revalidate(ctx context.Context, r localrepo.ConversionRecord) error {
-	if err := ctx.Err(); err != nil {
-		return err
+	_, err := f.validatePreparedPlan(ctx, r, false)
+	if err == nil && r.RootFileID != "" && r.Phase == localrepo.ConversionRetaining {
+		err = f.cut("root-identity-receipted")
 	}
-	if !r.Prepared {
-		return nil
-	}
-	if r.PlanPath != f.receipt("plan") {
-		return errors.New("conversion plan escaped its private operation directory")
-	}
-	if err := conversionReadJSON(r.PlanPath, &f.plan); err != nil {
-		return err
-	}
-	digest, err := conversionDigest(f.plan)
-	if err != nil {
-		return err
-	}
-	if digest != r.PlanSHA256 || f.plan.Schema != "filees.conversion-fs/v1" || f.plan.Operation != r.ID || f.plan.Attachment != r.AttachmentID || f.plan.URL != r.RepoURL || f.plan.SourceID != r.SourceFileID || f.plan.Revision != r.Revision || uuid.Validate(f.plan.UUID) != nil || len(f.plan.Objects) == 0 || len(f.plan.Objects) > 100000 || f.plan.Objects[0].Path != "." || f.plan.Objects[0].ID != r.SourceFileID || !f.plan.Objects[0].Directory {
-		return errors.New("conversion immutable plan differs from its journal")
-	}
-	locals := int64(0)
-	seen := map[string]bool{}
-	for _, node := range f.plan.Objects {
-		if _, err := conversionDecodeStreams(node.Streams); err != nil {
-			return err
-		}
-		if node.Path != "." && (!anchorBatchSafePath(node.Path) && !strings.HasPrefix(node.Path, ".svn/") && !strings.HasPrefix(node.Path, ".filees/") && node.Path != ".svn" && node.Path != ".filees") {
-			return errors.New("unsafe conversion plan path")
-		}
-		if filepath.ToSlash(filepath.Clean(node.Path)) != node.Path || strings.HasPrefix(node.Path, "../") || filepath.IsAbs(node.Path) || seen[strings.ToLower(node.Path)] || node.ID == "" {
-			return errors.New("ambiguous conversion plan object")
-		}
-		seen[strings.ToLower(node.Path)] = true
-		if node.Local {
-			locals++
-		}
-	}
-	if !seen["."] || locals != r.LocalObjects {
-		return errors.New("conversion plan is incomplete")
-	}
-	return nil
+	return err
 }
 
 func (f *nativeConversionEffects) Prepare(ctx context.Context, r localrepo.ConversionRecord) (localrepo.ConversionPreparation, error) {
@@ -280,6 +245,9 @@ func (f *nativeConversionEffects) Prepare(ctx context.Context, r localrepo.Conve
 		if !entry.Versioned && (entry.Item == "ignored" || filepolicy.IsBuiltinIgnored(entry.Path)) {
 			ignored = append(ignored, entry.Path)
 		}
+	}
+	if len(pin.Objects) == 0 || pin.Objects[0].Path != "." || !pin.Objects[0].Directory {
+		return refuse(errors.New("conversion snapshot has no leading root"))
 	}
 	plan := conversionFSPlan{Schema: "filees.conversion-fs/v1", Operation: r.ID, Attachment: r.AttachmentID, URL: r.RepoURL, UUID: info.UUID, SourceID: pin.Objects[0].ID, Revision: info.Revision, Objects: pin.Objects}
 	listing := filepath.Join(f.directory, "listing-"+uuid.NewString())
@@ -1163,11 +1131,11 @@ func (f *nativeConversionEffects) Rollback(ctx context.Context, r localrepo.Conv
 	}
 	if root, info, err := conversionOpen(r.SourcePath, windows.GENERIC_READ|windows.DELETE, windows.FILE_SHARE_READ|windows.FILE_SHARE_DELETE); err == nil {
 		defer root.Close()
-		if conversionID(info) == r.SourceFileID {
+		if conversionID(info) == r.SourceRootID() {
 			if _, err := os.Lstat(r.BackupPath); !conversionMissing(err) {
 				return "", errors.New("duplicate original root during rollback")
 			}
-			return r.SourceFileID, nil
+			return r.SourceRootID(), nil
 		}
 		if conversionID(info) != f.state.ID {
 			return "", errors.New("rollback refuses an occupied foreign source")
@@ -1184,13 +1152,13 @@ func (f *nativeConversionEffects) Rollback(ctx context.Context, r localrepo.Conv
 		return "", err
 	}
 	defer old.Close()
-	if conversionID(info) != r.SourceFileID {
+	if conversionID(info) != r.SourceRootID() {
 		return "", errors.New("rollback original identity differs")
 	}
 	if err = conversionRename(old, r.SourcePath); err != nil {
 		return "", err
 	}
-	return r.SourceFileID, ctx.Err()
+	return r.SourceRootID(), ctx.Err()
 }
 
 func (f *nativeConversionEffects) Finalize(ctx context.Context, r localrepo.ConversionRecord) (func(), error) {
@@ -1208,7 +1176,7 @@ func (f *nativeConversionEffects) Finalize(ctx context.Context, r localrepo.Conv
 			release()
 			return nil, err
 		}
-		if r.Prepared && conversionID(info) != r.SourceFileID {
+		if r.Prepared && conversionID(info) != r.SourceRootID() {
 			file.Close()
 			release()
 			return nil, errors.New("rollback final root identity differs")

@@ -280,8 +280,8 @@ HRESULT filees_recovery_remove(const WCHAR *root, const WCHAR *relative,
  * provider to delete downloaded data. Keep that exact bound resident object.
  * This grants NO removal permission and performs NO data read/write, identity
  * change or dehydration. Even a stale clean flag cannot cause data loss here. */
-HRESULT filees_recovery_retain(const WCHAR *root, const WCHAR *relative,
-    const WCHAR *identity, LONGLONG size, const char *expected_id, LONGLONG expected_usn)
+static HRESULT recovery_retain(const WCHAR *root, const WCHAR *relative,
+    const WCHAR *identity, LONGLONG size, const char *expected_id, LONGLONG expected_usn, int local)
 {
     WCHAR path[FILEES_CFAPI_MAX_PATH];
     char wanted[FILEES_CFAPI_MAX_IDENTITY * 4];
@@ -290,7 +290,7 @@ HRESULT filees_recovery_retain(const WCHAR *root, const WCHAR *relative,
     HANDLE file;
     HRESULT hr = local_path(root, relative, path);
     if (FAILED(hr) || size < 0 || !expected_id || !*expected_id || strlen(expected_id) > 32 || expected_usn <= 0 ||
-        wcsncmp(identity, L"filees.remote/v1:", 17) ||
+        (local ? wcscmp(identity, k_local_identity) : wcsncmp(identity, L"filees.remote/v1:", 17)) ||
         !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, identity, -1, wanted, sizeof wanted, NULL, NULL))
         return FAILED(hr) ? hr : E_INVALIDARG;
     /* APPEND access is an exclusion fence, not a write. Attributes-only
@@ -299,14 +299,28 @@ HRESULT filees_recovery_retain(const WCHAR *root, const WCHAR *relative,
         NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_OPEN_NO_RECALL, NULL);
     if (file == INVALID_HANDLE_VALUE) return HRESULT_FROM_WIN32(GetLastError());
     hr = inspect_tree(file, root, &before);
-    if (SUCCEEDED(hr) && (!before.placeholder || before.local || before.directory || !before.clean ||
-        before.modified != 0 || before.on_disk <= 0 || before.on_disk > size || before.size != size ||
+    if (SUCCEEDED(hr) && (!before.placeholder || before.local != local || before.directory || !before.clean ||
+        before.modified != 0 || before.on_disk < 0 || (!local && before.on_disk == 0) || before.on_disk > size || before.size != size ||
+        (local && (before.partial || before.on_disk != size)) ||
         before.usn != expected_usn || strcmp(before.file_id, expected_id) || strcmp(before.identity, wanted)))
         hr = HRESULT_FROM_WIN32(ERROR_RETRY);
     if (SUCCEEDED(hr) && !GetFileInformationByHandle(file, &object)) hr = HRESULT_FROM_WIN32(GetLastError());
     if (SUCCEEDED(hr) && object.nNumberOfLinks != 1) hr = E_ACCESSDENIED;
     CloseHandle(file);
     return hr;
+}
+
+HRESULT filees_recovery_retain(const WCHAR *root, const WCHAR *relative,
+    const WCHAR *identity, LONGLONG size, const char *expected_id, LONGLONG expected_usn)
+{
+    return recovery_retain(root, relative, identity, size, expected_id, expected_usn, 0);
+}
+
+/* Separate metadata-only ACK; never changes a local identity or its bytes. */
+HRESULT filees_recovery_retain_local(const WCHAR *root, const WCHAR *relative,
+    const WCHAR *identity, LONGLONG size, const char *expected_id, LONGLONG expected_usn)
+{
+    return recovery_retain(root, relative, identity, size, expected_id, expected_usn, 1);
 }
 
 static HRESULT move_object(HANDLE file, const WCHAR *root, const char *expected_id,

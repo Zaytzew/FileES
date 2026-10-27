@@ -14,7 +14,8 @@ import (
 
 // ProjectionRemoval is emitted only from a native SVN file-remove work item.
 // The parent must bind this request to its current anchor and exact FileID,
-// persist reprojection evidence, and refuse local/dirty/resident objects.
+// persist reprojection evidence, and refuse unbound/dirty objects. Exact
+// resident or proven local objects may only be retained, never discarded.
 type ProjectionRemoval struct {
 	Schema    string `json:"schema"`
 	Operation string `json:"operation"`

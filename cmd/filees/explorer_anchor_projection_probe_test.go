@@ -5,6 +5,8 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/url"
@@ -164,6 +166,46 @@ func TestAnchorRecoveryRetainNativePinsResidentObject(t *testing.T) {
 				if err != nil || anchorProjectionRetainState(dirty) || retain(dirty.FileID, dirty.USN) == hresultOK {
 					t.Fatal("dirty object accepted", dirty, err)
 				}
+				if hr := p.set("resident.bin", dirty.USN, true); hr != hresultOK {
+					t.Fatal(hr)
+				}
+				local, err := inspectAnchorDeleteFileState(t.Context(), p.helper, root, "resident.bin")
+				if err != nil || !anchorProjectionLocalState(local) {
+					t.Fatal(local, err)
+				}
+				retainLocal := func(id, usn string) string {
+					p.write(strings.Join([]string{"recovery-retain-local", "fixture", "resident.bin", local.Identity, fmt.Sprint(len(data)), id, usn}, "\t"))
+					select {
+					case reply := <-p.reply:
+						return reply[2]
+					case <-time.After(10 * time.Second):
+						t.Fatal("local retain timeout")
+						return ""
+					}
+				}
+				if retainLocal("0:1", local.USN) == hresultOK || retainLocal(local.FileID, "1") == hresultOK {
+					t.Fatal("local stale binding accepted")
+				}
+				wide, _ := windows.UTF16PtrFromString(path)
+				writer, e := windows.CreateFile(wide, windows.FILE_APPEND_DATA, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_OPEN_NO_RECALL, 0)
+				if e != nil {
+					t.Fatal(e)
+				}
+				hr := retainLocal(local.FileID, local.USN)
+				windows.CloseHandle(writer)
+				if hr == hresultOK {
+					t.Fatal("local active writer accepted")
+				}
+				for range 2 {
+					if hr := retainLocal(local.FileID, local.USN); hr != hresultOK {
+						t.Fatal("local retained ACK", hr)
+					}
+				}
+				after, err := inspectAnchorDeleteFileState(t.Context(), p.helper, root, "resident.bin")
+				if err != nil || after.FileID != local.FileID || after.USN != local.USN || after.OnDisk != local.OnDisk || after.Identity != local.Identity {
+					t.Fatal("local retain mutated data", after, err)
+				}
+				noFetch("after local retain")
 			}
 		})
 	}
@@ -224,7 +266,7 @@ func TestAnchorRecoveryRemoveNativePinsObjectAndExcludesWriters(t *testing.T) {
 // Real SVN creates and retains its own file-remove work item. Neither fixture
 // nor product inserts/deletes SQL rows. Only a disposable point is registered.
 func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
-	for _, scenario := range []string{"resume", "lost-ack", "resident", "resident-lost-ack", "partial", "dirty", "replacement", "busy", "restore-obstruction"} {
+	for _, scenario := range []string{"resume", "lost-ack", "resident", "resident-lost-ack", "partial", "dirty", "replacement", "busy", "restore-obstruction", "local", "local-lost-ack", "local-dirty", "local-edited-clean", "local-no-proof", "local-after-adopt-pause", "local-remote-removed", "local-remote-changed", "local-replacement"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 			defer cancel()
@@ -235,7 +277,10 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 			if err := os.Mkdir(seed, 0700); err != nil {
 				t.Fatal(err)
 			}
-			const rel = "mobile/Camera/photo 新.bin"
+			rel := "mobile/Camera/photo 新.bin"
+			if scenario == "local-remote-removed" {
+				rel = "mobile/Camera/photo.bin"
+			} // stock CLI delete receives ANSI argv
 			const second = "mobile/Camera/second.bin"
 			firstData := []byte("seed")
 			if scenario == "partial" {
@@ -255,6 +300,11 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 			uri := (&url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(repository)}).String()
 			probeRun(t, base, cli, "import", "-q", "-m", "isolated seed", seed, uri)
 			probeRun(t, base, cli, "checkout", "-q", uri, point)
+			canonicalURL, urlErr := exec.CommandContext(ctx, cli, "info", "--show-item", "url", point).Output()
+			if urlErr != nil {
+				t.Fatal(urlErr)
+			}
+			uri = strings.TrimSpace(string(canonicalURL))
 			original, err := os.Stat(filepath.Join(point, rel))
 			if err != nil {
 				t.Fatal(err)
@@ -343,7 +393,7 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 			default:
 			}
 			var retained anchorDeleteFileState
-			if strings.HasPrefix(scenario, "resident") || scenario == "dirty" || scenario == "partial" {
+			if strings.HasPrefix(scenario, "resident") || strings.HasPrefix(scenario, "local") || scenario == "dirty" || scenario == "partial" {
 				if scenario == "partial" {
 					wide, _ := windows.UTF16PtrFromString(filepath.Join(point, rel))
 					file, openErr := windows.CreateFile(wide, windows.FILE_READ_ATTRIBUTES|windows.WRITE_DAC, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_FLAG_OPEN_REPARSE_POINT, 0)
@@ -375,6 +425,24 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 						t.Fatal(hr)
 					}
 				}
+				if strings.HasPrefix(scenario, "local") {
+					if scenario == "local-edited-clean" {
+						if err := os.WriteFile(filepath.Join(point, rel), []byte("edit"), 0600); err != nil {
+							t.Fatal(err)
+						}
+						retained, err = inspectAnchorDeleteFileState(ctx, p.helper, point, rel)
+						if err != nil {
+							t.Fatal(err)
+						}
+					}
+					if hr := p.set(rel, retained.USN, scenario != "local-dirty"); hr != hresultOK {
+						t.Fatal("local fixture marker", hr)
+					}
+					retained, err = inspectAnchorDeleteFileState(ctx, p.helper, point, rel)
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
 			}
 			p.stop()
 			countQueue := func() string {
@@ -390,6 +458,16 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 				t.Fatal("fixture did not retain the expected SVN queue/lock", got)
 			}
 			authority := "svn+ssh://_filees-client@fixture/11111111-1111-4111-8111-111111111111"
+			if strings.HasPrefix(scenario, "local") && scenario != "local-no-proof" {
+				sum := sha256.Sum256(firstData)
+				proof := commit.AnchorIntegrityRecord{Path: rel, URL: authority, Identity: identity, FileID: retained.FileID, Revision: 1, Size: firstSize, SHA256: hex.EncodeToString(sum[:])}
+				if err := commit.BeginAnchorIntegrity(point, &proof, false); err != nil {
+					t.Fatal(err)
+				}
+				if err := commit.FinishAnchorIntegrity(point, proof, true, ""); err != nil {
+					t.Fatal(err)
+				}
+			}
 			store, err := localrepo.Open(filepath.Join(base, "lifecycle.json"))
 			if err != nil {
 				t.Fatal(err)
@@ -467,6 +545,27 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 			}
 			m.running = map[string]anchorConnection{anchorKey(r): {root: point, repoURL: authority, ctx: ctx, providerCtx: ctx, bridge: bridge}}
 			cfg := config.Repo{ID: "repo", ServerID: "lab", RepoURL: authority, LocalPath: point, Anchor: true}
+			if scenario == "local-replacement" {
+				probeRun(t, base, p.helper, "file-state", "--root", point, "--rel", rel)
+				if err := os.Remove(filepath.Join(point, rel)); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(point, rel), firstData, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "local-remote-removed" || scenario == "local-remote-changed" {
+				editor := filepath.Join(base, "editor")
+				probeRun(t, base, cli, "checkout", "-q", uri, editor)
+				if scenario == "local-remote-removed" {
+					probeRun(t, base, cli, "delete", filepath.Join(editor, rel))
+				} else {
+					if err := os.WriteFile(filepath.Join(editor, rel), []byte("diff"), 0600); err != nil {
+						t.Fatal(err)
+					}
+				}
+				probeRun(t, base, cli, "commit", "-q", "-m", "isolated HEAD change", editor)
+			}
 			lost := true
 			replacedRel := ""
 			var calls int
@@ -488,7 +587,7 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 				if err := m.projectSVNWorkItem(c, cfg, request); err != nil {
 					return err
 				}
-				if strings.HasSuffix(scenario, "lost-ack") && lost && (scenario != "resident-lost-ack" || request.Path == rel) {
+				if strings.HasSuffix(scenario, "lost-ack") && lost && ((scenario != "resident-lost-ack" && scenario != "local-lost-ack") || request.Path == rel) {
 					lost = false
 					return errors.New("isolated lost reply after exact physical removal")
 				}
@@ -515,10 +614,42 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 			})
 			reader := anchorBatchProbeReader{Client: svn, actual: uri, authority: authority}
 			m.newSVN = func(string) (client.Client, error) { return reader, nil }
+			if scenario == "local-after-adopt-pause" {
+				paused := false
+				m.newSVN = func(string) (client.Client, error) {
+					return anchorProjectionPauseProbe{anchorBatchProbeReader: reader, paused: &paused}, nil
+				}
+			}
 			if scenario == "busy" {
 				m.localIntentMu.Lock()
 			}
 			_, err = service.RecoverWorkingCopy(ctx, point)
+			if scenario == "local-dirty" || scenario == "local-edited-clean" || scenario == "local-no-proof" || scenario == "local-replacement" || scenario == "local-remote-removed" || scenario == "local-remote-changed" {
+				if err == nil || !commit.HasPendingWorkingCopyRecovery(point) {
+					t.Fatal("unsafe local object accepted", scenario, err)
+				}
+				cause := map[string]string{"local-dirty": "local file is dirty", "local-no-proof": "matching delivery provenance", "local-edited-clean": "retained bytes differ", "local-remote-removed": "differs from the current server entry", "local-remote-changed": "retained bytes differ"}[scenario]
+				if cause != "" && !strings.Contains(err.Error(), cause) {
+					t.Fatal("unrelated failure, not the expected safety refusal", scenario, err)
+				}
+				got, readErr := os.ReadFile(filepath.Join(point, rel))
+				want := firstData
+				if scenario == "local-edited-clean" {
+					want = []byte("edit")
+				}
+				if readErr != nil || !bytes.Equal(got, want) || fetches.Load() != 0 {
+					t.Fatal("local bytes lost or recalled", scenario, readErr)
+				}
+				return
+			}
+			if scenario == "local-after-adopt-pause" {
+				if !errors.Is(err, client.ErrPullPaused) || !commit.HasPendingWorkingCopyRecovery(point) || countQueue() != "0/0" {
+					t.Fatal("pause after adoption lost fence", err, countQueue())
+				}
+				service = &commit.Service{Cli: svn, Anchor: true, RepoURL: uri, RequireSVNMetadata: true, Logger: talk.With("replay-resume-probe")}
+				service.BindWorkingCopy("repo", point)
+				_, err = service.RecoverWorkingCopy(ctx, point)
+			}
 			if scenario == "dirty" {
 				st, inspectErr := inspectAnchorDeleteFileState(ctx, p.helper, point, rel)
 				if err == nil || !commit.HasPendingWorkingCopyRecovery(point) || st.FileID != retained.FileID || st.OnDisk != retained.OnDisk || inspectErr != nil || countQueue() == "0/0" {
@@ -566,7 +697,7 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 				_, err = service.RecoverWorkingCopy(ctx, point)
 			}
 			wantCalls := 2
-			if scenario == "busy" || scenario == "resident-lost-ack" {
+			if scenario == "busy" || scenario == "resident-lost-ack" || scenario == "local-lost-ack" {
 				wantCalls = 3
 			}
 			if err != nil || calls != wantCalls || commit.HasPendingWorkingCopyRecovery(point) {
@@ -587,6 +718,9 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 				if resident {
 					valid = anchorProjectionRetainState(st) && st.FileID == retained.FileID && st.OnDisk == retained.OnDisk && st.USN == retained.USN
 				}
+				if path == rel && strings.HasPrefix(scenario, "local") {
+					valid = anchorProjectionLocalState(st) && st.FileID == retained.FileID && st.OnDisk == retained.OnDisk
+				}
 				if inspectErr != nil || !valid {
 					t.Fatal("virtual view not restored before clearing fence", path, st, inspectErr)
 				}
@@ -600,6 +734,13 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 			m.refreshRemoteTree(ctx, r, bridge, &anchorTreeRefresh{})
 			st, err := inspectAnchorDeleteFileState(ctx, p.helper, point, rel)
 			valid := anchorDeleteRemoteState(st, identity)
+			if strings.HasPrefix(scenario, "local") {
+				valid = anchorProjectionLocalState(st) && st.FileID == retained.FileID
+				got, e := os.ReadFile(filepath.Join(point, rel))
+				if e != nil || !bytes.Equal(got, firstData) {
+					t.Fatal("local bytes changed", e)
+				}
+			}
 			if strings.HasPrefix(scenario, "resident") || scenario == "partial" {
 				valid = anchorProjectionRetainState(st) && st.FileID == retained.FileID && st.USN == retained.USN
 				if scenario == "partial" {

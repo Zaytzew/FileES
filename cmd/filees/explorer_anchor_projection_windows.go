@@ -99,7 +99,16 @@ func (m *anchorManager) projectSVNWorkItemHeld(ctx context.Context, record local
 	}
 	rel, revision, size, valid := parseAnchorRemoteIdentity(state.Identity)
 	retain := anchorProjectionRetainState(state)
-	if !valid || rel != request.Path || revision > tree.Revision || state.FileID != request.FileID || (!anchorDeleteRemoteState(state, state.Identity) && !retain) {
+	local := anchorProjectionLocalState(state)
+	if state.Local && !local {
+		return errors.New("SVN recovery: local file is dirty, partial or lacks complete metadata; bytes retained")
+	}
+	if local {
+		// A local marker is not a legacy relative path. Retention is not
+		// deletion authority; bind provenance below before sending its ACK.
+		rel, revision, size, valid = request.Path, tree.Revision, *state.Size, true
+	}
+	if !valid || rel != request.Path || revision > tree.Revision || state.FileID != request.FileID || (!anchorDeleteRemoteState(state, state.Identity) && !retain && !local) {
 		return fmt.Errorf("SVN projection refused: identity_valid=%t path_matches=%t revision=%d bound_revision=%d file_id_matches=%t placeholder=%t local=%t in_sync=%t on_disk=%d modified=%d metrics_known=%t",
 			valid, rel == request.Path, revision, tree.Revision, state.FileID == request.FileID, state.Placeholder, state.Local, state.InSync, state.OnDisk, state.Modified, state.sizesKnown)
 	}
@@ -112,6 +121,11 @@ func (m *anchorManager) projectSVNWorkItemHeld(ctx context.Context, record local
 	}
 	if selected == nil {
 		return errors.New("SVN projection path is absent from the bound manifest")
+	}
+	if local {
+		if err := anchorProjectionLocalProof(record, *selected, state); err != nil {
+			return err
+		}
 	}
 	// A durable hint is NOT deletion authority. It only forces the existing
 	// remote-tree observer to recreate this entry after successful SVN replay,
@@ -151,6 +165,9 @@ func (m *anchorManager) projectSVNWorkItemHeld(ctx context.Context, record local
 	if retain {
 		command = "recovery-retain"
 	}
+	if local {
+		command = "recovery-retain-local"
+	}
 	err = connection.bridge.connectedCommand(ctx, command, "tree-set", request.Path, state.Identity,
 		strconv.FormatInt(size, 10), request.FileID, state.USN)
 	return anchorProjectionProviderResult(err)
@@ -174,8 +191,9 @@ func anchorProjectionRetainState(s anchorDeleteFileState) bool {
 }
 
 // The service still owns its writer and pending fence. Restore the pinned
-// virtual view before allowing watcher checkpoints; do not ask SVN or wait
-// for this same writer here. Hints remain for the subsequent HEAD refresh.
+// virtual view before allowing watcher checkpoints. Local reconciliation
+// reuses the HELD service writer (never a locking Service method) and runs
+// before intent admission; hints remain for the subsequent HEAD refresh.
 func (m *anchorManager) completeSVNWorkItems(ctx context.Context, repo config.Repo) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -183,6 +201,9 @@ func (m *anchorManager) completeSVNWorkItems(ctx context.Context, repo config.Re
 	if _, err := os.Lstat(anchorReprojectionPath(repo.LocalPath)); os.IsNotExist(err) {
 		return nil
 	} else if err != nil {
+		return err
+	}
+	if err := m.reconcileSVNProjectionLocals(ctx, repo); err != nil {
 		return err
 	}
 	leave, err := m.enterObserverIntent()
@@ -235,6 +256,25 @@ func (m *anchorManager) completeSVNWorkItems(ctx context.Context, repo config.Re
 		kind, size := "f", node.Size
 		if node.Kind == "dir" {
 			kind, size = "d", 0
+		}
+		if _, statErr := os.Lstat(filepath.Join(record.LocalPath, filepath.FromSlash(node.Path))); node.Kind == "file" && statErr == nil {
+			state, inspectErr := inspectAnchorDeleteFileState(ctx, m.helper, record.LocalPath, node.Path)
+			if inspectErr != nil {
+				closeAnchorReleaseGuards(parents)
+				return inspectErr
+			}
+			if state.Local {
+				if err := anchorProjectionLocalProof(record, node, state); err != nil {
+					closeAnchorReleaseGuards(parents)
+					return err
+				}
+				err = connection.bridge.connectedCommand(ctx, "recovery-retain-local", "tree-set", node.Path, state.Identity, strconv.FormatInt(size, 10), state.FileID, state.USN)
+				closeAnchorReleaseGuards(parents)
+				if err != nil {
+					return anchorProjectionProviderResult(err)
+				}
+				continue
+			}
 		}
 		err = connection.bridge.connectedCommand(ctx, "tree-set", "tree-set", node.Path, kind, strconv.FormatInt(size, 10), "", node.Identity, "0")
 		closeAnchorReleaseGuards(parents)

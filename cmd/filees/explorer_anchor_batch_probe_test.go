@@ -48,6 +48,23 @@ func (r anchorBatchProbeReader) HistoryFetchFile(ctx context.Context, target str
 	return r.Client.(anchorFileReader).HistoryFetchFile(ctx, r.target(target), revision, out)
 }
 
+func (r anchorBatchProbeReader) HistoryRepositoryUUID(ctx context.Context, target string) (string, error) {
+	return r.Client.(interface {
+		HistoryRepositoryUUID(context.Context, string) (string, error)
+	}).HistoryRepositoryUUID(ctx, r.target(target))
+}
+
+func (r anchorBatchProbeReader) UpdateAdoptPath(ctx context.Context, wc, rel string, rev int64) (string, error) {
+	return r.Client.(interface {
+		UpdateAdoptPath(context.Context, string, string, int64) (string, error)
+	}).UpdateAdoptPath(ctx, wc, rel, rev)
+}
+
+func (r anchorBatchProbeReader) LocalFileDeletePreflight(ctx context.Context, wc string, request client.RemoteFileDelete) (client.LocalFileDeleteProof, error) {
+	request.RootURL = r.target(request.RootURL)
+	return r.Client.(client.LocalFileDeletePreflighter).LocalFileDeletePreflight(ctx, wc, request)
+}
+
 func (r anchorBatchProbeReader) InspectPathExclusion(ctx context.Context, wc, rel string) (client.PathExclusion, error) {
 	result, err := r.Client.(anchorReleaseExclusionReader).InspectPathExclusion(ctx, wc, rel)
 	result.URL = r.authority + strings.TrimPrefix(result.URL, r.actual)

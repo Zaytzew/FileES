@@ -551,9 +551,11 @@ int filees_cfapi_connect(const WCHAR *root)
             if (retarget) filees_bridge_say_tree_identity(line + 14, hr);
             else filees_bridge_say_tree_move(line + 10, hr);
         }
-        else if (!strncmp(line, "recovery-remove\t", 16) || !strncmp(line, "recovery-retain\t", 16)) {
+        else if (!strncmp(line, "recovery-remove\t", 16) || !strncmp(line, "recovery-retain\t", 16) || !strncmp(line, "recovery-retain-local\t", 22)) {
+            int local = !strncmp(line, "recovery-retain-local\t", 22);
             int retain = !strncmp(line, "recovery-retain\t", 16);
-            char *parts[6], *next = line + 16;
+            size_t prefix = local ? 22 : 16;
+            char *parts[6], *next = line + prefix;
             WCHAR rel[FILEES_CFAPI_MAX_PATH], identity[FILEES_CFAPI_MAX_IDENTITY];
             LONGLONG size = 0, usn = 0;
             int i;
@@ -566,9 +568,10 @@ int filees_cfapi_connect(const WCHAR *root)
                 release_number(parts[3], &size, 1) && release_number(parts[5], &usn, 0) &&
                 filees_cfapi_widen(parts[1], rel, FILEES_CFAPI_MAX_PATH) &&
                 filees_cfapi_widen(parts[2], identity, FILEES_CFAPI_MAX_IDENTITY))
-                hr = retain ? filees_recovery_retain(g_root, rel, identity, size, parts[4], usn) :
+                hr = local ? filees_recovery_retain_local(g_root, rel, identity, size, parts[4], usn) :
+                    retain ? filees_recovery_retain(g_root, rel, identity, size, parts[4], usn) :
                     filees_recovery_remove(g_root, rel, identity, size, parts[4], usn);
-            filees_bridge_say_tree_set(line + 16, hr);
+            filees_bridge_say_tree_set(line + prefix, hr);
         }
         else if (!strncmp(line, "tree-set\t", 9)) {
             char *parts[7], *next = line + 9;

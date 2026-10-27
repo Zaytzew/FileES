@@ -82,7 +82,13 @@ administracyjną, nie jest potwierdzeniem publikacji lub usunięcia w repo.
 
 To istotne, kiedy SVN usunął już BASE z NODES: czysta flaga nie dowodzi
 zgodności bajtów z dawnym pristine. Nie zgadujemy checksum i nie odrzucamy
-danych. Brudny, lokalny, obcy lub zastąpiony obiekt nadal zatrzymuje replay.
+danych. Brudny, obcy lub zastąpiony obiekt nadal zatrzymuje replay.
+Lokalny filees.local/v1 ma osobne recovery-retain-local i cechę
+workqueue_projection_local_retain_v1. Tylko pełny clean obiekt, dokładne
+FileID/USN/size/single-link pod wyłącznym uchwytem; operacja niczego nie
+usuwa, nie czyta i nie zmienia identity. Demon wymaga verified provenance
+oraz po replay uzgadnia bajty z aktualnym BASE pod recovery fence, zanim
+pozwoli skanerowi publikować. Ta cecha nie rozszerza zwykłego remote retain.
 Zwykłe `recovery-remove` nadal wymaga OnDisk=0. Dokładny `tree-set` no-op
 potwierdza ten sam zachowany obiekt, lecz jakakolwiek zmiana identity,
 rozmiaru lub usunięcie nadal wymaga bezbajtowego placeholdera.

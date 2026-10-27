@@ -175,3 +175,149 @@ func TestTreeMoveStaleDirectoryIdentityIsBoundButFilesStayExact(t *testing.T) {
 		})
 	}
 }
+
+func TestTreeMoveLegacyManifestBindsCanonicalDirectoryToItsRevision(t *testing.T) {
+	r, move := testTreeMoveIntent(t)
+	move.BaseRevision = 49
+	root := anchorReleaseFileID{Volume: 7, Index: 10}
+	current, _ := anchorRemoteIdentity(move.Source, 49, 0)
+	proof := anchorMoveObjects{Schema: "filees.anchor-move-objects/v1", Move: move,
+		Tree: anchorRemoteTree{Schema: "filees.anchor-tree/v1", Operation: r.OperationID, URL: r.RepoURL,
+			Root: root, Revision: 49, Nodes: []anchorRemoteNode{{HistoryTreeNode: client.HistoryTreeNode{Path: move.Source, Kind: "dir", Size: -1}, Identity: move.Source}}},
+		Objects: []anchorMoveObject{{Path: move.Source, ID: anchorReleaseFileID{Volume: 7, Index: 11}, Directory: true, RemoteIdentity: current}}}
+	for i, parent := range moveParentPaths(move) {
+		id := anchorReleaseFileID{Volume: 7, Index: uint64(20 + i)}
+		if parent == "." {
+			id = root
+		}
+		proof.Parents = append(proof.Parents, anchorMoveObject{Path: parent, Directory: true, ID: id})
+	}
+	before, err := moveObjectsDigest(&proof)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := validateMoveObjects(&proof, r, root, move); err != nil {
+		t.Fatal("canonical directory refused against its bound legacy manifest", err)
+	}
+	after, _ := moveObjectsDigest(&proof)
+	if before != after || proof.Objects[0].RemoteIdentity != current || proof.Tree.Nodes[0].Identity != move.Source {
+		t.Fatal("validation rewrote physical identity or persisted evidence")
+	}
+	t.Run("older-logical-zero-manifest", func(t *testing.T) {
+		copy := proof
+		copy.Tree.Nodes = append([]anchorRemoteNode(nil), proof.Tree.Nodes...)
+		copy.Tree.Nodes[0].Size = 0
+		if err := validateMoveObjects(&copy, r, root, move); err != nil {
+			t.Fatal("older logical zero directory refused", err)
+		}
+	})
+	for _, mutation := range []string{"binding", "revision", "future", "path", "bytes", "physical-size", "manifest-size", "manifest-negative", "physical-legacy", "malformed", "file-id", "stale-legacy-file"} {
+		t.Run(mutation, func(t *testing.T) {
+			raw, _ := json.Marshal(proof)
+			var changed anchorMoveObjects
+			if err := json.Unmarshal(raw, &changed); err != nil {
+				t.Fatal(err)
+			}
+			switch mutation {
+			case "binding":
+				changed.Tree.Operation = "other-attachment"
+			case "revision":
+				changed.Tree.Revision = 50
+			case "future":
+				changed.Objects[0].RemoteIdentity, _ = anchorRemoteIdentity(move.Source, 50, 0)
+			case "path":
+				changed.Tree.Nodes[0].Identity = "other"
+			case "bytes":
+				changed.Objects[0].RemoteIdentity, _ = anchorRemoteIdentity(move.Source, 49, 4096)
+			case "physical-size":
+				changed.Objects[0].Size = 4096
+			case "manifest-size":
+				changed.Tree.Nodes[0].Size = 4096
+			case "manifest-negative":
+				changed.Tree.Nodes[0].Size = -2
+			case "physical-legacy":
+				changed.Objects[0].RemoteIdentity = move.Source
+			case "malformed":
+				changed.Tree.Nodes[0].Identity = "filees.remote/v1:invalid"
+			case "file-id":
+				changed.Objects[0].ID.Index = 0
+			case "stale-legacy-file":
+				name := move.Source + "/leaf"
+				id, _ := anchorRemoteIdentity(name, 48, 3)
+				changed.Tree.Nodes = append(changed.Tree.Nodes, anchorRemoteNode{HistoryTreeNode: client.HistoryTreeNode{Path: name, Kind: "file", Size: 3}, Identity: name})
+				changed.Objects = append(changed.Objects, anchorMoveObject{Path: name, ID: anchorReleaseFileID{Volume: 7, Index: 12}, Size: 3, RemoteIdentity: id})
+			}
+			if err := validateMoveObjects(&changed, r, root, move); err == nil {
+				t.Fatal("unbound or incompatible legacy evidence accepted")
+			}
+		})
+	}
+}
+
+func TestTreeMoveLegacyManifestFilesRequireExactPinnedRevisionAndSize(t *testing.T) {
+	r, move := testTreeMoveIntent(t)
+	move.BaseRevision = 49
+	root := anchorReleaseFileID{Volume: 7, Index: 10}
+	dir, _ := anchorRemoteIdentity(move.Source, 49, 0)
+	name := move.Source + "/leaf"
+	file, _ := anchorRemoteIdentity(name, 49, 3)
+	proof := anchorMoveObjects{Schema: "filees.anchor-move-objects/v1", Move: move,
+		Tree: anchorRemoteTree{Schema: "filees.anchor-tree/v1", Operation: r.OperationID, URL: r.RepoURL, Root: root, Revision: 49,
+			Nodes: []anchorRemoteNode{
+				{HistoryTreeNode: client.HistoryTreeNode{Path: move.Source, Kind: "dir", Size: -1}, Identity: move.Source},
+				{HistoryTreeNode: client.HistoryTreeNode{Path: name, Kind: "file", Size: 3}, Identity: name}}},
+		Objects: []anchorMoveObject{
+			{Path: move.Source, ID: anchorReleaseFileID{Volume: 7, Index: 11}, Directory: true, RemoteIdentity: dir},
+			{Path: name, ID: anchorReleaseFileID{Volume: 7, Index: 12}, Size: 3, RemoteIdentity: file}}}
+	for i, parent := range moveParentPaths(move) {
+		id := anchorReleaseFileID{Volume: 7, Index: uint64(20 + i)}
+		if parent == "." {
+			id = root
+		}
+		proof.Parents = append(proof.Parents, anchorMoveObject{Path: parent, Directory: true, ID: id})
+	}
+	before, _ := moveObjectsDigest(&proof)
+	if err := validateMoveObjects(&proof, r, root, move); err != nil {
+		t.Fatal("exact pinned file refused against bound legacy listing", err)
+	}
+	after, _ := moveObjectsDigest(&proof)
+	if before != after {
+		t.Fatal("validation changed physical or manifest evidence")
+	}
+	for _, mutation := range []string{"stale", "future", "wrong-size", "manifest-size", "canonical-listing-size", "unknown-size", "wrong-path", "physical-legacy", "malformed", "local-byte-count"} {
+		t.Run(mutation, func(t *testing.T) {
+			raw, _ := json.Marshal(proof)
+			var changed anchorMoveObjects
+			if err := json.Unmarshal(raw, &changed); err != nil {
+				t.Fatal(err)
+			}
+			switch mutation {
+			case "stale":
+				changed.Objects[1].RemoteIdentity, _ = anchorRemoteIdentity(name, 48, 3)
+			case "future":
+				changed.Objects[1].RemoteIdentity, _ = anchorRemoteIdentity(name, 50, 3)
+			case "wrong-size":
+				changed.Objects[1].Size = 4
+				changed.Objects[1].RemoteIdentity, _ = anchorRemoteIdentity(name, 49, 4)
+			case "manifest-size":
+				changed.Tree.Nodes[1].Size = 4
+			case "canonical-listing-size":
+				changed.Tree.Nodes[1].Identity = file
+				changed.Tree.Nodes[1].Size = 4
+			case "unknown-size":
+				changed.Tree.Nodes[1].Size = -1
+			case "wrong-path":
+				changed.Tree.Nodes[1].Identity = "other"
+			case "physical-legacy":
+				changed.Objects[1].RemoteIdentity = name
+			case "malformed":
+				changed.Tree.Nodes[1].Identity = "filees.remote/v1:invalid"
+			case "local-byte-count":
+				changed.Objects[1].Size = 0
+			}
+			if err := validateMoveObjects(&changed, r, root, move); err == nil {
+				t.Fatal("inexact file accepted")
+			}
+		})
+	}
+}

@@ -172,18 +172,38 @@ func validateMoveObjects(proof *anchorMoveObjects, record localrepo.Record, root
 			if !ok || !valid || rel != n.Path || size != n.Size || (old.Kind == "dir") != n.Directory {
 				return errors.New("tree move placeholder differs from its remote manifest")
 			}
+			wantedIdentity := old.Identity
+			if old.Identity == n.Path {
+				// Initial refresh publishes a revision-bound legacy listing before
+				// restamping physical objects. Normalize only its expected spelling
+				// using that exact listing's revision/size, never HEAD or file data.
+				// Keep the actual OS stamp and manifest unchanged in the proof.
+				wantedSize := old.Size
+				if n.Directory {
+					// HistoryTreeNode uses -1 for directories; older manifests use 0.
+					if old.Size != -1 && old.Size != 0 {
+						return errors.New("tree move legacy directory has invalid size")
+					}
+					wantedSize = 0
+				}
+				var err error
+				wantedIdentity, err = anchorRemoteIdentity(n.Path, proof.Tree.Revision, wantedSize)
+				if err != nil {
+					return errors.New("tree move legacy manifest has no bound revision or size")
+				}
+			}
 			if n.Directory {
 				// The manifest describes the repository, not a receipt that every
 				// container was restamped by refresh (protected updates may skip).
 				// Directories have no revision-pinned file bytes. Bind their actual
 				// canonical identity/Path/zero size and FileID into this immutable
 				// proof, then retarget that exact identity only after the SVN receipt.
-				wantedPath, wantedRevision, wantedSize, wantedOK := parseAnchorRemoteIdentity(old.Identity)
+				wantedPath, wantedRevision, wantedSize, wantedOK := parseAnchorRemoteIdentity(wantedIdentity)
 				if !wantedOK || wantedPath != n.Path || wantedSize != 0 || n.Size != 0 ||
 					revision <= 0 || revision > wantedRevision || wantedRevision > move.BaseRevision {
 					return errors.New("tree move directory differs from its remote manifest")
 				}
-			} else if old.Identity != n.RemoteIdentity || revision != move.BaseRevision {
+			} else if wantedIdentity != n.RemoteIdentity || revision != move.BaseRevision || old.Size != n.Size {
 				// A file's older stamp may describe different bytes. It never
 				// inherits the metadata-only directory exception.
 				return errors.New("tree move file differs from its remote manifest")

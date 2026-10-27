@@ -82,13 +82,13 @@ func (c *anchorMoveProbeClient) LocalTreeMetadata(ctx context.Context, wc, phase
 }
 
 func TestAnchorTreeMoveNativeEndToEnd(t *testing.T) {
-	for _, scenario := range []string{"", "remote", "reply", "stage", "ack", "restart", "nested", "nested-remote", "explorer-local", "explorer-mixed", "explorer-reply", "explorer-populated", "explorer-stale-directory", "explorer-throttled"} {
+	for _, scenario := range []string{"", "remote", "reply", "stage", "ack", "restart", "nested", "nested-remote", "explorer-local", "explorer-mixed", "explorer-reply", "explorer-populated", "explorer-stale-directory", "explorer-throttled", "explorer-legacy-manifest", "explorer-legacy-reply", "explorer-legacy-file", "explorer-legacy-file-reply"} {
 		t.Run("phase-"+scenario, func(t *testing.T) {
 			interrupt := scenario
 			explorer := strings.HasPrefix(scenario, "explorer-")
 			if explorer {
 				interrupt = ""
-				if scenario == "explorer-reply" {
+				if strings.HasSuffix(scenario, "-reply") {
 					interrupt = "reply"
 				}
 			}
@@ -247,6 +247,9 @@ func TestAnchorTreeMoveNativeEndToEnd(t *testing.T) {
 						t.Fatal("reproduce omitted directory metadata", e)
 					}
 				}
+			}
+			if strings.HasPrefix(scenario, "explorer-legacy-") {
+				forceMoveLegacyManifest(t, m, record, src, strings.HasPrefix(scenario, "explorer-legacy-file"))
 			}
 			manifest := filepath.Join(point, ".filees", "state", "manifest.json")
 			scanner, err := watcher.NewScanner(watcher.Options{WC: point, StatePath: manifest, UseMD5: false, PublicationPending: func() bool { return commit.HasPendingLocalMutation(point) }})
@@ -457,5 +460,90 @@ func TestAnchorTreeMoveNativeEndToEnd(t *testing.T) {
 			}
 			closeAnchorReleaseGuards(guards)
 		})
+	}
+}
+
+// Reproduce the real refresh transition without sleeps/races: the bound
+// baseline still has the legacy path, while the physical objects have their
+// canonical stamp. Other nodes, revisions, FileIDs and bytes remain untouched.
+func forceMoveLegacyManifest(t *testing.T, m *anchorManager, record localrepo.Record, rel string, withFile bool) {
+	t.Helper()
+	waitFor(t, 30*time.Second, "canonical baseline before legacy transition", func() bool {
+		guards, root, err := guardAnchorMoveState(record)
+		if err != nil {
+			return false
+		}
+		defer closeAnchorReleaseGuards(guards)
+		tree, err := loadAnchorRemoteTree(record, root)
+		if err != nil {
+			return false
+		}
+		wanted, err := anchorRemoteIdentity(rel, tree.Revision, 0)
+		if err != nil {
+			return false
+		}
+		for _, n := range tree.Nodes {
+			if n.Path == rel {
+				return n.Identity == wanted
+			}
+		}
+		return false
+	})
+	leave, err := m.enterMoveIntent(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer leave()
+	guards, root, err := guardAnchorMoveState(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeAnchorReleaseGuards(guards)
+	tree, err := loadAnchorRemoteTree(record, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paths := []string{rel}
+	if withFile {
+		paths = append(paths, rel+"/cloud.txt")
+	}
+	wanted := make(map[string]string, len(paths))
+	for _, path := range paths {
+		for _, n := range tree.Nodes {
+			if n.Path == path {
+				size := n.Size
+				if n.Kind == "dir" {
+					size = 0
+				}
+				id, err := anchorRemoteIdentity(path, tree.Revision, size)
+				if err != nil || n.Identity != id {
+					t.Fatal("fixture manifest was not canonical", err)
+				}
+				wanted[path] = id
+			}
+		}
+	}
+	if len(wanted) != len(paths) {
+		t.Fatal("selected object absent from bound manifest")
+	}
+	a, err := m.call(t.Context(), strings.Join(paths, "\n")+"\n", "tree-states", "--root", record.LocalPath)
+	if err != nil || !a.OK || len(a.States) != len(paths) {
+		t.Fatal("physical fixture metadata unavailable", a, err)
+	}
+	for i, path := range paths {
+		s := a.States[i]
+		if !s.OK || s.Directory != (i == 0) || s.Identity != wanted[path] ||
+			(i != 0 && (!s.Placeholder || s.Local || !s.InSync || s.OnDisk != 0 || s.Modified != 0)) {
+			t.Fatal("physical object was not canonical and remote", s)
+		}
+	}
+	for i, n := range tree.Nodes {
+		if _, selected := wanted[n.Path]; selected {
+			t.Logf("forced legacy object: kind=%s manifest size=%d, bound revision=%d", n.Kind, n.Size, tree.Revision)
+			tree.Nodes[i].Identity = n.Path
+		}
+	}
+	if err := saveAnchorRemoteTree(record, tree); err != nil {
+		t.Fatal(err)
 	}
 }

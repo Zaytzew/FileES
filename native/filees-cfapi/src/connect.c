@@ -67,6 +67,50 @@ static CF_CONNECTION_KEY g_connection;
 static const WCHAR *g_root;
 static int g_trace;
 
+/* A callback owns its original identity until its final transfer receipt,
+ * including the daemon's potentially slow pinned server read. The observer
+ * must not retag/remove that object in the middle. No network wait holds
+ * this lock; only the linked list and short metadata mutations do. */
+struct fetch_guard { ULONGLONG file_id; struct fetch_guard *next; };
+static SRWLOCK g_fetch_lock = SRWLOCK_INIT;
+static struct fetch_guard *g_fetches;
+
+static void fetch_begin(struct fetch_guard *guard, ULONGLONG file_id)
+{
+    guard->file_id = file_id;
+    AcquireSRWLockExclusive(&g_fetch_lock);
+    guard->next = g_fetches;
+    g_fetches = guard;
+    ReleaseSRWLockExclusive(&g_fetch_lock);
+}
+
+static void fetch_end(struct fetch_guard *guard)
+{
+    struct fetch_guard **cursor;
+    AcquireSRWLockExclusive(&g_fetch_lock);
+    for (cursor = &g_fetches; *cursor; cursor = &(*cursor)->next) {
+        if (*cursor == guard) { *cursor = guard->next; break; }
+    }
+    ReleaseSRWLockExclusive(&g_fetch_lock);
+}
+
+/* Successful admission retains this short lock through the metadata effect.
+ * The caller already opened the exact object without reading its contents. */
+int filees_fetch_mutation_begin(ULONGLONG file_id)
+{
+    struct fetch_guard *cursor;
+    if (!TryAcquireSRWLockExclusive(&g_fetch_lock)) return 0;
+    for (cursor = g_fetches; cursor; cursor = cursor->next) {
+        if (cursor->file_id == file_id) {
+            ReleaseSRWLockExclusive(&g_fetch_lock);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+void filees_fetch_mutation_end(void) { ReleaseSRWLockExclusive(&g_fetch_lock); }
+
 /* Callbacks run where nobody can see them. FILEES_CFAPI_TRACE=1 makes them
  * say what arrived and what was answered; without it the helper stays silent
  * on stderr, because the daemon reads that stream. */
@@ -185,6 +229,7 @@ static void CALLBACK on_fetch_data(const CF_CALLBACK_INFO *info, const CF_CALLBA
 {
     WCHAR path[FILEES_CFAPI_MAX_PATH];
     struct progress state;
+    struct fetch_guard guard;
     const WCHAR *process;
     int id = 0;
     LARGE_INTEGER offset = params->FetchData.RequiredFileOffset;
@@ -197,16 +242,19 @@ static void CALLBACK on_fetch_data(const CF_CALLBACK_INFO *info, const CF_CALLBA
     state.info = info;
     state.total = length.QuadPart;
     state.ticks = 0;
+    fetch_begin(&guard, (ULONGLONG)info->FileId.QuadPart);
     /* The identity is what the placeholder was created with: the path inside
      * the repository. The daemon turns it into a path on this disk, which is
      * the only thing this process is allowed to read. */
     process = info->ProcessInfo ? info->ProcessInfo->ImagePath : NULL;
     if (!filees_bridge_request((const WCHAR *)info->FileIdentity, process, offset.QuadPart, length.QuadPart,
                                still_waiting, &state, path, &id)) {
+        fetch_end(&guard);
         fail_fetch(info, offset, length, STATUS_UNSUCCESSFUL);
         return;
     }
     if (!transfer_file(info, path, offset, length)) {
+        fetch_end(&guard);
         fail_fetch(info, offset, length, STATUS_UNSUCCESSFUL);
         return;
     }
@@ -215,6 +263,7 @@ static void CALLBACK on_fetch_data(const CF_CALLBACK_INFO *info, const CF_CALLBA
      * the final missing range need not reach EOF. The daemon checks fresh
      * metadata for the exact identity/size before allowing SVN to read it.
      * An older daemon ignores this new candidate message (safe refusal). */
+    fetch_end(&guard);
     filees_bridge_say_fetched(id, (const WCHAR *)info->FileIdentity);
 }
 

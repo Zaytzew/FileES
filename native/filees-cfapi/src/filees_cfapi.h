@@ -141,6 +141,9 @@ HRESULT filees_restore_release(const WCHAR *root, const WCHAR *relative, LONGLON
 int filees_local_identity(const void *identity, DWORD length);
 HRESULT filees_remote_tree(const WCHAR *root, const WCHAR *relative, const WCHAR *previous,
                            const WCHAR *identity, LONGLONG size, int directory, int remove);
+/* Per-object exclusion against active FETCH_DATA, not a permission to mutate. */
+int filees_fetch_mutation_begin(ULONGLONG file_id);
+void filees_fetch_mutation_end(void);
 HRESULT filees_recovery_remove(const WCHAR *root, const WCHAR *relative,
     const WCHAR *identity, LONGLONG size, const char *expected_id, LONGLONG expected_usn);
 HRESULT filees_recovery_retain(const WCHAR *root, const WCHAR *relative,

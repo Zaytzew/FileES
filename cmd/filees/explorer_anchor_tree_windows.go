@@ -359,6 +359,12 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 		err = repo.WithLocalStatus(turn, paths, apply)
 	}
 	if err != nil {
+		if anchorProviderFetchBusy(err) {
+			// Active FETCH_DATA owns this object's identity until its receipt.
+			// Keep the exact cursor/target for the next ordinary metadata turn;
+			// do not skip it as a local obstruction, publish a receipt or relist.
+			return
+		}
 		m.log.Warnf("remote tree refresh deferred: %v", err)
 		refresh.target = nil
 		return
@@ -379,6 +385,10 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 		}
 		refresh.target = nil
 	}
+}
+
+func anchorProviderFetchBusy(err error) bool {
+	return err != nil && strings.HasSuffix(err.Error(), "0x800700aa")
 }
 
 // Never carry global intent (or handles that prevent moving the root) across

@@ -58,7 +58,10 @@ func (m *anchorManager) integrityState(ctx context.Context, record localrepo.Rec
 	state := answer.States[0]
 	if !state.Placeholder || state.Directory || state.FileID == "" || state.USN == "" || state.Size == nil ||
 		(!state.Local && state.Identity != identity) {
-		return state, commit.AnchorIntegrityError(rel, errors.New("integrity object binding unavailable or changed"))
+		_, expectedRevision, _, _ := parseAnchorRemoteIdentity(identity)
+		_, observedRevision, _, _ := parseAnchorRemoteIdentity(state.Identity)
+		return state, commit.AnchorIntegrityError(rel, fmt.Errorf("integrity object binding unavailable or changed: placeholder=%t directory=%t local=%t file_id_known=%t usn_known=%t size_known=%t identity_matches=%t expected_revision=%d observed_revision=%d",
+			state.Placeholder, state.Directory, state.Local, state.FileID != "", state.USN != "", state.Size != nil, state.Identity == identity, expectedRevision, observedRevision))
 	}
 	return state, nil
 }

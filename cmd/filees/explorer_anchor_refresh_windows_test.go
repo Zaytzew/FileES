@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -13,6 +14,7 @@ import (
 	"time"
 
 	"filees/pkg/client"
+	"filees/pkg/commit"
 	"filees/pkg/ipcserver"
 	"filees/pkg/localrepo"
 )
@@ -21,6 +23,7 @@ type anchorDelayedTreeReader struct {
 	client.Client
 	started, proceed chan struct{}
 	headUnavailable  bool
+	body             string
 }
 
 func TestAnchorRefreshBusyDoesNotDelayNextTurn(t *testing.T) {
@@ -43,11 +46,11 @@ func (r anchorDelayedTreeReader) Revision(context.Context, string) (int64, error
 func (r anchorDelayedTreeReader) HistoryListTree(_ context.Context, _ string, revision int64, out string) (client.HistoryTreeSummary, error) {
 	close(r.started)
 	<-r.proceed // Simulate even a late result after caller cancellation.
-	return client.HistoryTreeSummary{Revision: revision}, os.WriteFile(out, nil, 0600)
+	return client.HistoryTreeSummary{Revision: revision}, os.WriteFile(out, []byte(r.body), 0600)
 }
 
 func TestAnchorRefreshNetworkReleasesIntentAndRevalidates(t *testing.T) {
-	for _, mode := range []string{"normal", "detach", "move", "root-replaced", "new-manifest", "cancel", "seed", "seed-changed"} {
+	for _, mode := range []string{"normal", "detach", "move", "root-replaced", "new-manifest", "cancel", "seed", "seed-changed", "fetch-busy"} {
 		t.Run(mode, func(t *testing.T) {
 			base := t.TempDir()
 			point := filepath.Join(base, "point")
@@ -72,6 +75,14 @@ func TestAnchorRefreshNetworkReleasesIntentAndRevalidates(t *testing.T) {
 			ipc := ipcserver.New("unused")
 			ipc.RegisterRepoAccess("repo", record.RepoURL, point, "server", "rw")
 			reader := anchorDelayedTreeReader{started: make(chan struct{}), proceed: make(chan struct{}), headUnavailable: mode == "seed" || mode == "seed-changed"}
+			busyCalls := 0
+			if mode == "fetch-busy" {
+				reader.body = "{\"path\":\"first.bin\",\"kind\":\"file\",\"size\":4}\n"
+				ipc.RepoState("server", "repo").SetLocalStatusFunc(func(context.Context, []string, func([]client.StatusEntry) error) error {
+					busyCalls++
+					return fmt.Errorf("connected provider tree-set refused: 0x800700aa")
+				})
+			}
 			m := &anchorManager{lifecycle: store, repos: ipc.RepoState, localIntentMu: &sync.Mutex{}, newSVN: func(string) (client.Client, error) { return reader, nil }}
 			root, leave, err := m.lockAnchorTreeRefresh(record)
 			if err != nil {
@@ -145,6 +156,14 @@ func TestAnchorRefreshNetworkReleasesIntentAndRevalidates(t *testing.T) {
 			}
 			got, readErr := loadAnchorRemoteTree(record, root)
 			switch mode {
+			case "fetch-busy":
+				if readErr != nil || got.Revision != 7 || refresh.target == nil || refresh.cursor != 0 {
+					t.Fatal("busy fetch lost cursor or published receipt", got, refresh, readErr)
+				}
+				m.refreshRemoteTree(t.Context(), record, nil, refresh)
+				if busyCalls != 2 || refresh.target == nil || refresh.cursor != 0 {
+					t.Fatal("next tick relisted/skipped pending fetch", busyCalls, refresh)
+				}
 			case "normal":
 				if readErr != nil || got.Revision != 8 {
 					t.Fatal("fresh listing not published", got, readErr)
@@ -174,5 +193,16 @@ func TestAnchorRefreshNetworkReleasesIntentAndRevalidates(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestAnchorProjectionFetchBusyWaitsWithoutMaskingOtherErrors(t *testing.T) {
+	busy := errors.New("connected provider tree-set refused: 0x800700aa")
+	if !errors.Is(anchorProjectionProviderResult(busy), commit.ErrLocalStatusBusy) {
+		t.Fatal("active fetch did not wait")
+	}
+	refused := errors.New("connected provider tree-set refused: 0x80070005")
+	if anchorProjectionProviderResult(refused) != refused || anchorProjectionProviderResult(nil) != nil {
+		t.Fatal("non-busy result changed")
 	}
 }

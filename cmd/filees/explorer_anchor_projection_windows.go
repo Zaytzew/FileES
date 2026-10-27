@@ -151,8 +151,16 @@ func (m *anchorManager) projectSVNWorkItemHeld(ctx context.Context, record local
 	if retain {
 		command = "recovery-retain"
 	}
-	return connection.bridge.connectedCommand(ctx, command, "tree-set", request.Path, state.Identity,
+	err = connection.bridge.connectedCommand(ctx, command, "tree-set", request.Path, state.Identity,
 		strconv.FormatInt(size, 10), request.FileID, state.USN)
+	return anchorProjectionProviderResult(err)
+}
+
+func anchorProjectionProviderResult(err error) error {
+	if anchorProviderFetchBusy(err) {
+		return fmt.Errorf("%w: SVN projection waits for an active file transfer: %v", commit.ErrLocalStatusBusy, err)
+	}
+	return err
 }
 
 // This is retention evidence, NEVER deletion/content publication proof. SVN
@@ -233,7 +241,7 @@ func (m *anchorManager) completeSVNWorkItems(ctx context.Context, repo config.Re
 		// An ordinary/dirty directory is a retained container, never a
 		// permission to replace local data or erase its children.
 		if err != nil && !(node.Kind == "dir" && strings.HasSuffix(err.Error(), "0x00000001")) {
-			return err
+			return anchorProjectionProviderResult(err)
 		}
 	}
 	return ctx.Err()

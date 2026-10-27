@@ -208,6 +208,15 @@ static HRESULT remote_tree(const WCHAR *root, const WCHAR *relative, const WCHAR
         CloseHandle(file);
         return hr;
     }
+    if (!GetFileInformationByHandle(file, &object)) {
+        hr = HRESULT_FROM_WIN32(GetLastError());
+        CloseHandle(file);
+        return hr;
+    }
+    if (!filees_fetch_mutation_begin(((ULONGLONG)object.nFileIndexHigh << 32) | object.nFileIndexLow)) {
+        CloseHandle(file);
+        return HRESULT_FROM_WIN32(ERROR_BUSY);
+    }
     hr = inspect_tree(file, root, &before);
     if (hr == S_OK && expected_id && (strcmp(before.file_id, expected_id) ||
         before.usn != expected_usn || before.size != size)) hr = HRESULT_FROM_WIN32(ERROR_RETRY);
@@ -219,6 +228,7 @@ static HRESULT remote_tree(const WCHAR *root, const WCHAR *relative, const WCHAR
     if (hr == S_OK && !remove && !strcmp(before.identity, new_utf8) &&
         (directory || before.size == size)) {
         CloseHandle(file);
+        filees_fetch_mutation_end();
         return S_OK; /* Exact no-op: also supports a partly seeded restart. */
     }
     /* An exact no-op above preserves resident bytes. Any actual mutation or
@@ -234,6 +244,7 @@ static HRESULT remote_tree(const WCHAR *root, const WCHAR *relative, const WCHAR
             hr = HRESULT_FROM_WIN32(GetLastError());
         CloseHandle(file);
         filees_remote_delete_end();
+        filees_fetch_mutation_end();
         return hr;
     }
     if (hr == S_OK && (strcmp(before.identity, new_utf8) || (!directory && before.size != size))) {
@@ -244,6 +255,7 @@ static HRESULT remote_tree(const WCHAR *root, const WCHAR *relative, const WCHAR
             NULL, 0, CF_UPDATE_FLAG_VERIFY_IN_SYNC | CF_UPDATE_FLAG_MARK_IN_SYNC, NULL, NULL);
     }
     CloseHandle(file);
+    filees_fetch_mutation_end();
     return hr;
 }
 

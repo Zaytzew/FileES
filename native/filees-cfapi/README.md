@@ -1,5 +1,30 @@
 # filees-cfapi — punkt zaczepienia w Eksploratorze
 
+## Pierwsze pobranie i odświeżanie drzewa — 2026-10-27
+
+`fetch_tree_exclusion_v1`: connected provider odnotowuje dokładny FileID
+aktywnego FETCH_DATA przed wysłaniem pytania o treść. Chroni go przez
+oczekiwanie na przypięty odczyt i przekazanie zakresu Windowsowi. Przed
+zmianą/usunięciem istniejącego obiektu `tree-set`/`recovery-remove` sprawdza
+ten rejestr pod krótkim lokalnym zamkiem; aktywny transfer zwraca
+ERROR_BUSY (0x800700aa), bez mutacji. Inne FileID nie czekają na jego sieć.
+Zamek nigdy nie jest trzymany podczas odczytu serwera. Równoległe zakresy
+tego samego obiektu mają oddzielne wpisy do zakończenia każdego callbacku.
+
+Observer zachowuje wtedy target/cursor i wraca w kolejnym zwykłym ticku,
+bez relistingu, pomijania pozycji i przedwczesnego receipt. Replay SVN
+klasyfikuje tę samą odmowę jako waiting. Rejestr znika po sukcesie, błędzie
+lub końcu procesu dostawcy, nie jest trwałą intencją ani nowym monitorem.
+Pojedyncze anulowanie żądania przez Windows nie deklaruje zakończenia
+wciąż działającej materializacji; chronimy ją do rzeczywistego powrotu.
+
+Powód: odświeżanie zmieniało legacy seed identity na wersjonowaną albo
+rewizję7 na8 podczas oczekiwania na bajty7. Integrity słusznie odmawiało
+niezgodnego obiektu. Naprawa usuwa kolizję, nie akceptuje różnej identity,
+FileID, USN ani błędnego hasha i nie ponawia automatycznie nieudanego fetch.
+Nowy demon wymaga zgodnego helpera przed podłączeniem; starsza para nie
+wdraża tej ochrony. Testy wyłącznie na izolowanych punktach.
+
 ## Zachowanie pobranych zakresów przy replay — 2026-10-27
 
 `workqueue_projection_retain_v1` dodaje prywatne `recovery-retain` z tymi

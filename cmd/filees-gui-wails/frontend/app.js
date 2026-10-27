@@ -652,6 +652,7 @@ function renderRepo(repo) {
     ? `${repo.local_path || t("repo.folder")} · ${t("repo.sparse")}`
     : repo.local_path || t(repo.attached ? "repo.folder" : "repo.remote");
   const actions = [
+    repo.can_pause ? repoAction(repo.sync_pause?.paused ? "resume_repository" : "pause_repository", t(repo.sync_pause?.paused ? "pause.resume" : "pause.pause"), repo.sync_pause?.paused ? '<svg viewBox="0 0 24 24"><path d="m8 5 11 7-11 7Z"/></svg>' : '<svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg>', "pause") : "",
     repo.can_browse_shelf ? repoAction("browse_shelf", t("action.browseShelf"), repoIcons.browse, "browse") : "",
     repo.can_browse_head ? repoAction("browse_head", t("repo.browseHead"), repoIcons.browse, "browse") : "",
     deleted && repo.local_copy_preserved ? `<button class="repo-icon-action hint-button" type="button" data-copy-info data-hint="${escapeHTML(t("copy.info"))}" aria-label="${escapeHTML(t("copy.info"))}" aria-haspopup="dialog" aria-controls="deleted-copy-dialog">` + repoIcons.info + `</button>` : "",
@@ -696,7 +697,7 @@ function renderRepo(repo) {
   return `<article class="repo-row ${repo.intent_resolution_required || recoveryRequired || anchorDamage ? "requires-decision" : ""}" data-repo-id="${escapeHTML(repo.id)}">
     <div class="repo-title">
       ${open}
-      <div class="repo-name"><strong title="${escapeHTML(repo.own_name ? `${repo.display_name} (${t("rename.ownName", {name: repo.own_name})})` : repo.display_name)}">${escapeHTML(repo.display_name || repo.id)}</strong><small title="${escapeHTML(source)}">${escapeHTML(source)}</small>${repoProblemLine(repo)}${repoSection(repo,readRepoView())==="archived" && repo.last_commit_at ? `<small class="repo-last-commit">${escapeHTML(t("drawers.lastCommit",{date:dateTime(repo.last_commit_at)}))}</small>`:""}${drawerPicker(repo)}</div>
+      <div class="repo-name"><strong title="${escapeHTML(repo.own_name ? `${repo.display_name} (${t("rename.ownName", {name: repo.own_name})})` : repo.display_name)}">${escapeHTML(repo.display_name || repo.id)}</strong><small title="${escapeHTML(source)}">${escapeHTML(source)}</small>${repo.sync_pause?.paused ? `<small role="status">${escapeHTML(t(repo.sync_pause.draining ? "pause.draining" : "pause.manual"))}</small>` : ""}${repoProblemLine(repo)}${repoSection(repo,readRepoView())==="archived" && repo.last_commit_at ? `<small class="repo-last-commit">${escapeHTML(t("drawers.lastCommit",{date:dateTime(repo.last_commit_at)}))}</small>`:""}${drawerPicker(repo)}</div>
     </div>
     <div class="repo-meta repo-queue"><small>${escapeHTML(t(deleted ? "repo.localState" : "repo.queue"))}</small><span title="${escapeHTML(deleted ? repo.cleanup_error : repo.conversion ? pending : "")}">${escapeHTML(pending)}</span></div>
     <div class="repo-tools">${settings}${actions}</div>

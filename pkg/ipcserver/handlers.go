@@ -218,6 +218,8 @@ func (s *Server) dispatchAdmitted(req contract.Request) contract.Response {
 		return s.handleLockReleaseDecision(req, true)
 	case contract.CmdSyncPause:
 		return s.handleSyncPause(req)
+	case contract.CmdRepoPause, contract.CmdRepoResume:
+		return s.handleRepoPause(req)
 	case contract.CmdShoutDraft:
 		return s.handleShoutDraft(req)
 	case contract.CmdRepoPublish:

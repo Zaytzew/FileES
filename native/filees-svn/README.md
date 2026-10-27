@@ -1,5 +1,25 @@
 # FileES native SVN client — explicit platform integration
 
+## Controlled automatic pull pause — 2026-10-27
+
+`pull_pause_v1` is required before a pause-aware `update`, `checkout` or
+`fetch-file`. The Go owner creates a private 37-byte mailbox: `0` followed
+by a 36-byte random UUID. It passes its absolute path and exact token in
+`FILEES_SVN_PULL_PAUSE` / `FILEES_SVN_PULL_TOKEN`, retaining the open file.
+The RA context installs a libsvn cancellation callback, checks a regular
+file of exactly 37 bytes and the token, and polls the open descriptor at
+most every 50ms. Changing the first byte to `1` returns SVN_ERR_CANCELLED.
+The descriptor remains bound if someone replaces the pathname.
+
+Go removes these variables from inherited environments and sets them only
+for opted-in pulls, never commit, commit recovery, cleanup or metadata
+receipts. Parent metadata context remains live. After 2s of blocked I/O
+the existing process owner terminates/reaps the helper and descendants;
+its own stop is returned as deferred pull, not a network failure. Finished
+files remain; ordinary SVN cleanup/update reconciles unfinished work before
+publication. This is NOT byte-range resume or a receipt for partial bytes.
+The mailbox is removed after the helper exits; no document content is stored.
+
 ## Private CFAPI work-queue replay — 2026-10-21
 
 Windows `workqueue_projection_v1` requires the reviewed private runtime's

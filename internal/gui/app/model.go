@@ -71,6 +71,7 @@ type RepoViewModel struct {
 	WorkingCopySizeKnown   bool
 	Pending                contract.PendingStats
 	ChangeStorm            *contract.ChangeStormStatus
+	SyncPause              contract.RepoPauseStatus
 	PublishProgress        *contract.PublishProgress
 	ReconcileProgress      *contract.ReconcileProgress
 	WorkingCopyRecovery    *contract.WorkingCopyRecoveryStatus
@@ -425,6 +426,10 @@ func (vm ViewModel) CanUnlock() bool       { return vm.HasCap(contract.CapRepoUn
 func (vm ViewModel) CanListErrors() bool   { return vm.HasCap(contract.CapErrorList) }
 func (vm ViewModel) CanListActivity() bool { return vm.HasCap(contract.CapRepoActivity) }
 func (vm ViewModel) CanPublish() bool      { return vm.HasCap(contract.CapRepoPublish) }
+
+func (vm ViewModel) CanPauseRepository(repo RepoViewModel) bool {
+	return vm.Connected && !vm.Stale && vm.HasCap(contract.CapRepoPause) && repo.Attached && !repo.ServerDeleted && repo.LocalPath != "" && repo.Purpose == "" && (repo.Conversion == nil || !repo.Conversion.Running)
+}
 func (vm ViewModel) CanConvertWorkingCopy() bool {
 	return vm.Connected && !vm.Stale && vm.HasCap(contract.CapWCConversion)
 }
@@ -660,6 +665,13 @@ func (r RepoViewModel) NeedsLocate() bool {
 // DisplayState maps protocol state to the stable vocabulary consumed by UI
 // adapters. Unknown future protocol states degrade to RepoDisplayUnknown.
 func (r RepoViewModel) DisplayState() RepoDisplayState {
+	if r.Attached && !r.ServerDeleted && !r.LocalCopyPreserved && r.Conversion == nil && r.SyncPause.Paused && !r.SyncPause.Draining &&
+		r.Conflicts == 0 && !r.CommitRecoveryRequired && r.Pending.RenameUncertain == 0 &&
+		r.State == contract.StateActive && r.CurrentOp == nil &&
+		(r.AnchorRuntime == nil || r.AnchorRuntime.Phase == "ready") &&
+		(r.WorkingCopyRecovery == nil || r.WorkingCopyRecovery.Phase == "waiting") {
+		return RepoDisplayPaused
+	}
 	if r.Attached && !r.ServerDeleted && r.WorkingCopyRecovery != nil {
 		if r.State == contract.StateOffline || r.Connectivity == contract.ConnOffline {
 			return RepoDisplayOffline
@@ -752,6 +764,9 @@ func aggregateIcon(connected bool, repos []RepoViewModel, notices int) IconState
 }
 
 func repoIconState(r RepoViewModel) IconState {
+	if r.DisplayState() == RepoDisplayPaused && r.SyncPause.Paused && !r.SyncPause.Draining {
+		return IconActive
+	}
 	if r.Attached && !r.ServerDeleted && r.WorkingCopyRecovery != nil {
 		if r.State == contract.StateOffline || r.Connectivity == contract.ConnOffline {
 			return IconOffline

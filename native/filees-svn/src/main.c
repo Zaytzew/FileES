@@ -43,6 +43,7 @@ static void print_ok_version(void)
     printf(",\"local_file_delete_metadata_bound_v1\"");
     printf(",\"unschedule_plain_add_v1\"");
     printf(",\"sparse_adopt_batch_v1\"");
+    printf(",\"pull_pause_v1\"");
     printf(",\"unlock_token_receipt_v1\"");
     printf(",\"local_file_delete_preflight_v1\"");
     printf(",\"conversion_inventory_v1\"");

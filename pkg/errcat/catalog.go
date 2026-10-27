@@ -266,6 +266,7 @@ var specs = []Spec{
 	{"INTENT-1001", "intent.resolution_refused", SevError, HintRequireAction, detailOnly(), "Intent resolution refused; inspect a fresh plan"},
 	{"INTENT-1002", "intent.ambiguous", SevWarn, HintRequireAction, detailOnly(), "Ambiguous file changes require an explicit decision"},
 	{"SYNC-1001", "sync.paused", SevInfo, HintRequireAction, nil, "Synchronization paused"},
+	{"SYNC-1002", "sync.pause_persist_failed", SevError, HintRetry, detailOnly(), "Working-copy pause could not be saved"},
 	{"SHOUT-1006", "shout.draft_expired", SevError, HintRequireAction, nil, "Announcement editor session expired"},
 	{"SERVER-1004", "server.action_unreachable", SevError, HintRequireAction, detailOnly(), "Server could not confirm the operation; connection unavailable or timed out"},
 	{"SHOUT-1004", "shout.list_failed", SevError, HintRetryLocal, nil, "Notice list failed"},

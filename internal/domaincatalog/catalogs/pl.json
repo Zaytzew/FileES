@@ -196,6 +196,7 @@
     "server.session_timeout_invalid": "Podaj liczbę minut od 1 do 1440",
     "server.session_timeout_unavailable": "Nie można teraz zmienić limitu czasu wysyłki i pobierania",
     "sync.paused": "Synchronizacja jest wstrzymana. Wznów ją lub zakończ edycję innego ogłoszenia.",
+    "sync.pause_persist_failed": "Nie zapisano zmiany pauzy folderu. Poprzedni stan pozostaje bez zmian. Sprawdź dostęp do lokalnych danych FileES.",
     "shout.draft_expired": "Przerwano połączenie z edytorem ogłoszenia. Otwórz go ponownie przed wysłaniem.",
     "server.action_unreachable": "Nie można uzyskać potwierdzenia z serwera — brak połączenia lub przekroczony czas oczekiwania. Wynik operacji nie jest potwierdzony. Sprawdź połączenie i spróbuj ponownie.",
     "shout.ack_failed": "Nie udało się potwierdzić wydania",

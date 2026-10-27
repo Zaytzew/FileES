@@ -212,8 +212,8 @@ const (
 	CapUpdatePlan   = "update.plan"
 	CapUpdateApply  = "update.apply"
 
+	CapRepoPause = "repo.pause" // pause and resume one local working copy
 	// Not yet implemented — defined for future use but NOT in AllCapabilities.
-	CapRepoPause      = "repo.pause"
 	CapRepoSyncNow    = "repo.sync_now"
 	CapConflictDecide = "conflict.decide"
 )
@@ -254,6 +254,7 @@ var AllCapabilities = []string{
 	CapRepoLifecycleRepair,
 	CapRepoPublish,
 	CapSyncPause,
+	CapRepoPause,
 	CapShoutDraft,
 	CapRepoCommitRecovery,
 	CapRepoIntentResolution,
@@ -280,6 +281,15 @@ type SyncPauseStatus struct {
 }
 type SyncPausePayload struct {
 	Paused bool `json:"paused"`
+}
+
+type RepoPausePayload struct {
+	ServerID string `json:"server_id"`
+}
+
+type RepoPauseStatus struct {
+	Paused   bool `json:"paused"`
+	Draining bool `json:"draining"`
 }
 type ShoutDraftPayload struct {
 	Token  string `json:"token"`

@@ -35,3 +35,21 @@ test("pause uses the shared header control with a red signal in both states", ()
  assert.match(css, /\.topbar #sync-pause\s*\{[^}]*min-width:108px;[^}]*color:var\(--red\)/);
  assert.match(css, /\.topbar #sync-pause\[aria-pressed="true"\]\s*\{[^}]*border-color:var\(--red\)/);
 });
+
+test("folder row switches pause/resume and distinguishes draining from paused", () => {
+ const source=readFileSync(new URL("../frontend/app.js",import.meta.url),"utf8");
+ const render=source.slice(source.indexOf("function renderRepo(repo)"),source.indexOf("\nconst expandedIdleGroups",source.indexOf("function renderRepo(repo)")));
+ const ctx={t:key=>key,escapeHTML:String,bytes:String,localizedStates:new Set(["active","paused"]),
+  repoAction:(kind,label)=>`<button data-action="${kind}">${label}</button>`,repoIcons:{},
+  reconcileProgressLine:()=>"",queuedChangesLine:()=>"",queuePreparing:()=>false,
+  repoProblemLine:()=>"",repoSection:()=>"owned",readRepoView:()=>({}),drawerPicker:()=>"",renderUnportable:()=>""};
+ runInNewContext(render,ctx);
+ const repo={id:"a",can_pause:true,attached:true,display_state:"active",connectivity:"online"};
+ assert.match(ctx.renderRepo(repo),/data-action="pause_repository"/);
+ let html=ctx.renderRepo({...repo,sync_pause:{paused:true,draining:true}});
+ assert.match(html,/data-action="resume_repository"/);
+ assert.match(html,/<small role="status">pause.draining/);
+ html=ctx.renderRepo({...repo,sync_pause:{paused:true,draining:false}});
+ assert.match(html,/<small role="status">pause.manual/);
+ assert.doesNotMatch(ctx.renderRepo({...repo,can_pause:false}),/pause_repository|resume_repository/);
+});

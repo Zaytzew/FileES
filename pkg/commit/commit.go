@@ -603,6 +603,9 @@ func (s *Service) Run(ctx context.Context, repoID, wc string, events <-chan watc
 	continueBatch := make(chan struct{}, 1)
 	continuationReady := false
 	runBatch := func(at time.Time, what string) {
+		if s.Pause.Paused(s.repoID) {
+			return
+		} // retain a confirmed batch's continuation through a pause
 		followup := continuationReady
 		continuationReady = false
 		select {
@@ -619,13 +622,19 @@ func (s *Service) Run(ctx context.Context, repoID, wc string, events <-chan watc
 		} else {
 			var err error
 			more, err = s.tryAutomaticBatch(ctx, wc, followup)
+			pausedAttempt := errors.Is(err, runtime.ErrSyncPaused)
+			if pausedAttempt {
+				// Pause can race the pre-check while admission is waiting. Keep
+				// the confirmed tail without logging or clearing a real HOLD.
+				continuationReady, err = followup, nil
+			}
 			if saveErr := s.saveCacheChecked(); saveErr != nil {
 				err = errors.Join(err, fmt.Errorf("persist automatic batch queue: %w", saveErr))
 			}
 			if err != nil {
 				more = false
 				s.recordCommitFailureContext(ctx, what, err)
-			} else {
+			} else if !pausedAttempt {
 				s.publicationSucceeded()
 			}
 		}
@@ -663,8 +672,26 @@ func (s *Service) Run(ctx context.Context, repoID, wc string, events <-chan watc
 		return closed, len(batch) == 64
 	}
 
+	pauseChanged := s.Pause.Changes()
+	wasPaused := s.Pause.Paused(s.repoID)
 	for {
 		select {
+		case <-pauseChanged:
+			pauseChanged = s.Pause.Changes()
+			paused := s.Pause.Paused(s.repoID)
+			if !paused && (wasPaused || continuationReady) {
+				if closed, full := acceptQueued(); closed {
+					return
+				} else if full {
+					select {
+					case continueBatch <- struct{}{}:
+					default:
+					}
+				} else {
+					runBatch(time.Now(), "resumed commit failed")
+				}
+			}
+			wasPaused = paused
 		case <-ctx.Done():
 			if !s.workingCopyAvailable(wc) {
 				lg.Infof("commit service stop: working copy moved")
@@ -874,6 +901,8 @@ func (s *Service) runPoller(ctx context.Context, wc string) {
 	// Establish the revision baseline immediately. Without this, a fresh WC
 	// that is already at HEAD reports revision 0 through IPC until the first
 	// poll interval elapses (and historically never wrote head.rev at all).
+	pauseChanged := s.Pause.Changes()
+	wasPaused := s.Pause.Paused(s.repoID)
 	s.pollOnce(ctx, wc, headRevPath)
 	ticker := time.NewTicker(s.Rules.PollInterval)
 	defer ticker.Stop()
@@ -881,6 +910,13 @@ func (s *Service) runPoller(ctx context.Context, wc string) {
 		select {
 		case <-ctx.Done():
 			return
+		case <-pauseChanged:
+			pauseChanged = s.Pause.Changes()
+			paused := s.Pause.Paused(s.repoID)
+			if wasPaused && !paused && s.workingCopyAvailable(wc) && !s.isOfflineBackoff() {
+				s.pollOnce(ctx, wc, headRevPath)
+			}
+			wasPaused = paused
 		case <-ticker.C:
 			if !s.workingCopyAvailable(wc) {
 				return
@@ -896,7 +932,7 @@ func (s *Service) runPoller(ctx context.Context, wc string) {
 
 // pollOnce checks HEAD revision against local and runs svn update when behind.
 func (s *Service) pollOnce(ctx context.Context, wc, headRevPath string) {
-	leave, pauseErr := s.Pause.Enter(ctx, s.repoID, false)
+	ctx, leave, pauseErr := s.Pause.EnterPull(ctx, s.repoID)
 	if pauseErr != nil {
 		return
 	}
@@ -989,6 +1025,12 @@ func (s *Service) pollOnce(ctx context.Context, wc, headRevPath string) {
 		out, err = s.Cli.Update(ctx, wc)
 	}
 	if err != nil {
+		if errors.Is(err, client.ErrPullPaused) {
+			if persistErr := s.setWorkingCopyRecovery(wc, "waiting", nil); persistErr != nil {
+				s.ErrSink.Emit(errmap.Classify(persistErr))
+			}
+			return
+		}
 		if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 			return // Our shutdown is deferred work, not a synchronization fault.
 		}
@@ -1011,6 +1053,12 @@ func (s *Service) pollOnce(ctx context.Context, wc, headRevPath string) {
 			}
 		}
 		if err != nil {
+			if errors.Is(err, client.ErrPullPaused) {
+				if persistErr := s.setWorkingCopyRecovery(wc, "waiting", nil); persistErr != nil {
+					s.ErrSink.Emit(errmap.Classify(persistErr))
+				}
+				return
+			}
 			if ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 				return
 			}
@@ -1287,6 +1335,9 @@ func (s *Service) enterPublication(ctx context.Context) (func(), error) {
 func (s *Service) tryCommitMode(ctx context.Context, wc string, force bool) error {
 	release, err := s.enterPublication(ctx)
 	if errors.Is(err, runtime.ErrSyncPaused) {
+		if attempt, _ := ctx.Value(automaticBatchKey{}).(*automaticBatchAttempt); attempt != nil {
+			return err
+		}
 		return nil
 	}
 	if err != nil {

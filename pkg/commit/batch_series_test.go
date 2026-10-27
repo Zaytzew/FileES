@@ -171,6 +171,49 @@ func TestAutomaticBatchSeriesHonorsByteLimit(t *testing.T) {
 	}
 }
 
+func TestAutomaticBatchSeriesRepoPauseStopsAfterReceiptAndResumesTail(t *testing.T) {
+	f := newBatchSeriesFixture(t, 5, 20*time.Millisecond)
+	pause := &runtime.SyncPause{}
+	f.s.Pause = pause
+	f.onBatch = func(n int) {
+		if n == 1 {
+			if err := pause.SetRepo("series", true); err != nil {
+				panic(err)
+			}
+		}
+	}
+	f.start(t, true)
+	f.waitPublished(t, 1)
+	// The first receipt is already saved, but the next batch must not enter.
+	select {
+	case <-f.published:
+		t.Fatal("published another batch while paused")
+	case <-time.After(120 * time.Millisecond):
+	}
+	if err := pause.SetRepo("series", false); err != nil {
+		t.Fatal(err)
+	}
+	f.waitPublished(t, 3)
+	f.stop(t)
+	if f.cli.commits != 3 || f.s.stagingLen() != 0 {
+		t.Fatal("resume lost tail", f.cli.commits, f.s.stagingLen())
+	}
+}
+
+func TestAutomaticBatchReportsPauseAtAdmissionWithoutDiscardingQueue(t *testing.T) {
+	f := newBatchSeriesFixture(t, 3, time.Hour)
+	f.s.Pause = &runtime.SyncPause{}
+	if err := f.s.Pause.SetRepo("series", true); err != nil {
+		t.Fatal(err)
+	}
+	if more, err := f.s.tryAutomaticBatch(t.Context(), f.wc, true); more || !errors.Is(err, runtime.ErrSyncPaused) {
+		t.Fatal(more, err)
+	}
+	if f.cli.commits != 0 || f.s.stagingLen() != 3 {
+		t.Fatal("paused admission changed queue")
+	}
+}
+
 func TestAutomaticBatchSeriesDoesNotForceImmatureAddition(t *testing.T) {
 	f := newBatchSeriesFixture(t, 5, time.Hour)
 	rel := "young.jpg"

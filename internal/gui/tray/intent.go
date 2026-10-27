@@ -50,6 +50,8 @@ const (
 	IntentShutdownFileES     IntentKind = "shutdown_filees"
 	IntentPauseSync          IntentKind = "pause_sync"
 	IntentResumeSync         IntentKind = "resume_sync"
+	IntentPauseRepository    IntentKind = "pause_repository"
+	IntentResumeRepository   IntentKind = "resume_repository"
 	IntentPublish            IntentKind = "publish"
 	IntentAckNotice          IntentKind = "ack_notice"
 	IntentManagePublicShares IntentKind = "manage_public_shares"

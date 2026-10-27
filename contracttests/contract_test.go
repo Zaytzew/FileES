@@ -229,6 +229,7 @@ func TestAdvertisedCapabilitiesMatchImplementedV1Subset(t *testing.T) {
 		// Always on: the language packs are compiled into the daemon and
 		// validated by the build, so there is nothing to wire at runtime.
 		contract.CapMessagesCatalog: true,
+		contract.CapRepoPause:       true,
 	}
 	if len(contract.AllCapabilities) != len(want) {
 		t.Fatalf("AllCapabilities = %#v", contract.AllCapabilities)
@@ -244,7 +245,6 @@ func TestAdvertisedCapabilitiesMatchImplementedV1Subset(t *testing.T) {
 		seen[capability] = true
 	}
 	reserved := []string{
-		contract.CapRepoPause,
 		contract.CapRepoSyncNow,
 		contract.CapConflictDecide,
 	}

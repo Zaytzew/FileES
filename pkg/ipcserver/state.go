@@ -868,6 +868,9 @@ func (rs *RepoState) Snapshot() contract.RepoStatus {
 		ParentRepoID:           parentRepoID,
 		Sparse:                 sparse,
 	}
+	if rs.server != nil {
+		snap.SyncPause.Paused, snap.SyncPause.Draining = rs.server.syncPause.RepoStatus(rs.id)
+	}
 	if !lastSync.IsZero() {
 		snap.LastSyncAt = lastSync.UTC().Format(time.RFC3339)
 	}

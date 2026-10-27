@@ -19,6 +19,29 @@ func (s *Server) handleSyncPause(req contract.Request) contract.Response {
 	s.syncPause.SetManual(p.Paused)
 	return contract.OKResponse(req.RequestID, s.pauseStatus())
 }
+
+func (s *Server) handleRepoPause(req contract.Request) contract.Response {
+	var p contract.RepoPausePayload
+	if contract.DecodePayload(req.Payload, &p) != nil || p.ServerID == "" {
+		return protoErr(req.RequestID, "proto.invalid_payload", nil)
+	}
+	rs := s.RepoState(p.ServerID, req.RepoID)
+	if rs == nil {
+		return protoErr(req.RequestID, "proto.repo_not_found", nil)
+	}
+	rs.mu.RLock()
+	attached := rs.attached && rs.localPath != "" && !rs.serverDeleted && rs.purpose == ""
+	rs.mu.RUnlock()
+	if !attached {
+		return protoErr(req.RequestID, "proto.repo_not_found", nil)
+	}
+	if err := s.syncPause.SetRepo(req.RepoID, req.Command == contract.CmdRepoPause); err != nil {
+		return contract.ErrResponse(req.RequestID, "SYNC-1002", "ERROR", "RETRY", "sync.pause_persist_failed", map[string]string{"detail": err.Error()})
+	}
+	paused, draining := s.syncPause.RepoStatus(req.RepoID)
+	s.Emit(contract.NewEvent("", 0, contract.EvProjectionChanged, req.RepoID, nil))
+	return contract.OKResponse(req.RequestID, contract.RepoPauseStatus{Paused: paused, Draining: draining})
+}
 func draftError(id string, err error) contract.Response {
 	key := "shout.draft_expired"
 	code := "SHOUT-1006"

@@ -196,6 +196,7 @@
     "server.session_timeout_invalid": "Geben Sie eine Minutenzahl zwischen 1 und 1440 ein",
     "server.session_timeout_unavailable": "Das Zeitlimit für Upload und Download kann derzeit nicht geändert werden",
     "sync.paused": "Die Synchronisierung ist pausiert. Setzen Sie sie fort oder schließen Sie die andere Mitteilung ab.",
+    "sync.pause_persist_failed": "Die Änderung der Ordnerpause konnte nicht gespeichert werden. Der bisherige Zustand bleibt erhalten. Prüfen Sie den Zugriff auf lokale FileES-Daten.",
     "shout.draft_expired": "Der Mitteilungseditor hat seine Sitzung verloren. Öffnen Sie ihn vor dem Senden erneut.",
     "server.action_unreachable": "Keine Bestätigung vom Server: Verbindung nicht verfügbar oder Zeitüberschreitung. Das Ergebnis ist unbestätigt. Prüfen Sie die Verbindung und versuchen Sie es erneut.",
     "shout.ack_failed": "Das Lesen der Mitteilung konnte nicht bestätigt werden",

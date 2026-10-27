@@ -256,7 +256,7 @@ func (s *passportSession) stop() {
 }
 
 func recoverReadWriteWorkingCopy(ctx context.Context, svn client.Client, wc string, service *commit.Service, sink *errmap.Sink, logger talk.Logger, received ...func(string)) bool {
-	leave, err := service.Pause.Enter(ctx, "", false)
+	ctx, leave, err := service.EnterPull(ctx)
 	if err != nil {
 		if errors.Is(err, runtime.ErrSyncPaused) {
 			service.DeferWorkingCopyRecovery()
@@ -307,6 +307,10 @@ func recoverReadWriteWorkingCopy(ctx context.Context, svn client.Client, wc stri
 		return false
 	}
 	out, err := svn.Update(ctx, wc)
+	if errors.Is(err, client.ErrPullPaused) {
+		service.DeferWorkingCopyRecovery()
+		return false
+	}
 	if err != nil && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
 		return false
 	}
@@ -492,6 +496,7 @@ func startReadWrite(ctx context.Context, runtimeRepo repoRuntime, svn client.Cli
 	service.FenceFileDelete = scanner.WithFileDeletePreparation
 	service.RecoverFileDelete = scanner.WithFileDeleteRecovery
 	service.RecoverTreeMove = scanner.WithTreeMoveRecovery
+	service.BindWorkingCopy(repo.ID, wc)
 	recovered := recoverReadWriteWorkingCopy(ctx, svn, wc, service, sink, logger, func(out string) { service.RecordUpdate(ctx, repo.ID, wc, out) })
 	if recovered {
 		// Conflicts an older update left behind block the migration below
@@ -1153,6 +1158,8 @@ func (s *daemonRepoStarter) startReadOnly(lifecycle context.Context, runtime rep
 	// adopting files. Share an operation guard, without a publication loop.
 	guard := &commit.Service{Cli: svn}
 	guard.BindWorkingCopy(runtime.config.ID, wc)
+	guard.OnWorkingCopyRecovery = runtime.state.SetWorkingCopyRecovery
+	guard.DeferWorkingCopyRecovery()
 	runtime.state.SetSparse(runtime.config.Sparse)
 	depth := readOnlyDepthFunc(svn, wc)
 	adopt := readOnlyAdoptFunc(svn, wc)
@@ -1206,13 +1213,7 @@ func (s *daemonRepoStarter) startReadOnly(lifecycle context.Context, runtime rep
 			}
 		}
 		runReadOnlyRepoWithUpdate(ctx, runtime.config, runtime.state, svn, sink, logger, received, func(ctx context.Context, wc string) (string, error) {
-			var out string
-			err := guard.WithWorkingCopyWrite(ctx, wc, func() error {
-				var err error
-				out, err = svn.Update(ctx, wc)
-				return err
-			})
-			return out, err
+			return guard.ReceiveWorkingCopy(ctx, wc)
 		}, s.pause)
 		return nil
 	}, func(context.Context) error {

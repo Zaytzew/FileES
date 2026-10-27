@@ -21,6 +21,7 @@
 svn_error_t *filees_refuse(const char *message);
 void filees_json_string(const char *s);
 int filees_failure(svn_error_t *err);
+svn_error_t *filees_pull_pause_attach(svn_client_ctx_t *ctx, apr_pool_t *pool);
 int filees_safe_relative(const char *path);
 const char *filees_status_kind(enum svn_wc_status_kind kind);
 const char *filees_node_kind(svn_node_kind_t kind);

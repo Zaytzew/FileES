@@ -34,6 +34,11 @@ func (c *updateOnlyClient) GetInfo(context.Context, string) (string, error) {
 	return "URL: " + c.infoURL + "\n", nil
 }
 
+func (c *updateOnlyClient) Cleanup(context.Context, string) (string, error) { return "", nil }
+func (c *updateOnlyClient) Status(context.Context, string, []string) ([]client.StatusEntry, error) {
+	return nil, nil
+}
+
 func (c *updateOnlyClient) Update(context.Context, string) (string, error) {
 	c.calls.Add(1)
 	select {

@@ -16,7 +16,11 @@ const workingCopyRecoveryName = "working-copy-recovery.json"
 var ErrWorkingCopyRecoveryPending = errors.New("unfinished local SVN operation is awaiting recovery")
 
 func IsWorkingCopyRecoveryWaiting(err error) bool {
-	return errors.Is(err, ErrWorkingCopyRecoveryPending) || errors.Is(err, ErrLocalStatusBusy)
+	return errors.Is(err, ErrWorkingCopyRecoveryPending) || errors.Is(err, ErrLocalStatusBusy) || errors.Is(err, client.ErrPullPaused)
+}
+
+func (s *Service) EnterPull(ctx context.Context) (context.Context, func(), error) {
+	return s.Pause.EnterPull(ctx, s.repoID)
 }
 
 func workingCopyRecoveryPath(wc string) string {
@@ -71,6 +75,27 @@ func (s *Service) RecoverWorkingCopy(ctx context.Context, wc string) (string, er
 	s.wcOpMu.Lock()
 	defer s.wcOpMu.Unlock()
 	return s.recoverWorkingCopy(ctx, wc)
+}
+
+// ReceiveWorkingCopy is the automatic read-only pipeline's guarded update.
+// A stopped pull leaves the same recovery fence as the read-write pipeline;
+// on resume cleanup precedes update, rather than every tick reporting WC busy.
+func (s *Service) ReceiveWorkingCopy(ctx context.Context, wc string) (string, error) {
+	if s.workingRecoveryRequired.Load() || HasPendingWorkingCopyRecovery(wc) {
+		return s.RecoverWorkingCopy(ctx, wc)
+	}
+	var out string
+	err := s.WithWorkingCopyWrite(ctx, wc, func() error {
+		var err error
+		out, err = s.Cli.Update(ctx, wc)
+		if errors.Is(err, client.ErrPullPaused) {
+			if persistErr := s.setWorkingCopyRecovery(wc, "waiting", nil); persistErr != nil {
+				err = persistErr
+			}
+		}
+		return err
+	})
+	return out, err
 }
 
 func (s *Service) recoverWorkingCopy(ctx context.Context, wc string) (out string, resultErr error) {

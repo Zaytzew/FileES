@@ -196,6 +196,7 @@
     "server.session_timeout_invalid": "Enter a number of minutes between 1 and 1440",
     "server.session_timeout_unavailable": "The upload and download time limit cannot be changed right now",
     "sync.paused": "Synchronization is paused. Resume it or finish editing the other announcement.",
+    "sync.pause_persist_failed": "The folder pause change could not be saved. The previous state is unchanged. Check access to local FileES data.",
     "shout.draft_expired": "The announcement editor lost its session. Open it again before sending.",
     "server.action_unreachable": "The server could not confirm the operation: connection unavailable or timed out. The outcome is unconfirmed. Check the connection and try again.",
     "shout.ack_failed": "The announcement could not be acknowledged",

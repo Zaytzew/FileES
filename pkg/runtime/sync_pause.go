@@ -24,8 +24,8 @@ func DraftToken(ctx context.Context) string {
 
 // SyncPause is shared by every local sync worker. Manual pause lives until
 // resume or daemon restart; an editor lease expires if its GUI disappears.
-// Already admitted operations finish. A draft becomes ready only after all
-// admitted commits finish; its token is bound to one repository.
+// Admitted commits finish; pulls receive a cooperative stop request. A draft
+// becomes ready only after admitted commits finish; its token binds one repo.
 // Zero value is ready. No timers or workers survive a discarded gate.
 type SyncPause struct {
 	mu             sync.Mutex
@@ -34,6 +34,11 @@ type SyncPause struct {
 	until          time.Time
 	commits, polls int
 	publishing     bool
+	repoPaused     map[string]bool
+	repoActive     map[string]int
+	pulls          map[*pullPause]struct{}
+	repoPausePath  string
+	changed        chan struct{}
 	now            func() time.Time
 }
 
@@ -48,7 +53,18 @@ func (p *SyncPause) expire() {
 		p.token, p.repo = "", ""
 	}
 }
-func (p *SyncPause) SetManual(paused bool) { p.mu.Lock(); defer p.mu.Unlock(); p.manual = paused }
+func (p *SyncPause) SetManual(paused bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.manual == paused {
+		return
+	}
+	p.manual = paused
+	p.notifyPauseLocked()
+	if paused {
+		p.stopPullsLocked("")
+	}
+}
 func (p *SyncPause) Status() (manual, draft, draining bool) {
 	if p == nil {
 		return
@@ -104,7 +120,7 @@ func (p *SyncPause) Enter(ctx context.Context, repo string, commit bool) (func()
 	if own && (!commit || p.token != token || p.repo != repo || p.commits != 0) {
 		return nil, ErrDraftExpired
 	}
-	if p.manual || (commit && (p.publishing || (p.token != "" && !own))) {
+	if p.manual || p.repoPaused[repo] || (commit && (p.publishing || (p.token != "" && !own))) {
 		return nil, ErrSyncPaused
 	}
 	if commit {
@@ -115,6 +131,10 @@ func (p *SyncPause) Enter(ctx context.Context, repo string, commit bool) (func()
 	if own {
 		p.publishing = true
 	}
+	if p.repoActive == nil {
+		p.repoActive = make(map[string]int)
+	}
+	p.repoActive[repo]++
 	var once sync.Once
 	return func() {
 		once.Do(func() {
@@ -127,6 +147,10 @@ func (p *SyncPause) Enter(ctx context.Context, repo string, commit bool) (func()
 			}
 			if own {
 				p.publishing = false
+			}
+			p.repoActive[repo]--
+			if p.repoActive[repo] == 0 {
+				delete(p.repoActive, repo)
 			}
 		})
 	}, nil

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -190,6 +191,10 @@ func runDaemon() {
 	// IPC contract server
 	ipc := ipcserver.New(ipcserver.DefaultSocketPath())
 	ipc.SetVersion(version)
+	if err := ipc.SyncPause().LoadRepoPauses(filepath.Join(clientprofile.DefaultRoot(), "repo-pauses.json")); err != nil {
+		lg.Errorf("working-copy pauses: %v", err)
+		os.Exit(1)
+	}
 	lifetime := &runtime.Lifetime{Admission: ipc.OperationAdmission()}
 	ctx = runtime.WithLifetime(ctx, lifetime)
 	runtime.Go(ctx, func() { maintainNativeSVN(ctx, func(err error) { lg.Warnf("native runtime cleanup: %v", err) }) })
@@ -467,7 +472,7 @@ func runReadOnlyRepoWithUpdate(ctx context.Context, repo config.Repo, rs *ipcser
 		rs.SetCycle(cycle)
 	}
 	update := func(tickAt time.Time) bool {
-		leave, err := pause.Enter(ctx, repo.ID, false)
+		pullCtx, leave, err := pause.EnterPull(ctx, repo.ID)
 		if err != nil {
 			return ctx.Err() == nil
 		}
@@ -488,9 +493,12 @@ func runReadOnlyRepoWithUpdate(ctx context.Context, repo config.Repo, rs *ipcser
 			rs.SetCurrentOp(nil)
 			projectCycle(contract.CycleWaiting, tickAt, tickAt.Add(interval))
 		}()
-		out, err := svnUpdate(ctx, repo.LocalPath)
+		out, err := svnUpdate(pullCtx, repo.LocalPath)
 		if err != nil {
-			if commit.IsLocalMutationPending(err) {
+			if errors.Is(err, client.ErrPullPaused) {
+				return true
+			}
+			if commit.IsLocalMutationPending(err) || commit.IsWorkingCopyRecoveryWaiting(err) {
 				return true // Local recovery fence, not a lost server connection.
 			}
 			if ctx.Err() == nil {
@@ -513,6 +521,8 @@ func runReadOnlyRepoWithUpdate(ctx context.Context, repo config.Repo, rs *ipcser
 		return true
 	}
 	rs.SetState(contract.StateActive)
+	pauseChanged := pause.Changes()
+	wasPaused := pause.Paused(repo.ID)
 	if !update(time.Now()) {
 		return
 	}
@@ -526,6 +536,13 @@ func runReadOnlyRepoWithUpdate(ctx context.Context, repo config.Repo, rs *ipcser
 		case <-ctx.Done():
 			rs.SetState(contract.StateStopping)
 			return
+		case <-pauseChanged:
+			pauseChanged = pause.Changes()
+			paused := pause.Paused(repo.ID)
+			if wasPaused && !paused && !update(time.Now()) {
+				return
+			}
+			wasPaused = paused
 		case <-presenceTicker.C:
 			if !workingCopyMetadataAvailable(repo.LocalPath) {
 				markWorkingCopyMissing(rs)

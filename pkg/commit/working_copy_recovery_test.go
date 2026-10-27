@@ -37,6 +37,83 @@ func TestDeferredPausedRecoveryRunsBeforeUnchangedHead(t *testing.T) {
 	}
 }
 
+func TestRepoPausedPullLeavesDurableFenceAndResumesBeforeHeadShortcut(t *testing.T) {
+	wc := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wc, ".filees", "state"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	pause := &runtime.SyncPause{}
+	c := &revisionClient{local: 1, remote: 2}
+	c.updateHook = func() error {
+		if err := pause.SetRepo("repo", true); err != nil {
+			t.Fatal(err)
+		}
+		return client.ErrPullPaused
+	}
+	var progress *contract.WorkingCopyRecoveryStatus
+	s := &Service{Cli: c, Pause: pause, RepoURL: "svn://fixture/repo", OnWorkingCopyRecovery: func(p *contract.WorkingCopyRecoveryStatus) { progress = p }}
+	s.BindWorkingCopy("repo", wc)
+	s.pollOnce(t.Context(), wc, filepath.Join(wc, ".filees", "state", "head.rev"))
+	if !HasPendingWorkingCopyRecovery(wc) || progress == nil || progress.Phase != "waiting" {
+		t.Fatal("pause lost recovery", progress)
+	}
+	if err := s.tryCommit(t.Context(), wc); err != nil && !errors.Is(err, runtime.ErrSyncPaused) {
+		t.Fatal("paused publication admitted", err)
+	}
+	// Restart the service; partial update may already have advanced the root.
+	c.local, c.updateHook = c.remote, nil
+	s = &Service{Cli: c, Pause: pause, RepoURL: "svn://fixture/repo"}
+	s.BindWorkingCopy("repo", wc)
+	s.pollOnce(t.Context(), wc, filepath.Join(wc, ".filees", "state", "head.rev"))
+	if c.cleanupCalls != 0 {
+		t.Fatal("paused restart changed WC")
+	}
+	if err := pause.SetRepo("repo", false); err != nil {
+		t.Fatal(err)
+	}
+	s.pollOnce(t.Context(), wc, filepath.Join(wc, ".filees", "state", "head.rev"))
+	if c.cleanupCalls != 1 || c.update != 2 || HasPendingWorkingCopyRecovery(wc) {
+		t.Fatal("HEAD shortcut lost unfinished work")
+	}
+}
+
+func TestReadOnlyPullPauseResumesThroughSameRecoveryFence(t *testing.T) {
+	wc := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wc, ".filees", "state"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	c := &revisionClient{updateErr: client.ErrPullPaused}
+	s := &Service{Cli: c}
+	s.BindWorkingCopy("repo", wc)
+	if _, err := s.ReceiveWorkingCopy(t.Context(), wc); !errors.Is(err, client.ErrPullPaused) || !HasPendingWorkingCopyRecovery(wc) {
+		t.Fatal(err)
+	}
+	c.updateErr = nil
+	if _, err := s.ReceiveWorkingCopy(t.Context(), wc); err != nil || HasPendingWorkingCopyRecovery(wc) || c.cleanupCalls != 1 {
+		t.Fatal(err)
+	}
+}
+
+func TestPullPauseDuringBusyUpdateRetryStillLeavesRecovery(t *testing.T) {
+	wc := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wc, ".filees", "state"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	c := &revisionClient{local: 1, remote: 2}
+	c.updateHook = func() error {
+		if c.update == 1 {
+			return errors.New("svn: E155004: Working copy locked")
+		}
+		return client.ErrPullPaused
+	}
+	s := &Service{Cli: c, RepoURL: "svn://fixture/repo"}
+	s.BindWorkingCopy("repo", wc)
+	s.pollOnce(t.Context(), wc, filepath.Join(wc, ".filees", "state", "head.rev"))
+	if c.update != 2 || !HasPendingWorkingCopyRecovery(wc) {
+		t.Fatal("retry lost deferred pause", c.update)
+	}
+}
+
 func TestWorkingCopyRecoveryRetriesBeforeUnchangedHeadShortcut(t *testing.T) {
 	wc := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(wc, ".filees", "state"), 0700); err != nil {

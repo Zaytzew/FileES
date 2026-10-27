@@ -153,6 +153,8 @@ type ServerProjection struct {
 }
 
 type RepoProjection struct {
+	SyncPause  contract.RepoPauseStatus     `json:"sync_pause"`
+	CanPause   bool                         `json:"can_pause"`
 	Conversion *contract.WCConversionStatus `json:"conversion,omitempty"`
 	// Problem names a state the folder window explains (app.FolderProblem
 	// kinds); the row only points there.
@@ -790,6 +792,13 @@ func (service *GUIService) emitActionFeedback(feedback ActionFeedback) {
 
 func translateAction(vm guiapp.ViewModel, request ActionRequest) (tray.Intent, bool) {
 	switch request.Kind {
+	case string(tray.IntentPauseRepository), string(tray.IntentResumeRepository):
+		for _, repo := range vm.Repos {
+			if repo.ID == request.RepoID && repo.ServerID == request.ServerID {
+				return tray.Intent{Kind: tray.IntentKind(request.Kind), RepoID: repo.ID, ServerID: repo.ServerID}, vm.CanPauseRepository(repo)
+			}
+		}
+		return tray.Intent{}, false
 	case string(tray.IntentBrowseShelf):
 		_, allowed := vm.ShelfParent(request.ServerID, request.RepoID)
 		return tray.Intent{Kind: tray.IntentBrowseShelf, ServerID: request.ServerID, RepoID: request.RepoID}, allowed
@@ -1168,7 +1177,7 @@ func projectViewModelAt(vm guiapp.ViewModel, now time.Time, texts journal.Texts)
 			(!repo.Attached || repo.Sparse) && vm.Connected && !vm.Stale && vm.HasCap(contract.CapRepoHeadBrowse)
 		canLock := ordinary && vm.CanMutateLock() && runtimeOpen && repo.CanWrite() && serverAllowsLock(vm, repo.ServerID)
 		canUnlock := ordinary && vm.CanMutateUnlock() && runtimeOpen && repo.CanWrite() && repo.ReservationCount > 0
-		canPublish := repo.ChangeStorm == nil && ordinary && vm.Connected && !vm.Stale && vm.CanPublish() && runtimeOpen && repo.CanWrite()
+		canPublish := !repo.SyncPause.Paused && repo.ChangeStorm == nil && ordinary && vm.Connected && !vm.Stale && vm.CanPublish() && runtimeOpen && repo.CanWrite()
 		canReviewQuarantine := false
 		ownership := "unclassified"
 		if server, ok := serversByID[repo.ServerID]; ok && server.RealmID != "" && repo.OwnerRealmID != "" {
@@ -1185,6 +1194,8 @@ func projectViewModelAt(vm guiapp.ViewModel, now time.Time, texts journal.Texts)
 			_, canBrowseShelf = vm.ShelfParent(repo.ServerID, repo.ID)
 		}
 		result.Repositories = append(result.Repositories, RepoProjection{
+			SyncPause:          repo.SyncPause,
+			CanPause:           vm.CanPauseRepository(repo),
 			Problem:            problem.Kind,
 			AnchorRuntime:      repo.AnchorRuntime,
 			CanBrowseShelf:     canBrowseShelf,

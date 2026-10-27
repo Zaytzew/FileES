@@ -32,6 +32,7 @@
  * would be credentials this process has no business keeping. */
 svn_error_t *filees_ra_ctx_auth(svn_client_ctx_t *ctx, apr_pool_t *pool)
 {
+	SVN_ERR(filees_pull_pause_attach(ctx, pool));
     SVN_ERR(svn_cmdline_create_auth_baton2(&ctx->auth_baton,
                                            TRUE,  /* non_interactive */
                                            NULL, NULL, NULL,

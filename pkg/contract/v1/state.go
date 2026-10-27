@@ -58,6 +58,7 @@ type WorkingCopyRecoveryStatus struct {
 }
 
 type RepoStatus struct {
+	SyncPause            RepoPauseStatus            `json:"sync_pause"`
 	ChangeStorm          *ChangeStormStatus         `json:"change_storm,omitempty"`
 	WorkingCopyRecovery  *WorkingCopyRecoveryStatus `json:"working_copy_recovery,omitempty"`
 	AnchorRuntime        *AnchorRuntimeStatus       `json:"anchor_runtime,omitempty"`

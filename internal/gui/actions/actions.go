@@ -647,6 +647,8 @@ func (c *Controller) dispatch(ctx context.Context, intent tray.Intent) {
 		c.startStackLifecycle(ctx, false)
 	case tray.IntentPauseSync, tray.IntentResumeSync:
 		c.startSyncPause(ctx, intent.Kind)
+	case tray.IntentPauseRepository, tray.IntentResumeRepository:
+		c.startRepoPause(ctx, intent)
 	case tray.IntentPublish:
 		c.startPublish(ctx, intent.RepoID)
 	case tray.IntentAckNotice:

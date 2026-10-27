@@ -493,6 +493,16 @@ func (adapter shoutAdapter) SyncPause(ctx context.Context, paused bool) error {
 	return adapter.client.SyncPause(ctx, paused)
 }
 
+func (adapter shoutAdapter) RepoPause(ctx context.Context, server, repo string, paused bool) error {
+	pauser, ok := adapter.client.(interface {
+		RepoPause(context.Context, string, string, bool) error
+	})
+	if !ok {
+		return errors.New("working-copy pause is unavailable")
+	}
+	return pauser.RepoPause(ctx, server, repo, paused)
+}
+
 func (adapter shoutAdapter) Publish(ctx context.Context, repoID, comment string) (int64, error) {
 	if adapter.client == nil {
 		return 0, errors.New("shout publish is unavailable")

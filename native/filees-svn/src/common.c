@@ -6,13 +6,57 @@
 #include <string.h>
 
 #include <apr_file_info.h>
+#include <apr_time.h>
 #include <svn_dirent_uri.h>
 #include <svn_error_codes.h>
+#include <svn_io.h>
 #include <svn_pools.h>
 
 svn_error_t *filees_refuse(const char *message)
 {
     return svn_error_create(SVN_ERR_INCORRECT_PARAMS, NULL, message);
+}
+
+/* A private per-invocation mailbox, held open by the daemon. This is a
+ * cancellation hint, not authority or a byte-range receipt. Never used by
+ * commit/recover-commit: only callers of pull operations set the environment. */
+struct pull_pause_baton { apr_file_t *file; char token[36]; apr_time_t checked; };
+static svn_error_t *pull_paused(void *baton)
+{
+    struct pull_pause_baton *b = baton;
+    apr_time_t now = apr_time_now();
+    apr_off_t offset = 0;
+    char raw[37];
+    apr_size_t read = 0;
+    if (b->checked && now - b->checked < 50000) return SVN_NO_ERROR;
+    b->checked = now;
+    if (apr_file_seek(b->file, APR_SET, &offset) != APR_SUCCESS ||
+        apr_file_read_full(b->file, raw, sizeof raw, &read) != APR_SUCCESS ||
+        read != sizeof raw || memcmp(raw + 1, b->token, sizeof b->token) || raw[0] != '0')
+        return svn_error_create(SVN_ERR_CANCELLED, NULL, "FileES pull paused");
+    return SVN_NO_ERROR;
+}
+svn_error_t *filees_pull_pause_attach(svn_client_ctx_t *ctx, apr_pool_t *pool)
+{
+    const char *path = getenv("FILEES_SVN_PULL_PAUSE");
+    const char *token = getenv("FILEES_SVN_PULL_TOKEN");
+    struct pull_pause_baton *b;
+    const char *absolute;
+    apr_finfo_t info;
+    if (!path && !token) return SVN_NO_ERROR;
+    if (!path || !token || strlen(token) != 36) return filees_refuse("invalid pull pause mailbox");
+    absolute = svn_dirent_internal_style(path, pool);
+    if (!svn_dirent_is_absolute(absolute)) return filees_refuse("pull pause mailbox must be absolute");
+    SVN_ERR(filees_plain_node(absolute, APR_REG, FALSE, pool));
+    b = apr_pcalloc(pool, sizeof *b);
+    memcpy(b->token, token, sizeof b->token);
+    SVN_ERR(svn_io_file_open(&b->file, absolute, APR_FOPEN_READ | APR_FOPEN_BINARY,
+                            APR_OS_DEFAULT, pool));
+    if (apr_file_info_get(&info, APR_FINFO_SIZE | APR_FINFO_TYPE, b->file) != APR_SUCCESS ||
+        info.filetype != APR_REG || info.size != 37) return filees_refuse("invalid pull pause mailbox size");
+    ctx->cancel_func = pull_paused;
+    ctx->cancel_baton = b;
+    return pull_paused(b);
 }
 
 void filees_json_string(const char *s)

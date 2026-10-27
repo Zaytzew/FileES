@@ -196,6 +196,7 @@
     "server.session_timeout_invalid": "Saisissez un nombre de minutes entre 1 et 1440",
     "server.session_timeout_unavailable": "Le délai d’envoi et de téléchargement ne peut pas être modifié pour le moment",
     "sync.paused": "La synchronisation est suspendue. Reprenez-la ou terminez l’autre annonce.",
+    "sync.pause_persist_failed": "La modification de pause du dossier n’a pas pu être enregistrée. L’état précédent est conservé. Vérifiez l’accès aux données locales de FileES.",
     "shout.draft_expired": "La session de l’éditeur d’annonce a été perdue. Rouvrez-le avant l’envoi.",
     "server.action_unreachable": "Le serveur n’a pas pu confirmer l’opération : connexion indisponible ou délai dépassé. Le résultat n’est pas confirmé. Vérifiez la connexion et réessayez.",
     "shout.ack_failed": "Impossible de confirmer la lecture de l’annonce",

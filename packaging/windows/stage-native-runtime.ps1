@@ -128,7 +128,7 @@ try {
         if ($receipt.features -contains 'workqueue_projection_v1' -and -not $notices.Contains('FileES-SVN-projection-modification.inc')) {
             throw 'Projection Subversion runtime has no modification notice/source'
         }
-        foreach ($feature in @('update_changes','commit_targets_stdin_v1','info_inspect_remote_v1','status_remote_locks_v1')) {
+        foreach ($feature in @('update_changes','commit_targets_stdin_v1','info_inspect_remote_v1','status_remote_locks_v1','pull_pause_v1')) {
             if ($receipt.features -notcontains $feature) { throw "Helper missing required feature: $feature" }
         }
     } finally {

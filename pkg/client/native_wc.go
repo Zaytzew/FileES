@@ -37,6 +37,10 @@ func (c *execClient) nativeCommandInput(ctx context.Context, dir string, timeout
 		return nil, errors.New("native SVN: invalid executable, directory or command")
 	}
 	projectionToken := ""
+	pullSignal, err := c.pullSignal(ctx, args[0])
+	if err != nil {
+		return nil, err
+	}
 	if runtime.GOOS == "windows" && c.projectionRemove != nil && (args[0] == "cleanup" || args[0] == "update") {
 		if input != nil {
 			return nil, errors.New("projection cannot share stdin with targets")
@@ -65,8 +69,14 @@ func (c *execClient) nativeCommandInput(ctx context.Context, dir string, timeout
 		return nil, fmt.Errorf("native SVN %s waiting for process slot: %w", args[0], admissionErr)
 	}
 	defer releaseSlot()
+	parentCtx := ctx
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	pullEnv, finishPull, pauseRequested, pauseForced, err := nativePullMailbox(ctx, pullSignal, cancel)
+	if err != nil {
+		return nil, err
+	}
+	defer finishPull()
 	cmd := exec.CommandContext(ctx, c.nativeSVNPath, args...)
 	cleanup := configureNativeProcess(cmd)
 	defer cleanup()
@@ -84,7 +94,7 @@ func (c *execClient) nativeCommandInput(ctx context.Context, dir string, timeout
 	}
 	defer releaseRuntime()
 	cmd.Dir = nativeProcessDirectory(dir)
-	cmd.Env = svnProcessEnvironment(os.Environ(), c.sshCommand)
+	cmd.Env = append(withoutPullEnvironment(svnProcessEnvironment(os.Environ(), c.sshCommand)), pullEnv...)
 	stdout := nativeOutput{max: nativeListingLimit}
 	stderr := nativeOutput{max: nativeReceiptLimit}
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -103,7 +113,8 @@ func (c *execClient) nativeCommandInput(ctx context.Context, dir string, timeout
 		splitter = &progressSplitter{report: report, inner: &stderr}
 		cmd.Stderr = splitter
 	}
-	err := cmd.Run()
+	err = cmd.Run()
+	finishPull() // stop the grace timer when the helper is reaped, before decoding its result
 	if projection != nil {
 		err = errors.Join(err, projection.flush())
 	}
@@ -111,6 +122,9 @@ func (c *execClient) nativeCommandInput(ctx context.Context, dir string, timeout
 		splitter.flush()
 	}
 	if err != nil || stdout.truncated || stderr.truncated {
+		if parentCtx.Err() == nil && pauseRequested.Load() && ((pauseForced.Load() && errors.Is(ctx.Err(), context.Canceled)) || nativePullCancelled(stdout.buffer.Bytes())) {
+			return nil, ErrPullPaused
+		}
 		// errors.Join keeps the deadline reachable by errors.Is: a killed
 		// process reports only "signal: killed", and losing the difference
 		// between a timeout and a refusal is how a retryable fault gets shown

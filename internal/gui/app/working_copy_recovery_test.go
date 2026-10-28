@@ -19,6 +19,10 @@ func TestWorkingCopyRecoveryIsIndependentOfPendingAndHead(t *testing.T) {
 	if r.DisplayState() != RepoDisplayBusy {
 		t.Fatal("waiting mislabeled failure")
 	}
+	r.WorkingCopyRecovery.Phase = "decision_required"
+	if r.DisplayState() != RepoDisplayAttention || repoIconState(r) != IconError {
+		t.Fatal("decision rendered as endless spinner")
+	}
 	r.Connectivity = contract.ConnOffline
 	if r.DisplayState() != RepoDisplayOffline || repoIconState(r) != IconOffline {
 		t.Fatal("server outage hidden")

@@ -1,5 +1,13 @@
 // GUI presentation catalogue. Keep keys and named arguments aligned across languages.
 export default {
+  "progress.localRecovery.decision_required": "Le rapprochement nécessite une décision sur les fichiers conservés",
+  "retained.help": "FileES a conservé les fichiers locaux. Ils n’ont été ni supprimés ni republiés. Réessayer ne résout pas les différences ; ne supprimez pas manuellement les métadonnées du dossier.",
+  "retained.list": "Fichiers conservés ({count})",
+  "retained.remote_deleted": "Le chemin est absent de la révision vérifiée du serveur.",
+  "retained.remote_changed": "La version du serveur diffère du fichier conservé.",
+  "retained.unverified": "Le fichier n’a pas pu être vérifié ; son contenu reste protégé.",
+  "retained.lastKnown": "Dernier résultat connu ; l’état actuel doit être confirmé.",
+  "retained.more": "Encore {count} fichiers ne figurent pas dans cet aperçu.",
   "queue.changeStorm": "Modifications massives en cours — synchronisation du dossier suspendue. Elle reprendra automatiquement après stabilisation.",
   "repoAction.convert_folder.label": "Convertir en dossier virtuel…",
   "repoAction.convert_folder.description": "Garder les données ignorées localement et remplacer les fichiers du dépôt par des espaces réservés.",

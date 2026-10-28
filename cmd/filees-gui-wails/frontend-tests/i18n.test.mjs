@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import "./conversion.test.mjs";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import {retainedRecovery} from "../frontend/retained-recovery.js";
 import { runInNewContext } from "node:vm";
 import { promptDetailText } from "../frontend/prompt-details.js";
 import { publicShareURL } from "../frontend/public-share-link.js";
@@ -357,7 +358,7 @@ test("main repository row retains capabilities, identity and raw diagnostics acr
   let locale = "en";
   const escapeHTML = value => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
   const render = runInNewContext(`${extract("repoAction")}\n${extract("repoProblemLine")}\n${extract("renderRepo")}\n${extract("serverHealthPresentation")}\n({renderRepo,serverHealthPresentation})`, {
-    queuePreparing, queuedChangesLine, anchorRuntimeMarkup, dateTime:String, t: (key, args) => translate(catalogues, locale, key, args), escapeHTML,
+    retainedRecovery, queuePreparing, queuedChangesLine, anchorRuntimeMarkup, dateTime:String, t: (key, args) => translate(catalogues, locale, key, args), escapeHTML,
     repoSection: () => "active", readRepoView: () => ({}), drawerPicker: () => "",
     repoIcons: {}, localizedStates: new Set(["active"]), bytes: String, renderUnportable: () => "", importProgressLine, reconcileProgressLine,
   });

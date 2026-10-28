@@ -1,5 +1,13 @@
 // GUI presentation catalogue. Keep keys and named arguments aligned across languages.
 export default {
+  "progress.localRecovery.decision_required": "Reconciliation needs a decision about retained files",
+  "retained.help": "FileES retained local files. They were neither removed nor republished. Retrying alone cannot resolve the differences; do not manually remove folder metadata.",
+  "retained.list": "Retained files ({count})",
+  "retained.remote_deleted": "The path is absent from the checked server revision.",
+  "retained.remote_changed": "The server version differs from the retained file.",
+  "retained.unverified": "The file could not be verified; its contents remain protected.",
+  "retained.lastKnown": "Last known result; the current state needs confirmation.",
+  "retained.more": "Another {count} files are not shown in this preview.",
   "queue.changeStorm": "Mass changes in progress — folder synchronization paused. It will resume automatically once changes settle.",
   "repoAction.convert_folder.label": "Convert to a virtual folder…",
   "repoAction.convert_folder.description": "Keep ignored data locally and replace repository files with on-demand placeholders.",

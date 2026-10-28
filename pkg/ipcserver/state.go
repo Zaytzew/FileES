@@ -767,6 +767,7 @@ func (rs *RepoState) Snapshot() contract.RepoStatus {
 	var workingCopyRecovery *contract.WorkingCopyRecoveryStatus
 	if rs.workingCopyRecovery != nil {
 		copy := *rs.workingCopyRecovery
+		copy.Retained = append([]contract.WorkingCopyRetainedFile(nil), rs.workingCopyRecovery.Retained...)
 		workingCopyRecovery = &copy
 	}
 	if rs.reconcileProgress != nil {

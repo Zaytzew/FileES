@@ -1,4 +1,5 @@
 import test from "node:test";
+import {retainedRecovery} from "../frontend/retained-recovery.js";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {runInNewContext} from "node:vm";
@@ -39,7 +40,7 @@ test("pause uses the shared header control with a red signal in both states", ()
 test("folder row switches pause/resume and distinguishes draining from paused", () => {
  const source=readFileSync(new URL("../frontend/app.js",import.meta.url),"utf8");
  const render=source.slice(source.indexOf("function renderRepo(repo)"),source.indexOf("\nconst expandedIdleGroups",source.indexOf("function renderRepo(repo)")));
- const ctx={t:key=>key,escapeHTML:String,bytes:String,localizedStates:new Set(["active","paused"]),
+ const ctx={retainedRecovery,t:key=>key,escapeHTML:String,bytes:String,localizedStates:new Set(["active","paused"]),
   repoAction:(kind,label)=>`<button data-action="${kind}">${label}</button>`,repoIcons:{},
   reconcileProgressLine:()=>"",queuedChangesLine:()=>"",queuePreparing:()=>false,
   repoProblemLine:()=>"",repoSection:()=>"owned",readRepoView:()=>({}),drawerPicker:()=>"",renderUnportable:()=>""};

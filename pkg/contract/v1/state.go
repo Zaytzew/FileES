@@ -53,8 +53,17 @@ const (
 // WorkingCopyRecoveryStatus describes a local unfinished SVN operation,
 // independently of pending uploads and repository HEAD. No guessed counters.
 type WorkingCopyRecoveryStatus struct {
-	Phase  string `json:"phase"` // running | waiting | blocked
+	Phase  string `json:"phase"` // running | waiting | blocked | decision_required
 	Detail string `json:"detail,omitempty"`
+	// A bounded diagnostic inventory, not a resolution plan or deletion consent.
+	Revision      int64                     `json:"revision,omitempty"`
+	RetainedTotal int                       `json:"retained_total,omitempty"`
+	Retained      []WorkingCopyRetainedFile `json:"retained,omitempty"`
+}
+
+type WorkingCopyRetainedFile struct {
+	Path   string `json:"path"`
+	Reason string `json:"reason"` // remote_deleted | remote_changed | unverified
 }
 
 type RepoStatus struct {

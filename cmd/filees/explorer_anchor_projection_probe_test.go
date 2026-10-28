@@ -628,9 +628,26 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 				if err == nil || !commit.HasPendingWorkingCopyRecovery(point) {
 					t.Fatal("unsafe local object accepted", scenario, err)
 				}
-				cause := map[string]string{"local-dirty": "local file is dirty", "local-no-proof": "matching delivery provenance", "local-edited-clean": "retained bytes differ", "local-remote-removed": "differs from the current server entry", "local-remote-changed": "retained bytes differ"}[scenario]
+				cause := map[string]string{"local-dirty": "local file is dirty", "local-no-proof": "matching delivery provenance"}[scenario]
 				if cause != "" && !strings.Contains(err.Error(), cause) {
 					t.Fatal("unrelated failure, not the expected safety refusal", scenario, err)
+				}
+				if scenario == "local-remote-removed" || scenario == "local-remote-changed" || scenario == "local-edited-clean" {
+					var decision *client.ProjectionConflictError
+					if !errors.As(err, &decision) || recoveryPhase != "decision_required" || len(decision.Files) != 1 || decision.Files[0].Path != rel {
+						t.Fatal("typed decision missing", err, recoveryPhase)
+					}
+					reason := client.ProjectionRemoteChanged
+					if scenario == "local-remote-removed" {
+						reason = client.ProjectionRemoteDeleted
+					}
+					if decision.Files[0].Reason != reason {
+						t.Fatal(decision.Files)
+					}
+					_, retryErr := service.RecoverWorkingCopy(ctx, point)
+					if !errors.As(retryErr, &decision) || !commit.HasPendingWorkingCopyRecovery(point) {
+						t.Fatal("retry bypassed decision", retryErr)
+					}
 				}
 				got, readErr := os.ReadFile(filepath.Join(point, rel))
 				want := firstData

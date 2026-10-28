@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 
@@ -16,7 +17,8 @@ const workingCopyRecoveryName = "working-copy-recovery.json"
 var ErrWorkingCopyRecoveryPending = errors.New("unfinished local SVN operation is awaiting recovery")
 
 func IsWorkingCopyRecoveryWaiting(err error) bool {
-	return errors.Is(err, ErrWorkingCopyRecoveryPending) || errors.Is(err, ErrLocalStatusBusy) || errors.Is(err, client.ErrPullPaused)
+	var decision *client.ProjectionConflictError
+	return errors.As(err, &decision) || errors.Is(err, ErrWorkingCopyRecoveryPending) || errors.Is(err, ErrLocalStatusBusy) || errors.Is(err, client.ErrPullPaused)
 }
 
 func (s *Service) EnterPull(ctx context.Context) (context.Context, func(), error) {
@@ -40,11 +42,15 @@ func (s *Service) setWorkingCopyRecovery(wc, phase string, cause error) error {
 	if cause != nil {
 		status.Detail = cause.Error()
 	}
-	marker := struct {
-		Schema string `json:"schema"`
-		Root   string `json:"root"`
-		*contract.WorkingCopyRecoveryStatus
-	}{"filees.working-copy-recovery/v1", wc, status}
+	var decision *client.ProjectionConflictError
+	if errors.As(cause, &decision) {
+		status.Phase, status.Detail = "decision_required", ""
+		status.Revision, status.RetainedTotal = decision.Revision, len(decision.Files)
+		for _, file := range decision.Files[:min(len(decision.Files), 256)] {
+			status.Retained = append(status.Retained, contract.WorkingCopyRetainedFile{Path: file.Path, Reason: file.Reason})
+		}
+	}
+	marker := workingCopyRecoveryMarker{"filees.working-copy-recovery/v1", wc, status}
 	raw, err := json.Marshal(marker)
 	if err == nil {
 		err = atomicWriteStringInExistingDir(workingCopyRecoveryPath(wc), string(raw))
@@ -56,6 +62,36 @@ func (s *Service) setWorkingCopyRecovery(wc, phase string, cause error) error {
 		s.OnWorkingCopyRecovery(status)
 	}
 	return err
+}
+
+type workingCopyRecoveryMarker struct {
+	Schema string `json:"schema"`
+	Root   string `json:"root"`
+	*contract.WorkingCopyRecoveryStatus
+}
+
+// This hint only avoids replaying SVN while the SAME projection is blocked.
+// It never clears a fence or authorizes filesystem changes. Corrupt/foreign
+// markers fall back to the conservative normal recovery path.
+func hasRetainedDecision(wc string) bool {
+	return readRetainedDecision(wc) != nil
+}
+
+func readRetainedDecision(wc string) *contract.WorkingCopyRecoveryStatus {
+	f, err := os.Open(workingCopyRecoveryPath(wc))
+	if err != nil {
+		return nil
+	}
+	defer f.Close()
+	var marker workingCopyRecoveryMarker
+	if json.NewDecoder(io.LimitReader(f, 256<<10)).Decode(&marker) != nil {
+		return nil
+	}
+	if marker.Schema != "filees.working-copy-recovery/v1" || marker.Root != wc ||
+		marker.WorkingCopyRecoveryStatus == nil || marker.Phase != "decision_required" || marker.RetainedTotal <= 0 {
+		return nil
+	}
+	return marker.WorkingCopyRecoveryStatus
 }
 
 // DeferWorkingCopyRecovery keeps paused startup work ahead of publication and
@@ -101,6 +137,32 @@ func (s *Service) ReceiveWorkingCopy(ctx context.Context, wc string) (string, er
 func (s *Service) recoverWorkingCopy(ctx context.Context, wc string) (out string, resultErr error) {
 	if HasUnresolvedCommit(wc) || HasPendingLocalTransaction(wc) {
 		return "", ErrWorkingCopyRecoveryPending
+	}
+	if prior := readRetainedDecision(wc); prior != nil {
+		// Recheck under this writer, without another cleanup/update or a flash
+		// of fictitious "running" progress. New server files are never discarded.
+		if projection, ok := s.Cli.(client.LocalProjectionCompleter); ok {
+			if err := projection.CompleteWorkingCopyProjection(ctx, wc); err != nil {
+				var decision *client.ProjectionConflictError
+				if errors.As(err, &decision) {
+					return "", errors.Join(err, s.setWorkingCopyRecovery(wc, "decision_required", err))
+				}
+				phase := "blocked"
+				if ctx.Err() != nil || IsWorkingCopyRecoveryWaiting(err) || client.IsNetworkError(err) {
+					phase = "waiting"
+				}
+				// An unsuccessful observation does not erase the last confirmed inventory
+				// or turn it back into a replayable SVN operation after restart.
+				prior.Phase, prior.Detail = phase, err.Error()
+				s.workingRecoveryRequired.Store(true)
+				if s.OnWorkingCopyRecovery != nil {
+					s.OnWorkingCopyRecovery(prior)
+				}
+				return "", err
+			}
+		}
+		// A successful projection check is not completion: SVN and the final
+		// projection must still finish before clearing the durable fence below.
 	}
 	if err := s.setWorkingCopyRecovery(wc, "running", nil); err != nil {
 		return "", err

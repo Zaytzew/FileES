@@ -1,5 +1,13 @@
 // GUI presentation catalogue. Keep keys and named arguments aligned across languages.
 export default {
+  "progress.localRecovery.decision_required": "La conciliación requiere decidir sobre los archivos conservados",
+  "retained.help": "FileES conservó archivos locales. No se eliminaron ni se volvieron a publicar. Reintentar no resuelve las diferencias; no elimines manualmente los metadatos de la carpeta.",
+  "retained.list": "Archivos conservados ({count})",
+  "retained.remote_deleted": "La ruta no existe en la revisión comprobada del servidor.",
+  "retained.remote_changed": "La versión del servidor difiere del archivo conservado.",
+  "retained.unverified": "No se pudo verificar el archivo; su contenido sigue protegido.",
+  "retained.lastKnown": "Último resultado conocido; hay que confirmar el estado actual.",
+  "retained.more": "Otros {count} archivos no aparecen en esta vista previa.",
   "queue.changeStorm": "Cambios masivos en curso — sincronización de la carpeta en pausa. Se reanudará automáticamente cuando los cambios se estabilicen.",
   "repoAction.convert_folder.label": "Convertir en carpeta virtual…",
   "repoAction.convert_folder.description": "Conservar los datos ignorados localmente y sustituir los archivos del repositorio por marcadores.",

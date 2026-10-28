@@ -3,6 +3,7 @@ package commit
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -11,6 +12,102 @@ import (
 	contract "filees/pkg/contract/v1"
 	"filees/pkg/runtime"
 )
+
+func TestRetainedDecisionSurvivesRestartWithoutRepeatingSVNUpdate(t *testing.T) {
+	wc := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wc, ".filees", "state"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	decision := client.NewProjectionConflict(54, []client.ProjectionConflict{
+		{Path: "Camera/one.jpg", Reason: client.ProjectionRemoteDeleted},
+		{Path: "Camera/two.jpg", Reason: client.ProjectionRemoteChanged},
+	})
+	var problem error = decision
+	c := &projectionCompletionClient{revisionClient: &revisionClient{}, complete: func() error { return problem }}
+	var statuses []string
+	var last *contract.WorkingCopyRecoveryStatus
+	start := func() *Service {
+		s := &Service{Cli: c, Anchor: true, OnWorkingCopyRecovery: func(p *contract.WorkingCopyRecoveryStatus) {
+			last = p
+			if p != nil {
+				statuses = append(statuses, p.Phase)
+			}
+		}}
+		s.BindWorkingCopy("repo", wc)
+		return s
+	}
+	s := start()
+	if _, err := s.RecoverWorkingCopy(t.Context(), wc); !IsWorkingCopyRecoveryWaiting(err) {
+		t.Fatal(err)
+	}
+	if last == nil || last.Phase != "decision_required" || last.Revision != 54 || last.RetainedTotal != 2 || len(last.Retained) != 2 || last.Detail != "" {
+		t.Fatal(last)
+	}
+	beforeCleanup, beforeUpdate := c.cleanupCalls, c.update
+	statuses = nil
+	s = start()
+	for i := 0; i < 3; i++ {
+		if _, err := s.RecoverWorkingCopy(t.Context(), wc); !IsWorkingCopyRecoveryWaiting(err) {
+			t.Fatal(err)
+		}
+	}
+	if c.cleanupCalls != beforeCleanup || c.update != beforeUpdate || len(statuses) != 3 {
+		t.Fatal("replayed SVN while awaiting the same decision", statuses, c.cleanupCalls, c.update)
+	}
+	for _, phase := range statuses {
+		if phase != "decision_required" {
+			t.Fatal("fictitious running progress", statuses)
+		}
+	}
+	problem = errors.New("fixture inspection unavailable")
+	if _, err := s.RecoverWorkingCopy(t.Context(), wc); err == nil || !hasRetainedDecision(wc) || last.Phase != "blocked" || len(last.Retained) != 2 {
+		t.Fatal("failed observation erased decision", err, last)
+	}
+	if c.cleanupCalls != beforeCleanup || c.update != beforeUpdate {
+		t.Fatal("replayed SVN after failed observation")
+	}
+	if err := s.tryCommitMode(t.Context(), wc, true); !errors.Is(err, ErrWorkingCopyRecoveryPending) {
+		t.Fatal("publication crossed fence", err)
+	}
+	// A fresh projection success is only a prerequisite, not an ACK of recovery.
+	problem = nil
+	c.updateErr = errors.New("fixture update failed")
+	if _, err := s.RecoverWorkingCopy(t.Context(), wc); err == nil || !HasPendingWorkingCopyRecovery(wc) {
+		t.Fatal(err)
+	}
+	c.updateErr = nil
+	if _, err := s.RecoverWorkingCopy(t.Context(), wc); err != nil || HasPendingWorkingCopyRecovery(wc) || last != nil {
+		t.Fatal(err, last)
+	}
+}
+
+func TestRetainedDecisionInventoryIsBoundedAndNotInferredFromText(t *testing.T) {
+	wc := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(wc, ".filees", "state"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var last *contract.WorkingCopyRecoveryStatus
+	s := &Service{OnWorkingCopyRecovery: func(p *contract.WorkingCopyRecoveryStatus) { last = p }}
+	var files []client.ProjectionConflict
+	for i := 0; i < 300; i++ {
+		files = append(files, client.ProjectionConflict{Path: fmt.Sprintf("file-%03d", i), Reason: client.ProjectionUnverified})
+	}
+	if err := s.setWorkingCopyRecovery(wc, "blocked", client.NewProjectionConflict(54, files)); err != nil {
+		t.Fatal(err)
+	}
+	if last.RetainedTotal != 300 || len(last.Retained) != 256 || !hasRetainedDecision(wc) {
+		t.Fatal(last)
+	}
+	if err := s.setWorkingCopyRecovery(wc, "blocked", errors.New("local reconciliation needs a decision")); err != nil {
+		t.Fatal(err)
+	}
+	if last.Phase != "blocked" || len(last.Retained) != 0 || hasRetainedDecision(wc) {
+		t.Fatal(last)
+	}
+	if IsWorkingCopyRecoveryWaiting(errors.New("retained local file differs")) {
+		t.Fatal("parsed error text")
+	}
+}
 
 func TestDeferredPausedRecoveryRunsBeforeUnchangedHead(t *testing.T) {
 	wc := t.TempDir()

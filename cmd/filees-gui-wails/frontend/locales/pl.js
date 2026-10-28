@@ -1,5 +1,13 @@
 // GUI presentation catalogue. Keep keys and named arguments aligned across languages.
 export default {
+  "progress.localRecovery.decision_required": "Uzgodnienie wymaga decyzji o zachowanych plikach",
+  "retained.help": "FileES zachował lokalne pliki. Nie zostały usunięte ani ponownie opublikowane. Samo ponowienie nie rozstrzyga różnic; nie usuwaj ręcznie metadanych folderu.",
+  "retained.list": "Zachowane pliki ({count})",
+  "retained.remote_deleted": "Ścieżki nie ma w sprawdzonej wersji na serwerze.",
+  "retained.remote_changed": "Wersja serwerowa różni się od zachowanego pliku.",
+  "retained.unverified": "Nie potwierdzono zgodności pliku; jego zawartość pozostaje chroniona.",
+  "retained.lastKnown": "Ostatni zapamiętany wynik; bieżący stan wymaga ponownego potwierdzenia.",
+  "retained.more": "Jeszcze {count} plików poza tym podglądem.",
   "queue.changeStorm": "Masowe zmiany w toku — synchronizacja folderu wstrzymana. Wznowi się automatycznie po uspokojeniu zmian.",
   "repoAction.convert_folder.label": "Konwertuj na folder wirtualny…",
   "repoAction.convert_folder.description": "Zachowaj ignorowane dane lokalnie, a pliki repozytorium zastąp pobieranymi na żądanie.",

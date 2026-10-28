@@ -70,6 +70,7 @@ func (m *anchorManager) reconcileSVNProjectionLocals(ctx context.Context, repo c
 		return err
 	}
 	var locals []anchorRemoteNode
+	var conflicts []client.ProjectionConflict
 	for _, node := range hints.Nodes {
 		if node.Kind != "file" {
 			continue
@@ -87,11 +88,15 @@ func (m *anchorManager) reconcileSVNProjectionLocals(ctx context.Context, repo c
 			continue
 		}
 		if e = anchorProjectionLocalProof(record, node, state); e != nil {
-			return e
+			conflicts = append(conflicts, client.ProjectionConflict{Path: node.Path, Reason: client.ProjectionUnverified})
+			continue
 		}
 		locals = append(locals, node)
 	}
 	if len(locals) == 0 {
+		if len(conflicts) > 0 {
+			return client.NewProjectionConflict(0, conflicts)
+		}
 		return nil
 	}
 	svn, err := m.svn(record.ServerID)
@@ -126,8 +131,9 @@ func (m *anchorManager) reconcileSVNProjectionLocals(ctx context.Context, repo c
 	}
 	for _, node := range locals {
 		target, exists := wanted[node.Path]
-		if !exists || target.Kind != "file" || target.Size != node.Size {
-			return errors.New("SVN recovery: retained local file differs from the current server entry; bytes retained")
+		if reason := anchorProjectionDifference(node, target, exists); reason != "" {
+			conflicts = append(conflicts, client.ProjectionConflict{Path: node.Path, Reason: reason})
+			continue
 		}
 		if err = m.anchorFetchAuthority(record); err != nil {
 			return err
@@ -145,10 +151,28 @@ func (m *anchorManager) reconcileSVNProjectionLocals(ctx context.Context, repo c
 		}
 		closeAnchorReleaseGuards(guards)
 		if err != nil {
+			var decision *client.ProjectionConflictError
+			if errors.As(err, &decision) {
+				conflicts = append(conflicts, decision.Files...)
+				continue
+			}
 			return err
 		}
 	}
+	if len(conflicts) > 0 {
+		return client.NewProjectionConflict(revision, conflicts)
+	}
 	return ctx.Err()
+}
+
+func anchorProjectionDifference(local, remote anchorRemoteNode, exists bool) string {
+	if !exists {
+		return client.ProjectionRemoteDeleted
+	}
+	if remote.Kind != "file" || remote.Size != local.Size {
+		return client.ProjectionRemoteChanged
+	}
+	return "" // Equal size is NOT a byte proof; caller still verifies SVN BASE.
 }
 
 func (m *anchorManager) reconcileSVNProjectionLocal(ctx context.Context, record localrepo.Record, node anchorRemoteNode, svn anchorProjectionLocalClient, revision int64, uuid string) error {
@@ -157,7 +181,7 @@ func (m *anchorManager) reconcileSVNProjectionLocal(ctx context.Context, record 
 		return err
 	}
 	if err = anchorProjectionLocalProof(record, node, before); err != nil {
-		return err
+		return client.NewProjectionConflict(revision, []client.ProjectionConflict{{Path: node.Path, Reason: client.ProjectionUnverified}})
 	}
 	rows, err := svn.Status(ctx, record.LocalPath, []string{node.Path})
 	if err != nil {
@@ -181,7 +205,7 @@ func (m *anchorManager) reconcileSVNProjectionLocal(ctx context.Context, record 
 		}
 		clean, local := anchorSVNLocalState(row)
 		if !clean || !local {
-			return errors.New("SVN recovery: retained file has local changes; bytes retained")
+			return client.NewProjectionConflict(revision, []client.ProjectionConflict{{Path: node.Path, Reason: client.ProjectionUnverified}})
 		}
 		tracked = true
 	}
@@ -245,6 +269,9 @@ func (m *anchorManager) verifySVNProjectionLocalBytes(ctx context.Context, recor
 		return errors.New("SVN recovery: retained object binding changed")
 	}
 	if err = verifyAnchorDeleteContents(ctx, data, node.Size, checksum); err != nil {
+		if errors.Is(err, errAnchorDeleteBytesDiffer) {
+			return client.NewProjectionConflict(0, []client.ProjectionConflict{{Path: node.Path, Reason: client.ProjectionRemoteChanged}})
+		}
 		return fmt.Errorf("SVN recovery: retained bytes differ from current server BASE; publication held: %w", err)
 	}
 	return ctx.Err()

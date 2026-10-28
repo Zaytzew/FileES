@@ -313,6 +313,8 @@ func anchorDeleteVerifiedState(s anchorDeleteFileState, identity, checksum strin
 
 // Only after a complete-residency proof. The caller's retained read handle
 // excludes writes while hashing; the later callback rechecks USN and FileID.
+var errAnchorDeleteBytesDiffer = errors.New("file bytes differ from the published SVN BASE; deletion refused")
+
 func verifyAnchorDeleteContents(ctx context.Context, h windows.Handle, size int64, expected string) error {
 	var duplicate windows.Handle
 	if err := windows.DuplicateHandle(windows.CurrentProcess(), h, windows.CurrentProcess(), &duplicate, 0, false, windows.DUPLICATE_SAME_ACCESS); err != nil {
@@ -326,7 +328,7 @@ func verifyAnchorDeleteContents(ctx context.Context, h windows.Handle, size int6
 		return err
 	}
 	if n != size || hex.EncodeToString(sum.Sum(nil)) != expected {
-		return errors.New("file bytes differ from the published SVN BASE; deletion refused")
+		return errAnchorDeleteBytesDiffer
 	}
 	return ctx.Err()
 }

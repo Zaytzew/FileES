@@ -1,5 +1,13 @@
 // GUI presentation catalogue. Keep keys and named arguments aligned across languages.
 export default {
+  "progress.localRecovery.decision_required": "Abgleich erfordert eine Entscheidung über aufbewahrte Dateien",
+  "retained.help": "FileES hat lokale Dateien aufbewahrt. Sie wurden weder gelöscht noch erneut veröffentlicht. Erneutes Versuchen allein löst die Unterschiede nicht; Ordnermetadaten nicht manuell löschen.",
+  "retained.list": "Aufbewahrte Dateien ({count})",
+  "retained.remote_deleted": "Der Pfad fehlt in der geprüften Serverrevision.",
+  "retained.remote_changed": "Die Serverversion unterscheidet sich von der aufbewahrten Datei.",
+  "retained.unverified": "Die Datei konnte nicht verifiziert werden; ihr Inhalt bleibt geschützt.",
+  "retained.lastKnown": "Letztes bekanntes Ergebnis; der aktuelle Zustand muss bestätigt werden.",
+  "retained.more": "Weitere {count} Dateien sind in dieser Vorschau nicht enthalten.",
   "queue.changeStorm": "Viele Änderungen laufen — die Ordnersynchronisierung pausiert. Sie wird automatisch fortgesetzt, sobald die Änderungen zur Ruhe kommen.",
   "repoAction.convert_folder.label": "In einen virtuellen Ordner umwandeln…",
   "repoAction.convert_folder.description": "Ignorierte Daten lokal behalten und Repository-Dateien durch Platzhalter ersetzen.",

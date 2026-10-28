@@ -1506,6 +1506,7 @@ func currentWorkingCopyRecovery(status *contract.WorkingCopyRecoveryStatus, fres
 		return nil
 	}
 	copy := *status
+	copy.Retained = append([]contract.WorkingCopyRetainedFile(nil), status.Retained...)
 	if !fresh {
 		copy.Phase = "waiting"
 	}

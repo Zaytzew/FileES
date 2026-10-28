@@ -34,7 +34,8 @@ export function queueSummary(snapshot, t, bytes) {
   if (preparing) return {value: "…", note: t("summary.loading")};
   const attention = repos.some(repo => repo.pending_files > 0 && repo.display_state === "attention");
   const recoveries = repos.map(repo => repo.working_copy_recovery).filter(Boolean);
-  const recovery = recoveries.some(p => p.phase === "blocked") ? "blocked"
+  const recovery = recoveries.some(p => p.phase === "decision_required") ? "decision_required"
+    : recoveries.some(p => p.phase === "blocked") ? "blocked"
     : recoveries.some(p => p.phase === "running") ? "running" : "waiting";
   const amount = pending ? t("summary.pendingBytes", {size: bytes(size)}) : "";
   const note = cached ? "summary.lastKnown" : attention ? "queue.attention"

@@ -676,7 +676,7 @@ func (r RepoViewModel) DisplayState() RepoDisplayState {
 		if r.State == contract.StateOffline || r.Connectivity == contract.ConnOffline {
 			return RepoDisplayOffline
 		}
-		if r.WorkingCopyRecovery.Phase == "blocked" || r.Conflicts > 0 || r.CommitRecoveryRequired || r.Pending.RenameUncertain > 0 || r.State == contract.StateDegraded || r.State == contract.StateInteractionRequired {
+		if r.WorkingCopyRecovery.Phase == "blocked" || r.WorkingCopyRecovery.Phase == "decision_required" || r.Conflicts > 0 || r.CommitRecoveryRequired || r.Pending.RenameUncertain > 0 || r.State == contract.StateDegraded || r.State == contract.StateInteractionRequired {
 			return RepoDisplayAttention
 		}
 		return RepoDisplayBusy
@@ -771,7 +771,7 @@ func repoIconState(r RepoViewModel) IconState {
 		if r.State == contract.StateOffline || r.Connectivity == contract.ConnOffline {
 			return IconOffline
 		}
-		if r.WorkingCopyRecovery.Phase == "blocked" || r.Conflicts > 0 || r.CommitRecoveryRequired || r.Pending.RenameUncertain > 0 || r.State == contract.StateDegraded || r.State == contract.StateInteractionRequired {
+		if r.WorkingCopyRecovery.Phase == "blocked" || r.WorkingCopyRecovery.Phase == "decision_required" || r.Conflicts > 0 || r.CommitRecoveryRequired || r.Pending.RenameUncertain > 0 || r.State == contract.StateDegraded || r.State == contract.StateInteractionRequired {
 			return IconError
 		}
 		return IconBusy

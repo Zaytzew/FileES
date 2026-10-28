@@ -14,6 +14,7 @@ import { updateDownloadLine } from "./update-download.js";
 import { storageCapacityMarkup } from "./storage-capacity.js";
 import { localAllocationMarkup } from "./local-allocation.js";
 import { importProgressLine, reconcileProgressLine } from "./import-progress.js";
+import { retainedRecovery } from "./retained-recovery.js";
 import { filterRepositories, searchText } from "./repository-search.js";
 import { queuePreparing, queuedChangesLine, queueSummary } from "./queue-state.js";
 import { anchorRuntimeMarkup } from "./anchor-runtime.js";
@@ -701,6 +702,7 @@ function renderRepo(repo) {
     <div class="repo-tools">${settings}${actions}</div>
     <div class="repo-meta repo-size"><small>${escapeHTML(t("repo.size"))}</small><span>${escapeHTML(size)}</span></div>
     ${renderUnportable(repo)}
+    ${retainedRecovery(repo, t, escapeHTML)}
     ${repo.intent_resolution_required ? `<div class="intent-folder-warning"><strong>${escapeHTML(t("intent.required"))}</strong><button type="button" data-action="resolve_intents">${escapeHTML(t("intent.resolve"))}</button></div>` : ""}
     ${recoveryRequired ? `<div class="intent-folder-warning"><div><strong>${escapeHTML(t("commitRecovery.required"))}</strong><p>${escapeHTML(t("commitRecovery.help"))}</p></div><button type="button" data-action="resolve_commit_recovery">${escapeHTML(t("commitRecovery.resolve"))}</button></div>` : ""}
     ${anchorDamage ? `<div class="intent-folder-warning"><div><strong>${escapeHTML(t("anchorDamage.title", {count: anchorDamage}))}</strong><p>${escapeHTML(t("anchorDamage.help"))}</p></div><button type="button" data-action="repair_anchor">${escapeHTML(t("anchorDamage.repair"))}</button></div>` : ""}

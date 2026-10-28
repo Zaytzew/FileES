@@ -11,6 +11,27 @@ import (
 	"filees/pkg/localrepo"
 )
 
+func TestAnchorProjectionDifferenceDoesNotInferContentEquality(t *testing.T) {
+	local := anchorRemoteNode{HistoryTreeNode: client.HistoryTreeNode{Path: "Camera/a", Kind: "file", Size: 4}}
+	if anchorProjectionDifference(local, anchorRemoteNode{}, false) != client.ProjectionRemoteDeleted {
+		t.Fatal("missing path not classified")
+	}
+	remote := local
+	remote.Size = 5
+	if anchorProjectionDifference(local, remote, true) != client.ProjectionRemoteChanged {
+		t.Fatal("changed size not classified")
+	}
+	remote.Size = 4
+	remote.Kind = "dir"
+	if anchorProjectionDifference(local, remote, true) != client.ProjectionRemoteChanged {
+		t.Fatal("changed kind not classified")
+	}
+	remote.Kind = "file"
+	if anchorProjectionDifference(local, remote, true) != "" {
+		t.Fatal("equal size needs later BASE verification")
+	}
+}
+
 func TestAnchorProjectionLocalRequiresBoundDeliveryAndCompleteState(t *testing.T) {
 	record := localrepo.Record{LocalPath: t.TempDir(), RepoURL: "svn+ssh://fixture/repo"}
 	id, _ := anchorRemoteIdentity("folder/a", 3, 4)

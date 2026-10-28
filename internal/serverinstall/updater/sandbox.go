@@ -12,9 +12,10 @@ import (
 )
 
 type unveilSpec struct {
-	Label string
-	Path  string
-	Perms string
+	Label     string
+	Path      string
+	Perms     string
+	ExactPath bool // missing recovery paths fail closed; never grant an ancestor
 }
 
 const filePromises = "stdio rpath wpath cpath fattr"
@@ -148,7 +149,11 @@ func (b *unveilBuilder) specs() []unveilSpec {
 func resolveAndMergeSpecs(specs []unveilSpec) []unveilSpec {
 	b := newUnveilBuilder()
 	for _, s := range specs {
-		b.add(s.Label, nearestExistingPath(s.Path), s.Perms)
+		path := s.Path
+		if !s.ExactPath {
+			path = nearestExistingPath(path)
+		}
+		b.add(s.Label, path, s.Perms)
 	}
 	return b.specs()
 }

@@ -21,6 +21,7 @@ func TestObservationEpochMutationCrashAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer a.file.Close()
 	dirty := stamp(false)
 	if dirty == legacy {
 		t.Fatal("admission did not invalidate")
@@ -29,6 +30,7 @@ func TestObservationEpochMutationCrashAndRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer b.file.Close()
 	if stamp(false) == dirty {
 		t.Fatal("second writer hidden")
 	}
@@ -78,7 +80,7 @@ func TestObservationEpochFailurePreservesWriter(t *testing.T) {
 	if err := g.finishWriter(writer); err == nil {
 		t.Fatal("invalid acknowledgement accepted")
 	}
-	if _, err := os.Stat(writer); err != nil {
+	if _, err := os.Stat(writer.path); err != nil {
 		t.Fatal("lost recovery evidence", err)
 	}
 	if _, _, err := g.ObservationStamp(); err == nil {

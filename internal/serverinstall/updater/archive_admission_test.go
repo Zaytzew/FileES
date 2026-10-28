@@ -39,6 +39,38 @@ func archiveInstallerFixture(t *testing.T) (*Runner, archiveInstallPaths) {
 	return r, p
 }
 
+func TestArchiveWriterRecoveryUnveilDoesNotWidenLegacyRoot(t *testing.T) {
+	r, p := archiveInstallerFixture(t)
+	check := func(want int) {
+		t.Helper()
+		specs, err := r.archiveInstallUnveils()
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := 0
+		for _, s := range resolveAndMergeSpecs(specs) {
+			if s.Path == p.Activation.Root && s.Perms != "r" {
+				// The legacy lock inode must exist to keep its own rw scope.
+				t.Fatalf("write permissions widened to activation root: %+v", s)
+			}
+			if s.Label == "archive-writer-recovery" {
+				count++
+			}
+		}
+		if count != want {
+			t.Fatal(count, want)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(p.Activation.Root, ".capacity-writers.lock"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	check(0)
+	if err := (storagewatch.Gate{Root: p.Activation.Root}).Prepare(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	check(2)
+}
+
 func TestArchiveInstallRefusesEveryCanonicalState(t *testing.T) {
 	for _, policy := range []string{`{"state":"preparing"}`, `{"state":"freezing"}`, `{"state":"archived"}`, `{"state":"releasing"}`, `{"state":"released"}`, `{"state":"future"}`, `false`} {
 		t.Run(policy, func(t *testing.T) {

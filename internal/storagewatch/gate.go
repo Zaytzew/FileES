@@ -153,6 +153,7 @@ func (g Gate) WithWriter(ctx context.Context, run func() error) error {
 		}
 		// Deliberately not deferred: panic/exit/SIGKILL must leave the durable
 		// marker. The parent fd alone does not fence an orphan SVN child.
+		defer writer.file.Close() // close only; never acknowledge in a defer
 		result := run()
 		return errors.Join(result, g.finishWriter(writer))
 	})

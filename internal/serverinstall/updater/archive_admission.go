@@ -286,6 +286,22 @@ func (r *Runner) archiveInstallUnveils() ([]unveilSpec, error) {
 		specs = append(specs,
 			unveilSpec{Label: "archive-admission", Path: p.Activation.Root, Perms: "r"},
 			unveilSpec{Label: "archive-writer-lease", Path: filepath.Join(p.Activation.Root, ".capacity-writers.lock"), Perms: "rw"})
+		// Never let nearestExistingPath promote these permissions to the root.
+		// Missing legacy directories contain no receipts to retire.
+		for _, name := range []string{"capacity-active-writers", "state-observation"} {
+			path := filepath.Join(p.Activation.Root, name)
+			info, err := os.Lstat(path)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if !info.IsDir() || info.Mode()&os.ModeSymlink != 0 || info.Mode().Perm()&0077 != 0 {
+				return nil, fmt.Errorf("unsafe writer recovery directory %s", path)
+			}
+			specs = append(specs, unveilSpec{Label: "archive-writer-recovery", Path: path, Perms: "rwc", ExactPath: true})
+		}
 	}
 	if p.Activation.ServiceWC != "" {
 		specs = append(specs, unveilSpec{Label: "archive-authority", Path: p.Activation.ServiceWC, Perms: "r"})

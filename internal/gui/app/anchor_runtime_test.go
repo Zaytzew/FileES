@@ -52,3 +52,22 @@ func TestAnchorPreparationCannotHideRequiredUserAction(t *testing.T) {
 		}
 	}
 }
+
+func TestFailedAnchorIsVisibleWhilePausedRecoveryWaits(t *testing.T) {
+	for _, paused := range []bool{false, true} {
+		r := RepoViewModel{Attached: true, State: contract.StateActive, Connectivity: contract.ConnOnline,
+			AnchorRuntime:       &contract.AnchorRuntimeStatus{Phase: "failed", Detail: "seed tree too large"},
+			WorkingCopyRecovery: &contract.WorkingCopyRecoveryStatus{Phase: "waiting"}}
+		r.SyncPause.Paused = paused
+		if r.DisplayState() != RepoDisplayAttention || repoIconState(r) != IconError {
+			t.Fatalf("pause=%t masked failed provider: %s %s", paused, r.DisplayState(), repoIconState(r))
+		}
+		if (ViewModel{Connected: true}).CanFoldInactive(r) {
+			t.Fatal("failed seed hidden as idle")
+		}
+		r.AnchorRuntime.Phase = "ready"
+		if r.DisplayState() == RepoDisplayAttention {
+			t.Fatal("ready provider retained failure")
+		}
+	}
+}

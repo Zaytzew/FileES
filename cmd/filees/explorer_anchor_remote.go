@@ -14,6 +14,20 @@ import (
 
 const anchorRemotePrefix = "filees.remote/v1:"
 
+// A repository inventory is not a user-selected batch of files. Keep separate
+// bounded memory/disk budgets, shared by seed, refresh and persisted manifests.
+// The helper still receives at most 4000 placeholders per call.
+const anchorTreeNodeLimit = 250000
+const anchorTreePathBytes = 32 << 20
+const anchorTreeMetadataBytes = 128 << 20
+
+func checkAnchorTreeBudget(nodes, pathBytes int) error {
+	if nodes > anchorTreeNodeLimit || pathBytes > anchorTreePathBytes {
+		return fmt.Errorf("CFAPI tree exceeds inventory limit: entries %d/%d, path bytes %d/%d", nodes, anchorTreeNodeLimit, pathBytes, anchorTreePathBytes)
+	}
+	return nil
+}
+
 // The identity pins both revision and byte count. A fetch racing the next
 // remote tree refresh still reads exactly the entry the application opened.
 // Legacy seeds remain readable at their durable seed revision, never HEAD.
@@ -58,10 +72,17 @@ type anchorRemoteNode struct {
 
 func validateAnchorRemoteNodes(nodes []anchorRemoteNode) error {
 	seen := map[string]string{}
-	bytes := 0
+	pathBytes, identityBytes := 0, 0
+	if err := checkAnchorTreeBudget(len(nodes), 0); err != nil {
+		return err
+	}
 	for _, node := range nodes {
-		bytes += len(node.Path) + len(node.Identity)
-		if len(nodes) > anchorBatchFileLimit || bytes > 2*anchorBatchPathBytes ||
+		pathBytes += len(node.Path)
+		identityBytes += len(node.Identity)
+		if err := checkAnchorTreeBudget(len(nodes), pathBytes); err != nil {
+			return err
+		}
+		if identityBytes > 2*anchorTreePathBytes ||
 			!anchorBatchSafePath(node.Path) || (node.Kind != "dir" && node.Kind != "file") ||
 			(node.Kind == "file" && node.Size < 0) || !anchorRemoteMatches(node.Identity, node.Path) {
 			return errors.New("invalid or oversized remote tree")

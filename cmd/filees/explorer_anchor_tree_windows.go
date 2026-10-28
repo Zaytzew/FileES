@@ -126,8 +126,8 @@ func (m *anchorManager) readRemoteTree(ctx context.Context, record localrepo.Rec
 			return err
 		}
 		pathBytes += len(node.Path)
-		if len(nodes) >= anchorBatchFileLimit || pathBytes > anchorBatchPathBytes {
-			return errors.New("remote tree too large")
+		if err := checkAnchorTreeBudget(len(nodes)+1, pathBytes); err != nil {
+			return err
 		}
 		size := node.Size
 		if node.Kind == "dir" {
@@ -161,10 +161,10 @@ func loadAnchorRemoteTreeAt(record localrepo.Record, root anchorReleaseFileID, p
 		return tree, err
 	}
 	defer file.Close()
-	if info.FileSizeHigh != 0 || info.FileSizeLow > 20<<20 {
+	if info.FileSizeHigh != 0 || info.FileSizeLow > anchorTreeMetadataBytes {
 		return tree, errors.New("remote tree metadata exceeds limit")
 	}
-	decoder := json.NewDecoder(io.LimitReader(file, 20<<20))
+	decoder := json.NewDecoder(io.LimitReader(file, anchorTreeMetadataBytes))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&tree); err != nil {
 		return tree, err
@@ -190,7 +190,7 @@ func saveAnchorRemoteTreeAt(record localrepo.Record, tree anchorRemoteTree, path
 	}
 	defer closeAnchorReleaseGuards(guards)
 	raw, err := json.Marshal(tree)
-	if err != nil || len(raw) > 20<<20 {
+	if err != nil || len(raw) > anchorTreeMetadataBytes {
 		return errors.New("remote tree encoding failed or too large")
 	}
 	file, err := os.CreateTemp(filepath.Join(record.LocalPath, ".filees"), ".anchor-tree-*")

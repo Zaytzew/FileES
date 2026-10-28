@@ -665,6 +665,11 @@ func (r RepoViewModel) NeedsLocate() bool {
 // DisplayState maps protocol state to the stable vocabulary consumed by UI
 // adapters. Unknown future protocol states degrade to RepoDisplayUnknown.
 func (r RepoViewModel) DisplayState() RepoDisplayState {
+	// A paused/recovering SVN worker does not make a failed Windows provider
+	// usable. Keep this failure above the generic recovery waiting state.
+	if r.Attached && !r.ServerDeleted && r.WorkingCopyRecovery != nil && r.AnchorRuntime != nil && r.AnchorRuntime.Phase == "failed" {
+		return RepoDisplayAttention
+	}
 	if r.Attached && !r.ServerDeleted && !r.LocalCopyPreserved && r.Conversion == nil && r.SyncPause.Paused && !r.SyncPause.Draining &&
 		r.Conflicts == 0 && !r.CommitRecoveryRequired && r.Pending.RenameUncertain == 0 &&
 		r.State == contract.StateActive && r.CurrentOp == nil &&
@@ -764,6 +769,9 @@ func aggregateIcon(connected bool, repos []RepoViewModel, notices int) IconState
 }
 
 func repoIconState(r RepoViewModel) IconState {
+	if r.Attached && !r.ServerDeleted && r.WorkingCopyRecovery != nil && r.AnchorRuntime != nil && r.AnchorRuntime.Phase == "failed" {
+		return IconError
+	}
 	if r.DisplayState() == RepoDisplayPaused && r.SyncPause.Paused && !r.SyncPause.Draining {
 		return IconActive
 	}

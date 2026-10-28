@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"filees/pkg/commit"
 	"filees/pkg/ipcserver"
 	"filees/pkg/localrepo"
 )
@@ -18,12 +19,58 @@ import (
 func init() {
 	if marker := os.Getenv("FILEES_TEST_ROOT_BOUNDARY_PROCESS"); marker != "" && len(os.Args) > 1 {
 		if os.Args[1] == "info" {
+			if answer := os.Getenv("FILEES_TEST_ROOT_INFO"); answer != "" {
+				fmt.Print(answer)
+				os.Exit(0)
+			}
 			fmt.Print(`{"ok":false,"error":"sync_root_boundary","hresult":"0x80070166"}`)
 			os.Exit(1)
 		}
 		_ = os.WriteFile(marker, []byte(os.Args[1]), 0600)
 		fmt.Print(`{"ok":true}`)
 		os.Exit(0)
+	}
+}
+
+func TestAnchorPrepareReportsActualPendingRecovery(t *testing.T) {
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		want error
+	}{
+		{"working-copy-recovery.json", commit.ErrWorkingCopyRecoveryPending},
+		{commit.RemoteTreePendingName, commit.ErrRemoteTreePending},
+		{commit.RemoteFileDeletePendingName, commit.ErrRemoteFileDeletePending},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			point := t.TempDir()
+			state := filepath.Join(point, ".filees", "state")
+			if err := os.MkdirAll(state, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(state, tc.name), []byte("fixture"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			marker := filepath.Join(t.TempDir(), "mutation-attempted")
+			t.Setenv("FILEES_TEST_ROOT_BOUNDARY_PROCESS", marker)
+			t.Setenv("FILEES_TEST_ROOT_INFO", `{"ok":false,"error":"fixture_missing_registration","hresult":"0x80070178"}`)
+			m := &anchorManager{helper: exe}
+			r := localrepo.Record{LocalPath: point}
+			err := m.prepare(t.Context(), r)
+			if !errors.Is(err, tc.want) || !strings.Contains(err.Error(), "0x80070178") {
+				t.Fatal("original cause lost", err)
+			}
+			t.Setenv("FILEES_TEST_ROOT_INFO", `{"ok":true,"ours":true}`)
+			if err := m.prepare(t.Context(), r); err != nil {
+				t.Fatal("valid recovery registration refused", err)
+			}
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatal("recovery attempted registration or seed", err)
+			}
+		})
 	}
 }
 

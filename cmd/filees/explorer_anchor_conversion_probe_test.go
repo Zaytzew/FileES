@@ -100,3 +100,49 @@ func TestConversionBoundSeedNativeCFAPIWithoutHydration(t *testing.T) {
 		})
 	}
 }
+
+// Exercise the daemon's new inventory budget against Windows, not a mock helper.
+// The listing is synthetic; no user repository or document is accessed.
+func TestLargeAnchorSeedNativeCFAPIWithoutHydration(t *testing.T) {
+	helper := probeTool(t, "FILEES_CFAPI")
+	point := filepath.Join(t.TempDir(), "point")
+	if err := os.MkdirAll(filepath.Join(point, ".filees"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const files = 20005
+	reader := &conversionSeedReader{body: largeSeedListing(files), summary: client.HistoryTreeSummary{Revision: 521, Files: files}}
+	m := &anchorManager{helper: helper, newSVN: func(string) (client.Client, error) { return reader, nil }}
+	answer, err := m.call(t.Context(), "", "register", "--root", point, "--identity", "fixture\x1flarge-tree")
+	if err != nil || !answer.OK {
+		t.Fatal("fixture registration", answer, err)
+	}
+	t.Cleanup(func() {
+		if out, err := exec.Command(helper, "unregister", "--root", point).CombinedOutput(); err != nil {
+			t.Errorf("fixture unregister: %s %v", out, err)
+		}
+	})
+	r := localrepo.Record{ServerID: "fixture", RepoID: "large-tree", RepoURL: "svn+ssh://fixture/repo", LocalPath: point}
+	for pass := 0; pass < 2; pass++ {
+		if err := m.seedAt(t.Context(), r, 521); err != nil {
+			t.Fatal("seed/replay", pass, err)
+		}
+	}
+	entries, err := os.ReadDir(point)
+	if err != nil || len(entries) != files+1 {
+		t.Fatal("incomplete tree", len(entries), err)
+	}
+	for _, rel := range []string{"img000000.jpg", "img004000.jpg", "img020004.jpg"} {
+		file := filepath.Join(point, rel)
+		info, err := os.Stat(file)
+		if err != nil || !cloudfiles.IsPlaceholder(file) || !cloudfiles.RecallsOnRead(info) {
+			t.Fatal("file hydrated or not a placeholder", rel, err)
+		}
+		state, err := m.call(t.Context(), "", "file-state", "--root", point, "--rel", rel)
+		if err != nil || !state.OK || state.Local || state.OnDisk != 0 {
+			t.Fatal("unexpected local content", state, err)
+		}
+	}
+	if reader.headReads != 0 {
+		t.Fatal("seed changed revision")
+	}
+}

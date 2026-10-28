@@ -640,7 +640,7 @@ func (m *anchorManager) prepare(ctx context.Context, record localrepo.Record) er
 	}
 	if commit.HasPendingLocalMutation(record.LocalPath) {
 		if !info.OK {
-			return errors.New("release recovery requires its existing FileES registration")
+			return fmt.Errorf("local recovery requires its existing FileES registration: %w (provider: %s %s)", commit.LocalMutationPendingError(record.LocalPath), info.Error, info.HResult)
 		}
 		return nil // Reconnect only; never reseed, rename or replace pending data.
 	}
@@ -730,7 +730,7 @@ func (m *anchorManager) seedTreeAt(ctx context.Context, record localrepo.Record,
 	if summary.Revision != revision || summary.Dirs < 0 || summary.Files < 0 {
 		return errors.New("seed listing differs from the bound revision")
 	}
-	levels := map[string][]client.HistoryTreeNode{}
+	levels := map[string][]int{}
 	var validated []anchorRemoteNode
 	pathBytes := 0
 	var dirs, files int64
@@ -739,8 +739,8 @@ func (m *anchorManager) seedTreeAt(ctx context.Context, record localrepo.Record,
 			return err
 		}
 		pathBytes += len(node.Path)
-		if len(validated) >= anchorBatchFileLimit || pathBytes > anchorBatchPathBytes {
-			return errors.New("seed tree too large")
+		if err := checkAnchorTreeBudget(len(validated)+1, pathBytes); err != nil {
+			return err
 		}
 		size := node.Size
 		if node.Kind == "dir" {
@@ -757,7 +757,7 @@ func (m *anchorManager) seedTreeAt(ctx context.Context, record localrepo.Record,
 		if parent == "." {
 			parent = ""
 		}
-		levels[parent] = append(levels[parent], node)
+		levels[parent] = append(levels[parent], len(validated)-1)
 		return nil
 	}); err != nil {
 		return err
@@ -790,7 +790,8 @@ func (m *anchorManager) seedTreeAt(ctx context.Context, record localrepo.Record,
 				end = len(nodes)
 			}
 			var listing strings.Builder
-			for _, node := range nodes[start:end] {
+			for _, index := range nodes[start:end] {
+				node := validated[index]
 				kind, size := "f", node.Size
 				if node.Kind == "dir" {
 					kind, size = "d", 0

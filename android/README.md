@@ -93,11 +93,16 @@ cd android
 ./gradlew assembleDebug
 ```
 
-Two release builds share the version, versionCode and release key:
+Two release builds share the version and versionCode, not the key:
 
 - `assembleRelease` — the sideloaded APK of the signed `android` channel,
-  with in-app self-update (`tools/prepare-android-release.sh`).
-- `bundlePlay` — the Google Play AAB. Play forbids updating outside Play, so
+  with in-app self-update (`tools/prepare-android-release.sh`), signed with
+  `android-release.p12`.
+- `bundlePlay` — the Google Play AAB, signed with the upload key
+  `android-play.p12` (Play holds the app signing key; the two installs do not
+  update into each other, owner decision 2026-10-29). Both keys are looked up
+  in `$FILEES_ANDROID_HOME` or `~/.filees` with a matching `.properties`
+  file (`storePassword`, `keyAlias`, `keyPassword`). Play forbids updating outside Play, so
   this build type drops the install permission and update receiver
   (`app/src/play/AndroidManifest.xml`), turns `BuildConfig.SELF_UPDATE` off
   and names Play in About (`app/src/play/res`). Build it with

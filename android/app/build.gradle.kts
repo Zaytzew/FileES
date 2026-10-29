@@ -5,18 +5,31 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val releaseKeyDir = listOfNotNull(
-    System.getenv("FILEES_ANDROID_HOME")?.let { file(it) },
-    file("/home/acme/.filees"),
-    file("${System.getProperty("user.home")}/.filees"),
-).firstOrNull { file("$it/android-release.p12").isFile } ?: file("${System.getProperty("user.home")}/.filees")
-val releaseKeystore = file("$releaseKeyDir/android-release.p12")
-val releaseKeyProps = file("$releaseKeyDir/android-release.properties")
-// "play" is the Google Play build of the same release: signed with the same
-// key, so it carries the same release guards.
-val buildingRelease = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) || it.contains("Play", ignoreCase = true) }
-if (buildingRelease && (!releaseKeystore.isFile || !releaseKeyProps.isFile)) {
+// Two keys: android-release signs the sideloaded channel APK, android-play
+// is the Google Play upload key (Play holds the app signing key). Owner
+// decision 2026-10-29: the two installs do not need to update into each other.
+fun keyFile(name: String, ext: String): File {
+    val dir = listOfNotNull(
+        System.getenv("FILEES_ANDROID_HOME")?.let { file(it) },
+        file("/home/acme/.filees"),
+        file("${System.getProperty("user.home")}/.filees"),
+    ).firstOrNull { file("$it/$name.p12").isFile } ?: file("${System.getProperty("user.home")}/.filees")
+    return file("$dir/$name.$ext")
+}
+val releaseKeystore = keyFile("android-release", "p12")
+val releaseKeyProps = keyFile("android-release", "properties")
+val playKeystore = keyFile("android-play", "p12")
+val playKeyProps = keyFile("android-play", "properties")
+val taskNames = gradle.startParameter.taskNames
+val buildingChannel = taskNames.any { it.contains("Release", ignoreCase = true) }
+val buildingPlay = taskNames.any { it.contains("Play", ignoreCase = true) }
+// Both are release builds and carry the same clean-source guards.
+val buildingRelease = buildingChannel || buildingPlay
+if (buildingChannel && (!releaseKeystore.isFile || !releaseKeyProps.isFile)) {
     error("Release APK requires ${releaseKeystore}. Debug builds do not use this key.")
+}
+if (buildingPlay && (!playKeystore.isFile || !playKeyProps.isFile)) {
+    error("Google Play bundle requires the upload key ${playKeystore}.")
 }
 
 // Share the product version with desktop. Every source revision has a larger
@@ -58,6 +71,15 @@ android {
                 keyPassword = props.getProperty("keyPassword")
             }
         }
+        create("play") {
+            if (playKeystore.isFile && playKeyProps.isFile) {
+                val props = Properties().apply { playKeyProps.inputStream().use { load(it) } }
+                storeFile = playKeystore
+                storePassword = props.getProperty("storePassword")
+                keyAlias = props.getProperty("keyAlias")
+                keyPassword = props.getProperty("keyPassword")
+            }
+        }
     }
 
     buildTypes {
@@ -72,6 +94,7 @@ android {
         // (assembleRelease) is unchanged.
         create("play") {
             initWith(buildTypes.getByName("release"))
+            signingConfig = signingConfigs.getByName("play")
             matchingFallbacks += listOf("release")
             buildConfigField("boolean", "SELF_UPDATE", "false")
         }

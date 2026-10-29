@@ -21,7 +21,7 @@ var ErrAnchorPathMissing = errors.New("repository path is absent from the local 
 // diagnostic Details. Partial results may expose this reason, not raw output.
 func AnchorBatchFailure(err error, action string) (code, key, hint string) {
 	var fault errcat.Fault
-	if errors.As(err, &fault) && fault.Key == "sync.download_integrity_held" {
+	if errors.As(err, &fault) && (fault.Key == "sync.download_integrity_held" || fault.Key == "sync.download_integrity_pending") {
 		return string(fault.Code), string(fault.Key), string(fault.Hint)
 	}
 	switch {
@@ -131,7 +131,7 @@ func (s *Server) handleAnchorBatch(req contract.Request, execute bool) contract.
 	}
 	code, key, hint := AnchorBatchFailure(actionErr, p.Action)
 	var fault errcat.Fault
-	if errors.As(actionErr, &fault) && fault.Key == "sync.download_integrity_held" {
+	if errors.As(actionErr, &fault) && (fault.Key == "sync.download_integrity_held" || fault.Key == "sync.download_integrity_pending") {
 		return contract.ErrResponseFrom(req.RequestID, fault)
 	}
 	return contract.ErrResponse(req.RequestID, code, "ERROR", hint, key, nil)

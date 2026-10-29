@@ -38,7 +38,46 @@ type AnchorIntegrityRecord struct {
 var anchorIntegrityMu sync.Mutex
 
 func AnchorIntegrityError(rel string, cause error) error {
+	if cause == nil {
+		cause = errors.New("delivery verification failed")
+	}
+	cause = fmt.Errorf("%s: %w", rel, cause)
 	return errcat.New("sync.download_integrity_held", map[string]string{"path": rel}, cause)
+}
+
+// Pending still fences publication. Only the observer's verification can
+// complete the receipt; neither waiting nor restart blesses the bytes.
+func anchorIntegrityPending(rel string) error {
+	return errcat.New("sync.download_integrity_pending", map[string]string{"path": rel},
+		fmt.Errorf("%s: waiting for completed download verification; close the file if it is open", rel))
+}
+
+// Keep independent joined failures visible, especially queue persistence.
+func withoutIntegrityWaiting(err error) error {
+	if err == nil {
+		return nil
+	}
+	if fault, ok := err.(errcat.Fault); ok {
+		if fault.Key == "sync.download_integrity_pending" {
+			return nil
+		}
+		return err
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var remaining []error
+		for _, child := range joined.Unwrap() {
+			if other := withoutIntegrityWaiting(child); other != nil {
+				remaining = append(remaining, other)
+			}
+		}
+		return errors.Join(remaining...)
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		if child := wrapped.Unwrap(); child != nil {
+			return withoutIntegrityWaiting(child)
+		}
+	}
+	return err
 }
 
 func integrityDir(wc string, create bool) (string, error) {
@@ -214,6 +253,7 @@ func CheckAnchorIntegrity(wc string, paths []string) error {
 	if len(entries) > 20000 {
 		return AnchorIntegrityError("", errors.New("integrity receipt limit"))
 	}
+	var pending error
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.Name(), ".filees-cache-") && strings.HasSuffix(entry.Name(), ".tmp") {
 			continue
@@ -228,11 +268,17 @@ func CheckAnchorIntegrity(wc string, paths []string) error {
 		for _, p := range paths {
 			a, b := portablepath.CollisionKey(p), portablepath.CollisionKey(r.Path)
 			if p == "." || a == b || strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/") {
+				if r.Phase == "pending" {
+					if pending == nil {
+						pending = anchorIntegrityPending(r.Path)
+					}
+					continue // A later held/corrupt receipt takes precedence.
+				}
 				return AnchorIntegrityError(r.Path, fmt.Errorf("%s: %s", r.Phase, r.Reason))
 			}
 		}
 	}
-	return nil
+	return pending
 }
 
 func (s *Service) checkDownloadIntegrity(wc string, paths []string) error {

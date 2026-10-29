@@ -144,10 +144,11 @@ type Service struct {
 	// was being published - the owner's desktop, 2026-09-23.
 	OnPublicationHeld func(bool)
 	// heldMu guards the failure bookkeeping below; see publicationFailed.
-	heldMu            sync.Mutex
-	heldConsecutive   int
-	heldReported      bool
-	heldLastJournaled string
+	heldMu                 sync.Mutex
+	heldConsecutive        int
+	heldReported           bool
+	heldLastJournaled      string
+	integrityWaitJournaled string // guarded by heldMu; never marks publication as failed
 	// BeginPublish verifies edit-passport fencing and freezes lock mutation until
 	// the returned release function is called after the publication attempt.
 	BeginPublish func(context.Context, []string) (func(), error)
@@ -781,6 +782,22 @@ func (s *Service) acceptEvent(ev watcher.Event) {
 // recordCommitFailure writes the classified fault to errors.jsonl and the
 // talk log. tryCommit used to Warnf only, which never reached `filees log`.
 func (s *Service) recordCommitFailure(what string, err error) {
+	var waiting errcat.Fault
+	if errors.As(err, &waiting) && waiting.Key == "sync.download_integrity_pending" {
+		if other := withoutIntegrityWaiting(err); other != nil {
+			err = other // A joined persistence failure must not become an INFO.
+		} else {
+			s.heldMu.Lock()
+			fresh := s.integrityWaitJournaled != err.Error()
+			s.integrityWaitJournaled = err.Error()
+			s.heldMu.Unlock()
+			if fresh {
+				s.ErrSink.Emit(errmap.Classify(err))
+				s.Logger.Infof("publication waiting: %v", err)
+			}
+			return // Retain queue and any independently established HOLD.
+		}
+	}
 	if IsLocalMutationPending(err) {
 		return // Local release recovery is not a failed publication.
 	}
@@ -829,6 +846,7 @@ func (s *Service) publicationSucceeded() {
 	s.heldMu.Lock()
 	wasHeld := s.heldReported
 	s.heldConsecutive, s.heldReported, s.heldLastJournaled = 0, false, ""
+	s.integrityWaitJournaled = ""
 	s.heldMu.Unlock()
 	if wasHeld && s.OnPublicationHeld != nil {
 		s.OnPublicationHeld(false)

@@ -207,6 +207,7 @@
     "shout.read_only": "Este repositorio es de solo lectura",
     "sync.unknown": "Error inesperado",
     "sync.working_copy_busy": "Otro programa de este equipo está utilizando la copia local",
+    "sync.download_integrity_pending": "Esperando para verificar el archivo descargado. Ciérrelo si está abierto. FileES lo reintentará automáticamente; se conservan los cambios locales",
     "sync.download_integrity_held": "Publicación pausada: no se ha confirmado la integridad del archivo descargado. Se conservan los cambios locales",
     "system.lifecycle_unavailable": "El reinicio y el cierre no están disponibles ahora",
     "update.apply_failed": "No se pudo aplicar la actualización",

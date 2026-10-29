@@ -1,17 +1,102 @@
 package commit
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
+	"filees/pkg/errcat"
 	"filees/pkg/errmap"
 	"filees/pkg/talk"
 	"filees/pkg/watcher"
 )
+
+func TestIntegrityPendingWaitIsDurableInformationalAndDoesNotMaskHeld(t *testing.T) {
+	wc := t.TempDir()
+	r := integrityFixture(t, wc, "pending.pdf")
+	wait := CheckAnchorIntegrity(wc, []string{"."})
+	entry := errmap.Classify(wait)
+	if entry.Key != "sync.download_integrity_pending" || entry.Severity != errcat.SevInfo || entry.Hint != errcat.HintRetryBackoff || !strings.Contains(entry.Details, r.Path) {
+		t.Fatalf("wait classification: %+v", entry)
+	}
+	var journal bytes.Buffer
+	var held []bool
+	s := &Service{ErrSink: errmap.NewSink(&journal, "fixture"), OnPublicationHeld: func(v bool) { held = append(held, v) }}
+	for range 5 {
+		s.recordCommitFailure("try", fmt.Errorf("wrapped: %w", wait))
+	}
+	if len(held) != 0 || bytes.Count(journal.Bytes(), []byte("\n")) != 1 {
+		t.Fatalf("waiting became failure/spam: %v %s", held, journal.String())
+	}
+	// Re-reading after a process boundary does not remove the publication fence.
+	if (&Service{}).checkDownloadIntegrity(wc, []string{r.Path}) == nil {
+		t.Fatal("restart bypassed wait")
+	}
+	other := integrityFixture(t, wc, "held.pdf")
+	if err := FinishAnchorIntegrity(wc, other, false, "checksum mismatch"); err != nil {
+		t.Fatal(err)
+	}
+	failure := CheckAnchorIntegrity(wc, []string{"."})
+	if errmap.Classify(failure).Key != "sync.download_integrity_held" || !strings.Contains(failure.Error(), "held.pdf") {
+		t.Fatal("pending masked held", failure)
+	}
+	for range 2 {
+		s.recordCommitFailure("try", failure)
+	}
+	s.recordCommitFailure("try", wait)
+	if len(held) != 1 || !held[0] {
+		t.Fatal("wait cleared independent hold", held)
+	}
+	if err := FinishAnchorIntegrity(wc, r, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckAnchorIntegrity(wc, []string{r.Path}); err != nil {
+		t.Fatal("verified path still fenced", err)
+	}
+	if err := CheckAnchorIntegrity(wc, []string{"."}); err == nil {
+		t.Fatal("other hold lost")
+	}
+}
+
+func TestIntegrityWaitingDoesNotHideJoinedPersistenceFailure(t *testing.T) {
+	for _, reversed := range []bool{false, true} {
+		var journal bytes.Buffer
+		s := &Service{ErrSink: errmap.NewSink(&journal, "fixture")}
+		wait := anchorIntegrityPending("file.pdf")
+		broken := errors.New("persist publication queue: disk full")
+		err := errors.Join(wait, broken)
+		if reversed {
+			err = errors.Join(broken, wait)
+		}
+		s.recordCommitFailure("try", fmt.Errorf("batch: %w", err))
+		if !strings.Contains(journal.String(), "disk full") || strings.Contains(journal.String(), "sync.download_integrity_pending") {
+			t.Fatal(journal.String())
+		}
+	}
+}
+
+func TestIntegrityPendingDoesNotMaskLaterMalformedReceipt(t *testing.T) {
+	wc := t.TempDir()
+	integrityFixture(t, wc, "pending.pdf")
+	dir, err := integrityDir(wc, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A name after every hashed receipt ensures the pending record is read first.
+	if err := os.WriteFile(filepath.Join(dir, "zz-malformed.json"), []byte("broken"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	err = CheckAnchorIntegrity(wc, []string{"."})
+	if errmap.Classify(err).Key != "sync.download_integrity_held" {
+		t.Fatal("pending masked malformed receipt", err)
+	}
+}
 
 func integrityFixture(t *testing.T, wc, rel string) AnchorIntegrityRecord {
 	t.Helper()

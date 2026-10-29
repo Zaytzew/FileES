@@ -207,6 +207,7 @@
     "shout.read_only": "To repozytorium jest tylko do odczytu",
     "sync.unknown": "Nieoczekiwany błąd",
     "sync.working_copy_busy": "Kopia robocza jest chwilowo zajęta przez inny lokalny proces",
+    "sync.download_integrity_pending": "Oczekiwanie na sprawdzenie pobranego pliku. Jeśli jest otwarty, zamknij go. FileES ponowi sprawdzenie automatycznie; lokalne zmiany są zachowane",
     "sync.download_integrity_held": "Publikacja wstrzymana: integralność pobranego pliku nie jest potwierdzona. Lokalne zmiany pozostają zachowane",
     "system.lifecycle_unavailable": "Restart i zamknięcie są teraz niedostępne",
     "update.apply_failed": "Zastosowanie aktualizacji nie powiodło się",

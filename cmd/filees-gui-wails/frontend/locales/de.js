@@ -1715,6 +1715,7 @@ export default {
   "update.downloadingBody": "Der Fortschritt steht im Versionsfenster. Nach dem Download frage ich, ob installiert werden soll.",
   "update.downloadingTitle": "Update wird heruntergeladen",
   "update.downloadingLabel": "Update wird heruntergeladen",
+  "update.preparingLabel": "Update wird vorbereitet…",
   "update.confirmFailed": "Bestätigung kann nicht angezeigt werden",
   "update.failed": "Update fehlgeschlagen",
   "update.restartFailed": "Das Update wurde installiert, aber FileES konnte nicht neu gestartet werden",

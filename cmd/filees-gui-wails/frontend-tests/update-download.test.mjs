@@ -1,9 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
 import {updateDownloadLine} from "../frontend/update-download.js";
 
 const t = (key, args = {}) => `${key}${Object.keys(args).length ? JSON.stringify(args) : ""}`;
 const bytes = value => `${value}B`;
+
+test("preparing an update has a distinct label in every interface language", () => {
+  for (const language of ["pl", "en", "de", "fr", "es"]) {
+    const source = readFileSync(new URL(`../frontend/locales/${language}.js`, import.meta.url), "utf8");
+    assert.match(source, /"update\.preparingLabel":\s*"[^"\n]+"/, language);
+  }
+});
 
 test("the background download is shown with its progress", () => {
   assert.equal(updateDownloadLine({state: "available", download: "downloading", downloaded_bytes: 4, download_total: 10}, t, bytes),

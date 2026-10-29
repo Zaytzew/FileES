@@ -1742,6 +1742,7 @@ export default {
   "update.downloadingBody": "Postęp widać w oknie wersji. Zapytam o instalację, gdy pobieranie się skończy.",
   "update.downloadingTitle": "Pobieram aktualizację",
   "update.downloadingLabel": "Pobieranie aktualizacji",
+  "update.preparingLabel": "Przygotowywanie aktualizacji…",
   "update.confirmFailed": "Nie można wyświetlić potwierdzenia",
   "update.failed": "Aktualizacja nie powiodła się",
   "update.restartFailed": "Aktualizacja została zainstalowana, ale restart FileES nie powiódł się",

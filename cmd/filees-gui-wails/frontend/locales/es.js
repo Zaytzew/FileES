@@ -1728,6 +1728,7 @@ export default {
   "update.downloadingBody": "El progreso se ve en la ventana de versión. Preguntaré por la instalación cuando termine la descarga.",
   "update.downloadingTitle": "Descargando la actualización",
   "update.downloadingLabel": "Descargando la actualización",
+  "update.preparingLabel": "Preparando la actualización…",
   "update.confirmFailed": "No se puede mostrar la confirmación",
   "update.failed": "La actualización falló",
   "update.restartFailed": "La actualización se instaló, pero FileES no pudo reiniciarse",

@@ -1716,6 +1716,7 @@ export default {
   "update.downloadingBody": "Progress is shown in the version window. I will ask about installing once the download finishes.",
   "update.downloadingTitle": "Downloading the update",
   "update.downloadingLabel": "Downloading the update",
+  "update.preparingLabel": "Preparing the update…",
   "update.confirmFailed": "Cannot display confirmation",
   "update.failed": "Update failed",
   "update.restartFailed": "The update was installed but FileES could not restart",

@@ -4015,7 +4015,10 @@ const updateDownloadWait = 30 * time.Minute
 // whole bundle inside one call and ended in "context deadline exceeded" on a
 // slow link.
 func (c *Controller) updatePlanWhenDownloaded(ctx context.Context) (*UpdatePlan, error) {
-	actionID, announced := "", false
+	// Present the wait before the first plan call: even a cached download may
+	// need slow signature/file checks before the confirmation can be shown.
+	actionID := c.startProjectedAction(app.PendingAction{Kind: "update_apply", Label: c.uiText("update.preparingLabel", "Przygotowywanie aktualizacji…")})
+	announced := false
 	defer func() { c.finishProjectedAction(actionID) }()
 	deadline := time.Now().Add(updateDownloadWait)
 	for {
@@ -4027,6 +4030,7 @@ func (c *Controller) updatePlanWhenDownloaded(ctx context.Context) (*UpdatePlan,
 		}
 		if !announced {
 			announced = true
+			c.finishProjectedAction(actionID)
 			actionID = c.startProjectedAction(app.PendingAction{Kind: "update_apply", Label: c.uiText("update.downloadingLabel", "Pobieranie aktualizacji")})
 			c.notify(ctx, platform.Notification{ID: "update", Group: "update",
 				Title: c.uiText("update.downloadingTitle", "Pobieram aktualizację"),

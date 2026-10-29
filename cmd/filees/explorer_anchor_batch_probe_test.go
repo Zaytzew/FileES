@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -26,6 +27,72 @@ import (
 	"filees/pkg/talk"
 	"filees/pkg/watcher"
 )
+
+// Real pinned SVN reads through the bridge, with NT requester names, in an
+// isolated file:// repository. No live registration, service or document.
+func TestAnchorDemandNativeSVNTrace(t *testing.T) {
+	native := probeTool(t, "FILEES_SVN_PROBE")
+	cli, admin := probeTool(t, "FILEES_PROBE_SVN"), probeTool(t, "FILEES_PROBE_SVNADMIN")
+	root := t.TempDir()
+	repo, source := filepath.Join(root, "repo"), filepath.Join(root, "source")
+	probeRun(t, root, admin, "create", repo)
+	if err := os.Mkdir(source, 0700); err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Repeat("fixture-data\n", 16384)
+	if err := os.WriteFile(filepath.Join(source, "small.txt"), []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	uri := (&url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(repo)}).String()
+	probeRun(t, root, cli, "import", "-q", "-m", "isolated demand fixture", source, uri)
+	for _, tc := range []struct {
+		program, want string
+		batch         bool
+	}{
+		{`\Device\HarddiskVolume3\Apps\okular.exe`, "demand", false},
+		{`\Device\HarddiskVolume3\Windows\SearchIndexer.exe`, "background", false},
+		{`\Device\HarddiskVolume3\Apps\reader.exe`, "background", true},
+	} {
+		t.Run(tc.want+filepath.Base(tc.program), func(t *testing.T) {
+			trace, stop := traceTestCollector(t)
+			out := filepath.Join(t.TempDir(), "copy.txt")
+			svn := client.New(client.Options{NativeSVNPath: native, SvnPath: filepath.Join(root, "absent.exe"), Timeout: time.Minute})
+			guard := newAnchorGuard(talk.Logger{})
+			if tc.batch {
+				defer guard.authorize(tc.program, "small.txt")()
+			}
+			helper, bridgeDone := runAnchorBridge(t, &anchorBridge{trace: trace.connection(root), guard: guard,
+				materialize: func(ctx context.Context, identity string) (string, int64, error) {
+					_, err := svn.(anchorFileReader).HistoryFetchFile(ctx, uri+"/"+identity, 1, out)
+					return out, 1, err
+				}})
+			if _, err := io.WriteString(helper.toDaemon, "fetch\t7\t0\t212992\tsmall.txt\t"+tc.program+"\n"); err != nil {
+				t.Fatal(err)
+			}
+			if answer := helper.answer(t); answer[0] != "ok" {
+				t.Fatal(answer)
+			}
+			helper.closeOut()
+			<-bridgeDone // drain producer before stopping diagnostics
+			stop()
+			var fetched bool
+			for _, row := range traceTestRows(t, trace) {
+				if row.Command != nil && row.Command.Operation == "fetch-file" {
+					if row.Command.Admission != tc.want {
+						t.Fatalf("priority lost in adapter: %+v", row.Command)
+					}
+					fetched = fetched || row.Command.Phase == "process" && row.Command.Outcome == "ok"
+				}
+			}
+			if !fetched || trace.dropped.Load() != 0 {
+				t.Fatal("missing fetch evidence")
+			}
+			if got, err := os.ReadFile(out); err != nil || string(got) != body {
+				t.Fatal("wrong revision bytes", err)
+			}
+		})
+	}
+}
 
 // Lifecycle keeps a production-shaped authority; only the isolated reader
 // substitutes its file:// fixture. This does not weaken production admission.

@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"filees/pkg/client"
 	contract "filees/pkg/contract/v1"
 	"filees/pkg/talk"
 )
@@ -372,6 +373,15 @@ func (bridge *anchorBridge) handle(ctx context.Context, request anchorFetch) {
 	var file string
 	var revision int64
 	approved := bridge.guard.approval(request.process, request.identity)
+	// Scheduling only: the existing guard and revision/authority checks still
+	// decide whether this read is allowed. Explicit helper hydration is a batch,
+	// even when started by a user, and must not take the demand lane.
+	if anchorDemandFetch(request.process, approved) {
+		ctx = client.WithDemandRead(ctx)
+		bridge.trace.event("admission", "demand", request.id)
+	} else {
+		bridge.trace.event("admission", "background", request.id)
+	}
 	if approved.revision > 0 {
 		if bridge.materializePinned == nil {
 			err = errors.New("confirmed revision download unavailable")
@@ -401,6 +411,32 @@ func (bridge *anchorBridge) handle(ctx context.Context, request anchorFetch) {
 	}
 	bridge.answer(request.id, file, err)
 	bridge.trace.event("answer_queued", "not_a_windows_receipt", request.id)
+}
+
+// Requester names are a conservative scheduling hint, not a security boundary
+// or evidence of a user gesture. Unknown requesters, Search and thumbnail hosts
+// keep normal admission; they are not denied hydration by this classification.
+func anchorDemandFetch(process string, approved anchorApproval) bool {
+	if approved.count > 0 || len(process) > 32768 || strings.ContainsAny(process, "\x00\r\n\t") {
+		return false
+	}
+	// CF_PROCESS_INFO.ImagePath uses NT volume paths, e.g.
+	// \Device\HarddiskVolume3\...\okular.exe, not necessarily a DOS drive.
+	// This is lexical classification only: never open or resolve that image.
+	image := strings.ToLower(strings.ReplaceAll(process, "\\", "/"))
+	nt := strings.HasPrefix(image, "/device/") && strings.IndexByte(strings.TrimPrefix(image, "/device/"), '/') > 0
+	if !filepath.IsAbs(process) && !nt {
+		return false
+	}
+	name := image[strings.LastIndexByte(image, '/')+1:]
+	if strings.HasPrefix(name, "search") || !strings.HasSuffix(name, ".exe") {
+		return false
+	}
+	switch name {
+	case "filees-cfapi.exe", "filees.exe", "filees-gui.exe", "filees-gui-wails.exe", "dllhost.exe", "svchost.exe", "system":
+		return false
+	}
+	return true
 }
 
 // hydrated: the file is whole on disk. Adopt it at the revision it was read

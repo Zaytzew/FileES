@@ -18,6 +18,7 @@ type NativeCommandTrace struct {
 	Remote    bool      `json:"remote"`
 	ElapsedNS int64     `json:"elapsed_ns"`
 	Outcome   string    `json:"outcome"`
+	Admission string    `json:"admission,omitempty"`
 }
 
 type nativeTraceKey struct{}
@@ -67,7 +68,8 @@ func nativeTraceSpan(ctx context.Context, phase string, remote bool) func(error)
 	}
 	start := time.Now()
 	emit := func(outcome string, elapsed int64) {
-		e := NativeCommandTrace{time.Now().UTC(), link.token, link.command, link.operation, phase, remote, elapsed, outcome}
+		e := NativeCommandTrace{time.Now().UTC(), link.token, link.command, link.operation, phase, remote, elapsed, outcome,
+			[3]string{"background", "metadata", "demand"}[nativeAdmissionClass(ctx)]}
 		select {
 		case link.events <- e:
 		default:

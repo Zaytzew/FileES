@@ -16,6 +16,7 @@ import (
 
 	"filees/pkg/client"
 	"filees/pkg/privatefile"
+	"filees/pkg/talk"
 )
 
 func traceTestCollector(t *testing.T) (*anchorFetchTrace, func()) {
@@ -99,6 +100,78 @@ func TestFetchTracePrivateCorrelatedAndNoDocumentPaths(t *testing.T) {
 	}
 	if !request || !native {
 		t.Fatal("missing correlated records", request, native)
+	}
+}
+
+func TestFetchAdmissionClassificationAndBridge(t *testing.T) {
+	for _, tc := range []struct {
+		program  string
+		approved bool
+		want     string
+	}{
+		{"okular.exe", false, "demand"},
+		{"bricscad.exe", false, "demand"},
+		{"explorer.exe", false, "demand"},
+		{"SearchIndexer.exe", false, "background"},
+		{"SEARCHPROTOCOLHOST.EXE", false, "background"},
+		{"SearchFilterHost.exe", false, "background"},
+		{"dllhost.exe", false, "background"},
+		{"svchost.exe", false, "background"},
+		{"filees-cfapi.exe", false, "background"},
+		{"okular.exe", true, "background"},
+		{"", false, "background"},
+	} {
+		t.Run(tc.program+tc.want, func(t *testing.T) {
+			c, stop := traceTestCollector(t)
+			s := c.connection(t.TempDir())
+			process := ""
+			if tc.program != "" {
+				process = filepath.Join(t.TempDir(), tc.program)
+			}
+			guard := newAnchorGuard(talk.Logger{})
+			if tc.approved {
+				defer guard.authorize(process, "document")()
+			}
+			called := make(chan struct{}, 1)
+			helper, _ := runAnchorBridge(t, &anchorBridge{guard: guard, trace: s, materialize: func(ctx context.Context, identity string) (string, int64, error) {
+				if ctx.Err() != nil || identity != "document" {
+					t.Error("lost request")
+				}
+				called <- struct{}{}
+				return filepath.Join(t.TempDir(), "payload"), 7, nil
+			}})
+			_, err := io.WriteString(helper.toDaemon, "fetch\t7\t0\t200\tdocument\t"+process+"\n")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := helper.answer(t); got[0] != "ok" {
+				t.Fatal(got)
+			}
+			<-called
+			stop()
+			var admission string
+			for _, row := range traceTestRows(t, c) {
+				if row.Phase == "admission" {
+					admission = row.Outcome
+				}
+			}
+			if admission != tc.want {
+				t.Fatalf("admission=%s want=%s", admission, tc.want)
+			}
+		})
+	}
+	for _, process := range []string{"okular.exe", "?", "", filepath.Join(t.TempDir(), "bad\t.exe")} {
+		if anchorDemandFetch(process, anchorApproval{}) {
+			t.Fatalf("promoted unknown requester %q", process)
+		}
+	}
+	if !anchorDemandFetch(`\Device\HarddiskVolume3\Apps\okular.exe`, anchorApproval{}) {
+		t.Fatal("NT process path lost demand priority")
+	}
+	for _, process := range []string{`\Device\HarddiskVolume3\Windows\SearchIndexer.exe`, `\Device\HarddiskVolume3\FileES\filees-cfapi.exe`, "UNKNOWN"} {
+		if anchorDemandFetch(process, anchorApproval{}) {
+			t.Fatalf("background NT requester promoted: %q", process)
+		}
 	}
 }
 

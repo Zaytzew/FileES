@@ -276,9 +276,15 @@ class SettingsActivity : AppCompatActivity() {
         view.findViewById<TextView>(R.id.textAboutRelease).text = version
         view.findViewById<TextView>(R.id.textAboutStatus).text = getString(R.string.about_status_apk)
         val auto = view.findViewById<com.google.android.material.switchmaterial.SwitchMaterial>(R.id.switchAutoUpdate)
+        val updateButton = view.findViewById<MaterialButton>(R.id.buttonCheckUpdate)
+        if (!BuildConfig.SELF_UPDATE) {
+            // Google Play updates this build; the channel and status strings
+            // say so (src/play/res).
+            auto.visibility = View.GONE
+            updateButton.visibility = View.GONE
+        }
         auto.isChecked = AutoUpdate.enabled(this)
         auto.setOnCheckedChangeListener { _, value -> AutoUpdate.setEnabled(this,value) }
-        val updateButton = view.findViewById<MaterialButton>(R.id.buttonCheckUpdate)
         val ready = AutoUpdate.ready(this)
         if (ready != null) {
             view.findViewById<TextView>(R.id.textAboutStatus).text = getString(R.string.update_available,ready.version)

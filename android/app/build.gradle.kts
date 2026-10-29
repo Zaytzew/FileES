@@ -12,7 +12,9 @@ val releaseKeyDir = listOfNotNull(
 ).firstOrNull { file("$it/android-release.p12").isFile } ?: file("${System.getProperty("user.home")}/.filees")
 val releaseKeystore = file("$releaseKeyDir/android-release.p12")
 val releaseKeyProps = file("$releaseKeyDir/android-release.properties")
-val buildingRelease = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) }
+// "play" is the Google Play build of the same release: signed with the same
+// key, so it carries the same release guards.
+val buildingRelease = gradle.startParameter.taskNames.any { it.contains("Release", ignoreCase = true) || it.contains("Play", ignoreCase = true) }
 if (buildingRelease && (!releaseKeystore.isFile || !releaseKeyProps.isFile)) {
     error("Release APK requires ${releaseKeystore}. Debug builds do not use this key.")
 }
@@ -43,6 +45,7 @@ android {
         targetSdk = 36
         versionCode = sourceCode
         versionName = "$productVersion+r$sourceStamp"
+        buildConfigField("boolean", "SELF_UPDATE", "true")
     }
 
     signingConfigs {
@@ -61,6 +64,16 @@ android {
         release {
             isMinifyEnabled = false
             signingConfig = signingConfigs.getByName("release")
+        }
+        // Google Play: `./gradlew bundlePlay`. Play forbids an app updating
+        // itself outside Play, so this build has no APK self-update: no
+        // install permission or receiver (src/play/AndroidManifest.xml) and
+        // AutoUpdate/ApkUpdate stay unreachable. The sideloaded channel build
+        // (assembleRelease) is unchanged.
+        create("play") {
+            initWith(buildTypes.getByName("release"))
+            matchingFallbacks += listOf("release")
+            buildConfigField("boolean", "SELF_UPDATE", "false")
         }
     }
 
@@ -85,6 +98,7 @@ android {
 
     buildFeatures {
         viewBinding = true
+        buildConfig = true
     }
 }
 

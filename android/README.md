@@ -79,7 +79,10 @@ export ANDROID_HOME=$HOME/Android/Sdk
 export ANDROID_NDK_HOME=$HOME/Android/Sdk/ndk/27.2.12479018
 export GOFLAGS=-buildvcs=false
 cd ~/androidbind-smoke
-gomobile bind -target=android -androidapi 24 -o filees-androidbind.aar filees/pkg/mobileclient/androidbind
+# 16 KB pages: Google Play rejects arm64/x86_64 libraries aligned to 4 KB
+# (r2004's libgojni.so was). tools/check-android-16k.sh verifies the result.
+gomobile bind -target=android -androidapi 24 -ldflags='-extldflags=-Wl,-z,max-page-size=16384' \
+  -o filees-androidbind.aar filees/pkg/mobileclient/androidbind
 cp filees-androidbind.aar $HOME/Filees-Android/android/app/libs/
 ```
 
@@ -89,6 +92,17 @@ cp filees-androidbind.aar $HOME/Filees-Android/android/app/libs/
 cd android
 ./gradlew assembleDebug
 ```
+
+Two release builds share the version, versionCode and release key:
+
+- `assembleRelease` — the sideloaded APK of the signed `android` channel,
+  with in-app self-update (`tools/prepare-android-release.sh`).
+- `bundlePlay` — the Google Play AAB. Play forbids updating outside Play, so
+  this build type drops the install permission and update receiver
+  (`app/src/play/AndroidManifest.xml`), turns `BuildConfig.SELF_UPDATE` off
+  and names Play in About (`app/src/play/res`). Build it with
+  `tools/build-android-play.sh`, which also checks 16 KB alignment; the
+  owner uploads the bundle in Play Console.
 
 `local.properties` (machine-specific `sdk.dir`, not committed) must point at
 a working Android SDK; see the project memory for how the SDK/NDK/gomobile

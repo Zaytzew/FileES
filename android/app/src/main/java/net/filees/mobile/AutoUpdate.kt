@@ -19,7 +19,9 @@ object AutoUpdate {
     private const val READY = "android_update_ready"
     private const val UNIQUE = "filees-auto-update"
     private const val NOTICE = 1004
-    fun enabled(context: Context) = context.getSharedPreferences(FileesSession.PREFS,0).getBoolean(ENABLED,false)
+    // The Play build never updates itself; a switch left on by an earlier
+    // sideloaded install reads as off, so ensure() cancels its periodic work.
+    fun enabled(context: Context) = BuildConfig.SELF_UPDATE && context.getSharedPreferences(FileesSession.PREFS,0).getBoolean(ENABLED,false)
     fun setEnabled(context: Context, value: Boolean) {
         context.getSharedPreferences(FileesSession.PREFS,0).edit().putBoolean(ENABLED,value).commit()
         ensure(context)
@@ -39,6 +41,7 @@ object AutoUpdate {
         context.getSharedPreferences(FileesSession.PREFS,0).edit().putString(READY,json.toString()).commit()
     }
     fun ready(context: Context): ApkUpdate.Offer? = runCatching {
+        if (!BuildConfig.SELF_UPDATE) return null
         val raw = context.getSharedPreferences(FileesSession.PREFS,0).getString(READY,null) ?: return null
         val j = JSONObject(raw)
         ApkUpdate.Offer("available","",j.getString("version"),j.getLong("sequence"),j.getString("sha256"),j.getLong("size"),j.getString("url"))

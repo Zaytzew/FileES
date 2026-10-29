@@ -47,6 +47,8 @@ version="$base_version.$source_revision"
 # stale/debug APKs before making any change in the distribution working copy.
 EXPECTED_ANDROID_VERSION="$base_version+r$source_revision" EXPECTED_ANDROID_CODE="$source_revision" \
   sh "$root/tools/check-android-apk.sh" "$APK"
+# Android 15+ devices with 16 KB pages, and Play, need aligned native libraries.
+sh "$root/tools/check-android-16k.sh" "$APK"
 case "$version" in *[!A-Za-z0-9._-]*|'') die "version $version is not a release identifier" ;; esac
 
 cd "$FILEES_BIN_WC"

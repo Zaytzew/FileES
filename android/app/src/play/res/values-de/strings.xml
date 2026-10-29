@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Google Play build: the same About dialog names Play as the update channel. -->
+<resources>
+    <string name="about_channel_apk">Google Play</string>
+    <string name="about_status_apk">Aktualisierungen installiert Google Play. Android-Ausgaben sind getrennt von den Desktop-Ausgaben.</string>
+</resources>

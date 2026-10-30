@@ -214,7 +214,7 @@ func TestFinishedDemoRecordsAreDeletedAfterTheRetention(t *testing.T) {
 	ttl := f.admission().RealmTTL
 
 	*f.now = f.now.Add(ttl + DemoRecordRetention - time.Hour)
-	if deleted, err := f.store.PruneDemoRecords(ttl, DemoRecordRetention); err != nil || deleted != 1 {
+	if deleted, err := f.store.PruneDemoRecords(ttl, ttl, DemoRecordRetention); err != nil || deleted != 1 {
 		t.Fatalf("an hour before the activated one's retention ends: deleted %d, %v (only the never-activated one may go)", deleted, err)
 	}
 	if _, err := os.Stat(f.store.operationPath(activated.OnboardingRequestID)); err != nil {
@@ -225,7 +225,7 @@ func TestFinishedDemoRecordsAreDeletedAfterTheRetention(t *testing.T) {
 	}
 
 	*f.now = f.now.Add(2 * time.Hour)
-	if deleted, err := f.store.PruneDemoRecords(ttl, DemoRecordRetention); err != nil || deleted != 1 {
+	if deleted, err := f.store.PruneDemoRecords(ttl, ttl, DemoRecordRetention); err != nil || deleted != 1 {
 		t.Fatalf("after the retention: deleted %d, %v", deleted, err)
 	}
 	if _, err := os.Stat(f.store.operationPath(activated.OnboardingRequestID)); !os.IsNotExist(err) {

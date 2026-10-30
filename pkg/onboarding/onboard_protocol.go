@@ -17,6 +17,9 @@ const (
 	// DemoOnboardRequestSchema asks a demo server for an OTP without an
 	// invitation; see Files.TakeDemo.
 	DemoOnboardRequestSchema = "filees.onboard-request/demo-v1"
+	// DemoPhoneRequestSchema asks a demo server for a pairing token for a phone;
+	// the installation is the only gate. See Files.TakeDemoPhone.
+	DemoPhoneRequestSchema = "filees.onboard-request/demo-phone-v1"
 )
 
 type OnboardRequest struct {
@@ -39,10 +42,14 @@ func DecodeOnboardRequest(reader io.Reader) (OnboardRequest, error) {
 	if err := decoder.Decode(&trailing); !errors.Is(err, io.EOF) {
 		return OnboardRequest{}, errors.New("decode onboard request: trailing JSON value")
 	}
-	if request.Schema != OnboardRequestSchema && request.Schema != LegacyOnboardRequestSchema && request.Schema != DemoOnboardRequestSchema {
+	if request.Schema != OnboardRequestSchema && request.Schema != LegacyOnboardRequestSchema && request.Schema != DemoOnboardRequestSchema && request.Schema != DemoPhoneRequestSchema {
 		return OnboardRequest{}, fmt.Errorf("unsupported onboard request schema %q", request.Schema)
 	}
-	if request.Schema == DemoOnboardRequestSchema {
+	if request.Schema == DemoPhoneRequestSchema {
+		if request.Email != "" || !validDemoInstallationUID(request.InstallationUID) || request.InvitationToken != "" || request.ProposedRealmID != "" {
+			return OnboardRequest{}, errors.New("demo phone request is invalid")
+		}
+	} else if request.Schema == DemoOnboardRequestSchema {
 		if _, err := canonicalEmail(request.Email); err != nil || !validDemoInstallationUID(request.InstallationUID) || request.InvitationToken != "" || request.ProposedRealmID != "" {
 			return OnboardRequest{}, errors.New("demo onboarding request is invalid")
 		}
@@ -70,10 +77,20 @@ type OnboardResponse struct {
 	// RetryAfterMinutes accompanies a demo refusal status; zero with a
 	// refusal means the refusal is final.
 	RetryAfterMinutes int `json:"retry_after_minutes,omitempty"`
+	// PairingToken answers an accepted demo phone request. The phone continues
+	// exactly as if it had scanned the token from a desktop's pairing window.
+	PairingToken string `json:"pairing_token,omitempty"`
 }
 
 func EncodeOnboardResponse(requestID, workerPublicKey string, assignedReversePort uint16) []byte {
 	response := OnboardResponse{Schema: OnboardResponseSchema, Status: "accepted", OnboardingRequestID: requestID, WorkerPublicKey: workerPublicKey, AssignedReversePort: assignedReversePort}
+	raw, _ := json.Marshal(response)
+	return append(bytes.TrimSpace(raw), '\n')
+}
+
+// EncodeDemoPhoneResponse hands a phone its pairing token.
+func EncodeDemoPhoneResponse(requestID, token string) []byte {
+	response := OnboardResponse{Schema: OnboardResponseSchema, Status: "accepted", OnboardingRequestID: requestID, PairingToken: token}
 	raw, _ := json.Marshal(response)
 	return append(bytes.TrimSpace(raw), '\n')
 }

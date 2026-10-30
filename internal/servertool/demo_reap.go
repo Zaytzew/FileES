@@ -47,8 +47,8 @@ func reapExpiredDemoRealms(ctx context.Context, runtime realmRemovalRuntime, pol
 	if err != nil {
 		return result, err
 	}
-	for realmID, activatedAt := range activations {
-		if policy.Expired(activatedAt, now) {
+	for realmID, realm := range activations {
+		if policy.Expired(realm.At, realm.Phone, now) {
 			result.Expired = append(result.Expired, realmID)
 		}
 	}
@@ -143,7 +143,7 @@ func runAdminDemoReap(configPath string, args []string, stdout, stderr io.Writer
 	// After the realms: an operation whose realm has just been reaped is still
 	// inside the retention, so the order only matters for the log, not for
 	// what is kept.
-	if result.Pruned, err = files.PruneDemoRecords(config.Demo.RealmTTL, onboarding.DemoRecordRetention); err != nil {
+	if result.Pruned, err = files.PruneDemoRecords(config.Demo.RealmTTL, config.Demo.TTL(true), onboarding.DemoRecordRetention); err != nil {
 		report(stderr, "filees-admin demo reap prune", err)
 		return ExitTempFail
 	}

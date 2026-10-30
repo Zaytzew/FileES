@@ -54,10 +54,17 @@ type File struct {
 // archives once RealmTTL has passed since their activation.
 type DemoFile struct {
 	RealmTTL string `json:"realm_ttl"`
+	// PhoneRealmTTL, when set, offers the phone demo of
+	// implementation notes (not distributed) Absent means no phone demo.
+	PhoneRealmTTL string `json:"phone_realm_ttl,omitempty"`
 }
 
 // MaxDemoRealmTTL is the owner's ceiling for how long a demo realm may live.
 const MaxDemoRealmTTL = 120 * time.Minute
+
+// MaxDemoPhoneRealmTTL keeps a phone realm shorter than the record that refuses
+// its installation afterwards (onboarding.DemoRecordRetention).
+const MaxDemoPhoneRealmTTL = 14 * 24 * time.Hour
 
 // DemoPolicy is the resolved DemoFile; the zero value is an ordinary server.
 type DemoPolicy struct {
@@ -69,17 +76,37 @@ type DemoPolicy struct {
 	// realm expired. The installation is refused for as long as the demo
 	// server keeps the record (onboarding.DemoRecordRetention).
 	AddressBlock time.Duration
+	// PhoneRealmTTL is zero unless the server offers the phone demo.
+	PhoneRealmTTL   time.Duration
+	PhoneRealmQuota int64
+	// PhoneRealmLimit bounds live phone realms, so a flood of invented
+	// installations cannot take the space of the desktop demo.
+	PhoneRealmLimit int
+	// PhoneAddressLimit bounds live phone realms of one client address.
+	PhoneAddressLimit int
 }
 
 // The owner's fixed demo limits (implementation notes (not distributed)).
 const (
-	DemoRealmQuota   int64 = 1 << 30
-	DemoAddressBlock       = 24 * time.Hour
+	DemoRealmQuota        int64 = 1 << 30
+	DemoAddressBlock            = 24 * time.Hour
+	DemoPhoneRealmQuota   int64 = 100 << 20
+	DemoPhoneRealmLimit         = 20
+	DemoPhoneAddressLimit       = 3
 )
 
 // Expired reports whether a realm activated at activatedAt is past its TTL.
-func (p DemoPolicy) Expired(activatedAt, now time.Time) bool {
-	return p.Enabled && !now.Before(activatedAt.Add(p.RealmTTL))
+func (p DemoPolicy) Expired(activatedAt time.Time, phone bool, now time.Time) bool {
+	return p.Enabled && !now.Before(activatedAt.Add(p.TTL(phone)))
+}
+
+// TTL answers how long a realm of this kind lives. A phone realm outlives a
+// policy that later stopped offering the phone demo by the ordinary TTL only.
+func (p DemoPolicy) TTL(phone bool) time.Duration {
+	if phone && p.PhoneRealmTTL > 0 {
+		return p.PhoneRealmTTL
+	}
+	return p.RealmTTL
 }
 
 func resolveDemo(file File) (DemoPolicy, error) {
@@ -95,7 +122,16 @@ func resolveDemo(file File) (DemoPolicy, error) {
 	if file.Repositories.DeletionRetentionDays == nil || *file.Repositories.DeletionRetentionDays != 0 {
 		return DemoPolicy{}, errors.New("demo requires repositories deletion_retention_days set to 0")
 	}
-	return DemoPolicy{Enabled: true, RealmTTL: ttl, RealmQuota: DemoRealmQuota, AddressBlock: DemoAddressBlock}, nil
+	policy := DemoPolicy{Enabled: true, RealmTTL: ttl, RealmQuota: DemoRealmQuota, AddressBlock: DemoAddressBlock}
+	if phone := strings.TrimSpace(file.Demo.PhoneRealmTTL); phone != "" {
+		phoneTTL, err := time.ParseDuration(phone)
+		if err != nil || phoneTTL < time.Minute || phoneTTL > MaxDemoPhoneRealmTTL {
+			return DemoPolicy{}, fmt.Errorf("demo phone_realm_ttl must be a duration from 1m to %s", MaxDemoPhoneRealmTTL)
+		}
+		policy.PhoneRealmTTL, policy.PhoneRealmQuota = phoneTTL, DemoPhoneRealmQuota
+		policy.PhoneRealmLimit, policy.PhoneAddressLimit = DemoPhoneRealmLimit, DemoPhoneAddressLimit
+	}
+	return policy, nil
 }
 
 // OperatorBrandingFile is the server-wide identity used where a message
@@ -394,6 +430,7 @@ func load(path string, secrets Secrets) (Config, error) {
 	activationConfig.SingleActivationPerRealm = demo.Enabled
 	if demo.Enabled {
 		activationConfig.DemoRealmTTL = demo.RealmTTL
+		activationConfig.DemoPhoneRealmTTL = demo.PhoneRealmTTL
 	}
 	if secrets&SecretActivation != 0 {
 		if _, err := activation.New(activationConfig, nil); err != nil {

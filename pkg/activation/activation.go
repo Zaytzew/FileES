@@ -69,6 +69,9 @@ type Config struct {
 	// this TTL), so the client can count down to the removal the demo reaper
 	// performs at exactly that instant.
 	DemoRealmTTL time.Duration
+	// DemoPhoneRealmTTL replaces DemoRealmTTL for a realm activated by a phone,
+	// which a demo server only admits through the phone demo.
+	DemoPhoneRealmTTL time.Duration
 }
 
 type Record struct {
@@ -501,11 +504,18 @@ func (m *Manager) RevokeRealm(ctx context.Context, realmID, reason string) ([]st
 // ErrRealmAlreadyActivated is the demo refusal of a second installation.
 var ErrRealmAlreadyActivated = errors.New("this server allows one activation per realm")
 
+// RealmActivation is when a realm began. Phone says a phone activated it, which
+// on a demo server means the phone demo and its own lifetime.
+type RealmActivation struct {
+	At    time.Time
+	Phone bool
+}
+
 // RealmActivations returns, for every realm that has ever had an installation
-// activated, the earliest activation time. Revoked records count: a demo
-// realm's lifetime starts at its activation and nothing later resets it.
-func (m *Manager) RealmActivations() (map[string]time.Time, error) {
-	activations := map[string]time.Time{}
+// activated, its earliest activation. Revoked records count: a demo realm's
+// lifetime starts at its activation and nothing later resets it.
+func (m *Manager) RealmActivations() (map[string]RealmActivation, error) {
+	activations := map[string]RealmActivation{}
 	err := withFileLock(filepath.Join(m.config.Root, ".activation.lock"), func() error {
 		records, err := m.recordsLocked()
 		if err != nil {
@@ -515,8 +525,8 @@ func (m *Manager) RealmActivations() (map[string]time.Time, error) {
 			if record.ActivatedAt == nil {
 				continue
 			}
-			if first, ok := activations[record.RealmID]; !ok || record.ActivatedAt.Before(first) {
-				activations[record.RealmID] = record.ActivatedAt.UTC()
+			if first, ok := activations[record.RealmID]; !ok || record.ActivatedAt.Before(first.At) {
+				activations[record.RealmID] = RealmActivation{At: record.ActivatedAt.UTC(), Phone: record.Kind == onboarding.KindMobile}
 			}
 		}
 		return nil
@@ -524,28 +534,28 @@ func (m *Manager) RealmActivations() (map[string]time.Time, error) {
 	return activations, err
 }
 
-// ClientRealmActivatedAt resolves the realm of one credential and returns when
-// that realm was first activated, for the SSH entry that knows only the
-// operation and client it was invoked with.
-func (m *Manager) ClientRealmActivatedAt(operationID, clientID string) (time.Time, bool, error) {
+// ClientRealmActivation resolves the realm of one credential and returns its
+// activation, for the SSH entry that knows only the operation and client it was
+// invoked with.
+func (m *Manager) ClientRealmActivation(operationID, clientID string) (RealmActivation, bool, error) {
 	record, err := readRecord(m.recordPath(operationID))
 	if err != nil {
-		return time.Time{}, false, err
+		return RealmActivation{}, false, err
 	}
 	if record.ClientID != clientID {
-		return time.Time{}, false, errors.New("activation record does not belong to client")
+		return RealmActivation{}, false, errors.New("activation record does not belong to client")
 	}
-	return m.RealmActivatedAt(record.RealmID)
+	return m.RealmActivation(record.RealmID)
 }
 
-// RealmActivatedAt is RealmActivations for one realm.
-func (m *Manager) RealmActivatedAt(realmID string) (time.Time, bool, error) {
+// RealmActivation is RealmActivations for one realm.
+func (m *Manager) RealmActivation(realmID string) (RealmActivation, bool, error) {
 	activations, err := m.RealmActivations()
 	if err != nil {
-		return time.Time{}, false, err
+		return RealmActivation{}, false, err
 	}
-	at, ok := activations[realmID]
-	return at, ok, nil
+	activation, ok := activations[realmID]
+	return activation, ok, nil
 }
 
 // ActiveClientsInRealm returns the immutable client part of a realm-removal
@@ -896,7 +906,11 @@ func (m *Manager) publishServiceFiles(ctx context.Context, record Record, activa
 		// Same commit as the first view: the client never sees its realm
 		// without also seeing when it ends.
 		demoPath := filepath.Join(m.config.ServiceWorkingCopy, "clients", record.ClientID, clientview.DemoFileName)
-		demo := clientview.Demo{Schema: clientview.DemoSchema, ExpiresAt: activatedAt.Add(m.config.DemoRealmTTL).UTC()}
+		ttl := m.config.DemoRealmTTL
+		if record.Kind == onboarding.KindMobile && m.config.DemoPhoneRealmTTL > 0 {
+			ttl = m.config.DemoPhoneRealmTTL
+		}
+		demo := clientview.Demo{Schema: clientview.DemoSchema, ExpiresAt: activatedAt.Add(ttl).UTC()}
 		if err := atomicWriteJSON(demoPath, demo, 0o600); err != nil {
 			return 0, err
 		}

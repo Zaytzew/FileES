@@ -38,8 +38,8 @@ func TestDemoReapDeletesExpiredRealmsToZero(t *testing.T) {
 		t.Fatal(err)
 	}
 	policy := serverconfig.DemoPolicy{Enabled: true, RealmTTL: time.Minute}
-	youngAt := activations[youngRealm]
-	if !activations[f.targetRealm].Before(youngAt) || !activations[f.otherRealm].Before(youngAt) {
+	youngAt := activations[youngRealm].At
+	if !activations[f.targetRealm].At.Before(youngAt) || !activations[f.otherRealm].At.Before(youngAt) {
 		t.Fatalf("fixture activations are not ordered: %v", activations)
 	}
 	// The instant the young realm still has one nanosecond left.

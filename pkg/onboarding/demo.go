@@ -31,6 +31,9 @@ type DemoOrigin struct {
 	UIDHash   string    `json:"uid_hash"`
 	EmailHash string    `json:"email_hash"`
 	CreatedAt time.Time `json:"created_at"`
+	// Phone marks the phone demo: no mailbox, its own lifetime and quota, and an
+	// address that does not count against the desktop demo.
+	Phone bool `json:"phone,omitempty"`
 }
 
 // DemoRecordRetention is how long a finished demo operation is kept: the
@@ -44,8 +47,8 @@ const DemoRecordRetention = 14 * 24 * time.Hour
 // an activated one when its realm's TTL ran out, one never activated when its
 // OTP window closed. Operations that did not come from the demo endpoint are
 // never touched, and nothing still live is. It answers how many it deleted.
-func (s *Files) PruneDemoRecords(realmTTL, keep time.Duration) (int, error) {
-	if realmTTL <= 0 || keep <= 0 {
+func (s *Files) PruneDemoRecords(realmTTL, phoneRealmTTL, keep time.Duration) (int, error) {
+	if realmTTL <= 0 || phoneRealmTTL <= 0 || keep <= 0 {
 		return 0, errors.New("demo record pruning needs a realm TTL and a retention")
 	}
 	deleted := 0
@@ -74,7 +77,11 @@ func (s *Files) PruneDemoRecords(realmTTL, keep time.Duration) (int, error) {
 			}
 			end := bundle.Operation.ExpiresAt
 			if bundle.Operation.ActivatedAt != nil {
-				end = bundle.Operation.ActivatedAt.UTC().Add(realmTTL)
+				ttl := realmTTL
+				if bundle.DemoOrigin.Phone {
+					ttl = phoneRealmTTL
+				}
+				end = bundle.Operation.ActivatedAt.UTC().Add(ttl)
 			}
 			if end.IsZero() || now.Sub(end) < keep {
 				continue
@@ -104,6 +111,21 @@ type DemoAdmission struct {
 	ReapGrace time.Duration
 	// FreeBytes reports free space on the repositories volume.
 	FreeBytes func() (int64, error)
+	// The phone demo; PhoneRealmTTL is zero when the server does not offer it.
+	PhoneRealmTTL     time.Duration
+	PhoneRealmQuota   int64
+	PhoneRealmLimit   int
+	PhoneAddressLimit int
+}
+
+// footprint is how long one demo operation's realm lives and how much space it
+// is entitled to. A record outliving a policy that dropped the phone demo falls
+// back to the ordinary values.
+func (a DemoAdmission) footprint(origin *DemoOrigin) (time.Duration, int64) {
+	if origin.Phone && a.PhoneRealmTTL > 0 {
+		return a.PhoneRealmTTL, a.PhoneRealmQuota
+	}
+	return a.RealmTTL, a.RealmQuota
 }
 
 const (
@@ -111,6 +133,9 @@ const (
 	DemoRefusedAddress      = "demo_address_cooling_down"
 	DemoRefusedPending      = "demo_request_pending"
 	DemoRefusedCapacity     = "demo_capacity"
+	// DemoPhoneActive tells a phone its realm is still alive: there is no second
+	// activation, so it reconnects with the key it already has.
+	DemoPhoneActive = "demo_phone_active"
 )
 
 // DemoRefusal is an admission answer, not a failure: the client shows it and,
@@ -255,7 +280,7 @@ func (s *Files) demoAdmitLocked(origin DemoOrigin, admission DemoAdmission, now 
 			refusal = candidate
 		}
 	}
-	live := 0
+	var reserved int64
 	var nextFree time.Time
 	for _, path := range paths {
 		if strings.HasPrefix(filepath.Base(path), claimPrefix) {
@@ -272,26 +297,27 @@ func (s *Files) demoAdmitLocked(origin DemoOrigin, admission DemoAdmission, now 
 			continue
 		}
 		op, other := bundle.Operation, bundle.DemoOrigin
+		lifetime, quota := admission.footprint(other)
 		var occupiedUntil time.Time
 		switch {
 		case op.ActivatedAt != nil:
-			realmEnd := op.ActivatedAt.UTC().Add(admission.RealmTTL)
+			realmEnd := op.ActivatedAt.UTC().Add(lifetime)
 			if other.UIDHash == origin.UIDHash {
 				refuse(DemoRefusedInstallation, time.Time{})
 			}
-			if other.IPHash == origin.IPHash && now.Before(realmEnd.Add(admission.IPBlock)) {
+			if !other.Phone && other.IPHash == origin.IPHash && now.Before(realmEnd.Add(admission.IPBlock)) {
 				refuse(DemoRefusedAddress, realmEnd.Add(admission.IPBlock))
 			}
 			occupiedUntil = realmEnd.Add(admission.ReapGrace)
 		case now.Before(op.ExpiresAt) && op.State != OperationExpired && op.State != OperationOTPExhausted:
-			if other.UIDHash == origin.UIDHash || other.IPHash == origin.IPHash || other.EmailHash == origin.EmailHash {
+			if other.UIDHash == origin.UIDHash || (!other.Phone && (other.IPHash == origin.IPHash || other.EmailHash == origin.EmailHash)) {
 				refuse(DemoRefusedPending, op.ExpiresAt)
 			}
 			// A pending request may still become a realm; it holds its quota.
 			occupiedUntil = op.ExpiresAt
 		}
 		if now.Before(occupiedUntil) {
-			live++
+			reserved += quota
 			if nextFree.IsZero() || occupiedUntil.Before(nextFree) {
 				nextFree = occupiedUntil
 			}
@@ -304,7 +330,7 @@ func (s *Files) demoAdmitLocked(origin DemoOrigin, admission DemoAdmission, now 
 	if err != nil {
 		return nil, err
 	}
-	if free < int64(live+1)*admission.RealmQuota {
+	if free < reserved+admission.RealmQuota {
 		until := nextFree
 		if until.IsZero() {
 			// Nothing of ours holds the space; the volume is simply full.

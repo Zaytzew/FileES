@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"filees/pkg/clientview"
+	"filees/pkg/onboarding"
 
 	"github.com/google/uuid"
 )
@@ -57,11 +58,11 @@ func TestDemoRealmAdmitsOneActivationEver(t *testing.T) {
 		t.Fatalf("another realm refused: %v", err)
 	}
 
-	activatedAt, found, err := manager.RealmActivatedAt(realmID)
-	if err != nil || !found || activatedAt.IsZero() {
-		t.Fatalf("activatedAt=%v found=%v err=%v", activatedAt, found, err)
+	realm, found, err := manager.RealmActivation(realmID)
+	if err != nil || !found || realm.At.IsZero() || realm.Phone {
+		t.Fatalf("realm=%+v found=%v err=%v", realm, found, err)
 	}
-	if _, found, err := manager.RealmActivatedAt(other.RealmID); err != nil || found {
+	if _, found, err := manager.RealmActivation(other.RealmID); err != nil || found {
 		t.Fatalf("staged-only realm reported as activated: found=%v err=%v", found, err)
 	}
 }
@@ -97,9 +98,9 @@ func TestDemoActivationAnnouncesWhenTheRealmEnds(t *testing.T) {
 	if _, err := manager.Publish(context.Background(), grant); err != nil {
 		t.Fatal(err)
 	}
-	activatedAt, found, err := manager.RealmActivatedAt(grant.RealmID)
+	realm, found, err := manager.RealmActivation(grant.RealmID)
 	if err != nil || !found {
-		t.Fatalf("activatedAt found=%v err=%v", found, err)
+		t.Fatalf("realm found=%v err=%v", found, err)
 	}
 
 	clientDir := filepath.Join(config.ServiceWorkingCopy, "clients", grant.ClientID)
@@ -107,7 +108,7 @@ func TestDemoActivationAnnouncesWhenTheRealmEnds(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("demo announcement found=%v err=%v", found, err)
 	}
-	if want := activatedAt.Add(120 * time.Minute).UTC(); !demo.ExpiresAt.Equal(want) {
+	if want := realm.At.Add(120 * time.Minute).UTC(); !demo.ExpiresAt.Equal(want) {
 		t.Fatalf("expires_at=%s, want activated_at+TTL=%s", demo.ExpiresAt, want)
 	}
 	// Committed, not only written: the client receives it by svn update.
@@ -118,6 +119,39 @@ func TestDemoActivationAnnouncesWhenTheRealmEnds(t *testing.T) {
 	// And view.json stays exactly what every client already reads.
 	if _, err := clientview.Load(filepath.Join(clientDir, "view.json")); err != nil {
 		t.Fatalf("view.json no longer decodes strictly: %v", err)
+	}
+}
+
+// A phone realm lives by its own TTL: the announcement and RealmActivation, which
+// the reaper and the door read, must agree that it is a phone's.
+func TestDemoPhoneActivationAnnouncesItsOwnEnd(t *testing.T) {
+	manager, config := newActivationTestManager(t)
+	manager.config.SingleActivationPerRealm = true
+	manager.config.DemoRealmTTL = 120 * time.Minute
+	manager.config.DemoPhoneRealmTTL = 7 * 24 * time.Hour
+	manager.config.MobileEntryPath = "/usr/local/libexec/filees/filees-mobile-v1"
+
+	grant :=testActivationGrant(t, time.Now().Add(time.Hour))
+	grant.Kind = onboarding.KindMobile
+	if err := manager.Stage(grant); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.RecordProof(grant.OperationID, grant.ClientID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := manager.Publish(context.Background(), grant); err != nil {
+		t.Fatal(err)
+	}
+	realm, found, err := manager.RealmActivation(grant.RealmID)
+	if err != nil || !found || !realm.Phone {
+		t.Fatalf("realm=%+v found=%v err=%v", realm, found, err)
+	}
+	demo, found, err := clientview.LoadDemo(filepath.Join(config.ServiceWorkingCopy, "clients", grant.ClientID, clientview.DemoFileName))
+	if err != nil || !found {
+		t.Fatalf("demo announcement found=%v err=%v", found, err)
+	}
+	if want := realm.At.Add(7 * 24 * time.Hour).UTC(); !demo.ExpiresAt.Equal(want) {
+		t.Fatalf("expires_at=%s, want activated_at+phone TTL=%s", demo.ExpiresAt, want)
 	}
 }
 

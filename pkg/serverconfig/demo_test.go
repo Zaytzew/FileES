@@ -39,10 +39,37 @@ func TestDemoSectionIsTheWholePolicyOrNothing(t *testing.T) {
 
 	activated := time.Date(2026, 9, 17, 12, 0, 0, 0, time.UTC)
 	policy := DemoPolicy{Enabled: true, RealmTTL: 2 * time.Hour}
-	if policy.Expired(activated, activated.Add(2*time.Hour-time.Nanosecond)) || !policy.Expired(activated, activated.Add(2*time.Hour)) {
+	if policy.Expired(activated, false, activated.Add(2*time.Hour-time.Nanosecond)) || !policy.Expired(activated, false, activated.Add(2*time.Hour)) {
 		t.Fatal("expiry boundary is not activation plus TTL")
 	}
-	if (DemoPolicy{}).Expired(activated, activated.Add(1000*time.Hour)) {
+	if (DemoPolicy{}).Expired(activated, false, activated.Add(1000*time.Hour)) {
 		t.Fatal("an ordinary server expired a realm")
+	}
+}
+
+func TestDemoPhoneIsOfferedOnlyWhenConfigured(t *testing.T) {
+	zero := 0
+	demo := func(phone string) File {
+		return File{Demo: &DemoFile{RealmTTL: "120m", PhoneRealmTTL: phone}, Repositories: RepositoryFile{DeletionRetentionDays: &zero}}
+	}
+	off, err := resolveDemo(demo(""))
+	if err != nil || off.PhoneRealmTTL != 0 || off.PhoneRealmQuota != 0 {
+		t.Fatalf("policy=%+v err=%v, want no phone demo", off, err)
+	}
+	on, err := resolveDemo(demo("168h"))
+	if err != nil || on.PhoneRealmTTL != 7*24*time.Hour || on.PhoneRealmQuota != DemoPhoneRealmQuota || on.PhoneRealmLimit != DemoPhoneRealmLimit || on.PhoneAddressLimit != DemoPhoneAddressLimit {
+		t.Fatalf("policy=%+v err=%v", on, err)
+	}
+	for _, invalid := range []string{"30s", "337h", "week"} {
+		if _, err := resolveDemo(demo(invalid)); err == nil || !strings.Contains(err.Error(), "phone_realm_ttl") {
+			t.Fatalf("%q: err=%v", invalid, err)
+		}
+	}
+	activated := time.Date(2026, 10, 30, 12, 0, 0, 0, time.UTC)
+	if on.Expired(activated, true, activated.Add(7*24*time.Hour-time.Nanosecond)) || !on.Expired(activated, true, activated.Add(7*24*time.Hour)) {
+		t.Fatal("a phone realm does not live by its own TTL")
+	}
+	if !on.Expired(activated, false, activated.Add(2*time.Hour)) {
+		t.Fatal("a desktop realm took the phone TTL")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"time"
 
+	"filees/pkg/activation"
 	control "filees/pkg/control/v1"
 	"filees/pkg/repoworker"
 	"filees/pkg/serverconfig"
@@ -15,7 +16,7 @@ import (
 var errDemoRealmExpired = errors.New("demo realm has expired")
 
 type realmActivationReader interface {
-	RealmActivatedAt(string) (time.Time, bool, error)
+	RealmActivation(string) (activation.RealmActivation, bool, error)
 }
 
 type demoRealmAdmission struct {
@@ -31,11 +32,11 @@ func (a demoRealmAdmission) Admit(session repoworker.Session, _ control.Ticket) 
 	if a.Activations == nil {
 		return errors.New("demo admission service is unavailable")
 	}
-	activatedAt, found, err := a.Activations.RealmActivatedAt(session.RealmID)
+	realm, found, err := a.Activations.RealmActivation(session.RealmID)
 	if err != nil {
 		return err
 	}
-	if found && a.Policy.Expired(activatedAt, a.now()) {
+	if found && a.Policy.Expired(realm.At, realm.Phone, a.now()) {
 		return errDemoRealmExpired
 	}
 	return nil
@@ -61,7 +62,7 @@ func (c admissionChain) Admit(session repoworker.Session, ticket control.Ticket)
 }
 
 type clientRealmActivationReader interface {
-	ClientRealmActivatedAt(operationID, clientID string) (time.Time, bool, error)
+	ClientRealmActivation(operationID, clientID string) (activation.RealmActivation, bool, error)
 }
 
 // demoClientExpired answers the SSH entry, which knows a credential and not a
@@ -70,11 +71,11 @@ func demoClientExpired(policy serverconfig.DemoPolicy, reader clientRealmActivat
 	if !policy.Enabled {
 		return nil
 	}
-	activatedAt, found, err := reader.ClientRealmActivatedAt(operationID, clientID)
+	realm, found, err := reader.ClientRealmActivation(operationID, clientID)
 	if err != nil {
 		return err
 	}
-	if found && policy.Expired(activatedAt, now) {
+	if found && policy.Expired(realm.At, realm.Phone, now) {
 		return errDemoRealmExpired
 	}
 	return nil

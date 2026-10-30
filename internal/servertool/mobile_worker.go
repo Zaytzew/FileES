@@ -139,9 +139,13 @@ func runAdmittedMobileProofWorker(configPath string, args []string, stdout, stde
 		report(stderr, "filees-worker mobile-proof record", err)
 		return ExitTempFail
 	}
-	if err := files.CompletePossessionProof(operationID, op.DeployRequestID); err != nil {
-		report(stderr, "filees-worker mobile-proof state", err)
-		return ExitTempFail
+	// The phone probes with a proof before every pairing attempt, so a retry after
+	// a lost finish answer, or a return to a live demo, arrives here already active.
+	if op.State != onboarding.OperationActive {
+		if err := files.CompletePossessionProof(operationID, op.DeployRequestID); err != nil {
+			report(stderr, "filees-worker mobile-proof state", err)
+			return ExitTempFail
+		}
 	}
 	if err := writeJSON(stdout, mobileWorkerResult{Schema: mobileWorkerResultSchema, Status: "proved", OperationID: operationID, ClientID: clientID}); err != nil {
 		return ExitSoftware

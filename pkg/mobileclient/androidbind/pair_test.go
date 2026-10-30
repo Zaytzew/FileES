@@ -29,6 +29,10 @@ type fakePairingServer struct {
 	pushedToken  string
 	provenKey    ssh.PublicKey
 	seenCommands []string
+
+	// The demo door; see pair_demo_test.go.
+	demoAnswer  func(request []byte) []byte
+	demoRequest []byte
 }
 
 func (f *fakePairingServer) commands() []string {
@@ -72,9 +76,12 @@ func startFakePairingServer(t *testing.T, f *fakePairingServer) string {
 	t.Cleanup(func() { listener.Close() })
 
 	config := &ssh.ServerConfig{
-		PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+		PublicKeyCallback: func(meta ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
 			f.mu.Lock()
 			defer f.mu.Unlock()
+			if meta.User() == "_filees-onboard" {
+				return &ssh.Permissions{}, nil
+			}
 			if f.provenKey == nil {
 				return nil, errors.New("fake pairing server: no key staged yet")
 			}
@@ -144,6 +151,14 @@ func (f *fakePairingServer) serveOneExec(channel ssh.Channel, requests <-chan *s
 		status := uint32(0)
 		var result wireResult
 		switch payload.Command {
+		case "filees onboard-v1":
+			stdin, _ := io.ReadAll(channel)
+			f.mu.Lock()
+			f.demoRequest = stdin
+			f.mu.Unlock()
+			channel.Write(f.demoAnswer(stdin))
+			channel.SendRequest("exit-status", false, ssh.Marshal(struct{ Status uint32 }{0}))
+			return
 		case "filees mobile-onboard-v1":
 			stdin, _ := io.ReadAll(channel)
 			var push wirePushPayload

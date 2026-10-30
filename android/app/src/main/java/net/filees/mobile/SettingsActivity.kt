@@ -1070,26 +1070,28 @@ class SettingsActivity : AppCompatActivity() {
         val json = try {
             JSONObject(payload)
         } catch (_: Exception) {
+            showPairingProblem(getString(R.string.error_pair_unreadable))
             return
         }
         binding.editPairingPayload.text?.clear()
         Thread {
             try {
-                Androidbind.pairJSON(
-                    filesDir.absolutePath,
-                    json.getString("address"),
-                    json.getString("host_public_key"),
-                    json.getString("token"),
-                )
-                FileesSession.putAndSelect(
-                    getSharedPreferences(FileesSession.PREFS, MODE_PRIVATE),
-                    json.getString("address"),
-                    json.getString("host_public_key"),
-                )
+                val address = json.getString("address")
+                val hostKey = json.getString("host_public_key")
+                val refusal = DemoPairing.pair(this, json, address, hostKey)
+                if (refusal != null) {
+                    uiSafe { showPairingProblem(refusal) }
+                    return@Thread
+                }
+                FileesSession.putAndSelect(getSharedPreferences(FileesSession.PREFS, MODE_PRIVATE), address, hostKey)
                 uiSafe { finish() }
             } catch (_: Exception) {
-                // Main screen shows connection errors on resume.
+                uiSafe { showPairingProblem(getString(R.string.error_pair)) }
             }
         }.start()
+    }
+
+    private fun showPairingProblem(message: String) {
+        AlertDialog.Builder(this).setMessage(message).setPositiveButton(android.R.string.ok, null).show()
     }
 }

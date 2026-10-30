@@ -301,4 +301,10 @@
     <string name="watch_retry_earliest">Próximo intento no antes de %1$s.</string>
     <string name="watch_retry_scheduled">Esperando a que Android inicie la tarea.</string>
     <string name="watch_pause_start">Android ha pausado el envío en segundo plano. Abre FileES para reanudar la cola guardada.</string>
+    <string name="error_pair_unreadable">Este no es un código de emparejamiento de FileES.</string>
+    <string name="demo_refused_used">La demo en este teléfono ha terminado. Podrás volver a empezar 14 días después de su fin.</string>
+    <string name="demo_refused_active">La demo en este teléfono sigue activa, pero tras reinstalar la aplicación no puede volver a ella. Podrás volver a empezar 14 días después de su fin.</string>
+    <string name="demo_refused_address">Ya hay demasiadas demos activas desde esta red. Inténtalo de nuevo más tarde.</string>
+    <string name="demo_refused_capacity">El servidor de demo está lleno en este momento. Inténtalo de nuevo más tarde.</string>
+    <string name="demo_refused_pending">El emparejamiento de la demo sigue en curso. Inténtalo de nuevo en unos minutos.</string>
 </resources>

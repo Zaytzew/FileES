@@ -307,4 +307,10 @@
     <string name="watch_retry_earliest">Next attempt no earlier than %1$s.</string>
     <string name="watch_retry_scheduled">Waiting for Android to start the task.</string>
     <string name="watch_pause_start">Android paused background sending. Open FileES to resume the saved queue.</string>
+    <string name="error_pair_unreadable">This is not a FileES pairing code.</string>
+    <string name="demo_refused_used">The demo on this phone has ended. You can start again 14 days after it ended.</string>
+    <string name="demo_refused_active">The demo on this phone is still running, but after a reinstall the app cannot return to it. You can start again 14 days after it ends.</string>
+    <string name="demo_refused_address">Too many demos are already running from this network. Please try again later.</string>
+    <string name="demo_refused_capacity">The demo server is full right now. Please try again later.</string>
+    <string name="demo_refused_pending">Demo pairing is still in progress. Please try again in a few minutes.</string>
 </resources>

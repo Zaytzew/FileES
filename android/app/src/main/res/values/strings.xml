@@ -317,4 +317,10 @@
     <string name="watch_retry_earliest">Ponowna próba nie wcześniej niż %1$s.</string>
     <string name="watch_retry_scheduled">Oczekiwanie na uruchomienie przez Androida.</string>
     <string name="watch_pause_start">Android wstrzymał wysyłkę w tle. Otwórz FileES, aby wznowić zachowaną kolejkę.</string>
+    <string name="error_pair_unreadable">To nie jest kod parowania FileES.</string>
+    <string name="demo_refused_used">Demo na tym telefonie już się skończyło. Spróbować od nowa można 14 dni po jego końcu.</string>
+    <string name="demo_refused_active">Demo na tym telefonie jeszcze trwa, ale po ponownej instalacji aplikacja nie może do niego wrócić. Spróbować od nowa można 14 dni po jego końcu.</string>
+    <string name="demo_refused_address">Z tej sieci działa już zbyt wiele demo. Spróbuj ponownie później.</string>
+    <string name="demo_refused_capacity">Serwer demo jest teraz pełny. Spróbuj ponownie później.</string>
+    <string name="demo_refused_pending">Parowanie z demo jeszcze trwa. Spróbuj ponownie za kilka minut.</string>
 </resources>

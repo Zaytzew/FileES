@@ -34,7 +34,22 @@ Fakty na stronie muszą zgadzać się z polityką demo:
 - bez grantów i bez parowania telefonu;
 - zapis aktywacji usuwany po 14 dniach (r1491).
 
+- demo na telefonie: 7 dni i 100 MB, kod QR na tej stronie (`#android`).
+
 Przy zmianie polityki trzeba zaktualizować także tę stronę.
+
+## Kod QR demo na telefonie
+
+Kod jest jawny i siedzi w pliku strony, bo httpd nie serwuje innych plików.
+Zmienia się tylko razem z kluczem hosta serwera, np. po jego przebudowie:
+
+```sh
+go run tools/demo-phone-qr.go "<ssh-ed25519 AAAA...>"
+```
+
+Klucz podaje się bez komentarza, z `/etc/ssh/ssh_host_ed25519_key.pub` na
+serwerze. Sekcji `#android` nie wolno wdrażać przed serwerem z
+`demo.phone_realm_ttl` i przed opisaniem demo na telefonie w polityce prywatności.
 
 ## Historia wdrożeń
 

@@ -394,6 +394,16 @@ func TestRunMobileFinishWorkerPublishesAfterProof(t *testing.T) {
 	if err := json.Unmarshal(replayOut.Bytes(), &replay); err != nil || replay.ServiceRevision != result.ServiceRevision {
 		t.Fatalf("replay=%+v want revision=%d", replay, result.ServiceRevision)
 	}
+
+	// PairJSON probes with a proof first, so a phone that lost the finish answer
+	// reaches the replay above only if a proof still passes once active.
+	var probeOut, probeErr bytes.Buffer
+	if code := runMobileProofWorker(f.configPath, []string{operationID, clientID}, &probeOut, &probeErr); code != ExitOK {
+		t.Fatalf("proof after activation code=%d stderr=%s", code, probeErr.String())
+	}
+	if op, err = store.GetOperation(operationID); err != nil || op.State != onboarding.OperationActive {
+		t.Fatalf("operation=%+v err=%v, a repeated proof must not move it", op, err)
+	}
 }
 
 // TestRunMobileFinishWorkerReplaySucceedsPastTTL is the A-02 regression

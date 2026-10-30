@@ -109,6 +109,11 @@ func TestDemoPhoneFinishSeedsARepositoryThatEndsWithTheRealm(t *testing.T) {
 	if youngest, err = reader.Youngest(context.Background(), repositoryPath); err != nil || youngest != 1 {
 		t.Fatalf("youngest=%d err=%v after the replay", youngest, err)
 	}
+	// A phone returning to its live demo starts from proof, which must still pass.
+	var returnOut, returnErr bytes.Buffer
+	if code := runMobileProofWorker(f.configPath, []string{operationID, clientID}, &returnOut, &returnErr); code != ExitOK {
+		t.Fatalf("return proof code=%d stderr=%s", code, returnErr.String())
+	}
 
 	config, err := serverconfig.LoadFor(f.configPath, serverconfig.SecretActivation|serverconfig.SecretOTP)
 	if err != nil {

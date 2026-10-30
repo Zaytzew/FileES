@@ -301,4 +301,10 @@
     <string name="watch_retry_earliest">Nächster Versuch frühestens um %1$s.</string>
     <string name="watch_retry_scheduled">Warten auf den Start durch Android.</string>
     <string name="watch_pause_start">Android hat das Senden im Hintergrund angehalten. Öffne FileES, um die gespeicherte Warteschlange fortzusetzen.</string>
+    <string name="error_pair_unreadable">Das ist kein FileES-Kopplungscode.</string>
+    <string name="demo_refused_used">Die Demo auf diesem Telefon ist beendet. Ein Neustart ist 14 Tage nach ihrem Ende möglich.</string>
+    <string name="demo_refused_active">Die Demo auf diesem Telefon läuft noch, aber nach einer Neuinstallation kann die App nicht zu ihr zurückkehren. Ein Neustart ist 14 Tage nach ihrem Ende möglich.</string>
+    <string name="demo_refused_address">Aus diesem Netzwerk laufen bereits zu viele Demos. Bitte versuche es später erneut.</string>
+    <string name="demo_refused_capacity">Der Demo-Server ist gerade voll. Bitte versuche es später erneut.</string>
+    <string name="demo_refused_pending">Die Demo-Kopplung läuft noch. Bitte versuche es in einigen Minuten erneut.</string>
 </resources>

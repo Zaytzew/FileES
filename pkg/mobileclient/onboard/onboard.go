@@ -267,14 +267,22 @@ func pinnedHostKey(pinned ssh.PublicKey) ssh.HostKeyCallback {
 // package shares, differing only in auth method, exec command and whether
 // there is a stdin payload to send.
 func dialExecAndDecode(ctx context.Context, address string, timeout time.Duration, config *ssh.ClientConfig, command string, stdin []byte) (workerResult, error) {
+	var result workerResult
+	if err := dialExecInto(ctx, address, timeout, config, command, stdin, &result); err != nil {
+		return workerResult{}, err
+	}
+	return result, nil
+}
+
+func dialExecInto(ctx context.Context, address string, timeout time.Duration, config *ssh.ClientConfig, command string, stdin []byte, result any) error {
 	connection, err := (&net.Dialer{Timeout: timeout}).DialContext(ctx, "tcp", address)
 	if err != nil {
-		return workerResult{}, fmt.Errorf("onboard: dial: %w", err)
+		return fmt.Errorf("onboard: dial: %w", err)
 	}
 	defer connection.Close()
 	if deadline, ok := ctx.Deadline(); ok {
 		if err := connection.SetDeadline(deadline); err != nil {
-			return workerResult{}, fmt.Errorf("onboard: set deadline: %w", err)
+			return fmt.Errorf("onboard: set deadline: %w", err)
 		}
 	}
 	stop := context.AfterFunc(ctx, func() { _ = connection.Close() })
@@ -282,14 +290,14 @@ func dialExecAndDecode(ctx context.Context, address string, timeout time.Duratio
 
 	clientConn, channels, requests, err := ssh.NewClientConn(connection, address, config)
 	if err != nil {
-		return workerResult{}, fmt.Errorf("onboard: handshake: %w", err)
+		return fmt.Errorf("onboard: handshake: %w", err)
 	}
 	client := ssh.NewClient(clientConn, channels, requests)
 	defer client.Close()
 
 	session, err := client.NewSession()
 	if err != nil {
-		return workerResult{}, fmt.Errorf("onboard: open session: %w", err)
+		return fmt.Errorf("onboard: open session: %w", err)
 	}
 	defer session.Close()
 
@@ -298,26 +306,25 @@ func dialExecAndDecode(ctx context.Context, address string, timeout time.Duratio
 	}
 	stdout, err := session.StdoutPipe()
 	if err != nil {
-		return workerResult{}, fmt.Errorf("onboard: stdout pipe: %w", err)
+		return fmt.Errorf("onboard: stdout pipe: %w", err)
 	}
 	if err := session.Start(command); err != nil {
-		return workerResult{}, fmt.Errorf("onboard: start session: %w", err)
+		return fmt.Errorf("onboard: start session: %w", err)
 	}
 
 	// Read the full response before Wait, matching pkg/deploy/session.go and
 	// pkg/mobileclient/sshtransport.Do: an over-long or hung remote must not
 	// be able to block Wait while we are still draining its output.
-	var result workerResult
-	decodeErr := json.NewDecoder(stdout).Decode(&result)
+	decodeErr := json.NewDecoder(stdout).Decode(result)
 
 	if waitErr := session.Wait(); waitErr != nil {
 		if decodeErr != nil {
-			return workerResult{}, fmt.Errorf("onboard: session failed: %w (result decode: %v)", waitErr, decodeErr)
+			return fmt.Errorf("onboard: session failed: %w (result decode: %v)", waitErr, decodeErr)
 		}
-		return workerResult{}, fmt.Errorf("onboard: session failed: %w", waitErr)
+		return fmt.Errorf("onboard: session failed: %w", waitErr)
 	}
 	if decodeErr != nil {
-		return workerResult{}, fmt.Errorf("onboard: decode result: %w", decodeErr)
+		return fmt.Errorf("onboard: decode result: %w", decodeErr)
 	}
-	return result, nil
+	return nil
 }

@@ -313,6 +313,7 @@ class MainActivity : AppCompatActivity() {
         val json = try {
             JSONObject(payload)
         } catch (_: Exception) {
+            showPairingRefusal(getString(R.string.error_pair_unreadable))
             return
         }
         setBusy(true, getString(R.string.status_pairing))
@@ -320,13 +321,24 @@ class MainActivity : AppCompatActivity() {
             try {
                 val address = json.getString("address")
                 val hostKey = json.getString("host_public_key")
-                Androidbind.pairJSON(filesDir.absolutePath, address, hostKey, json.getString("token"))
+                val refusal = DemoPairing.pair(this, json, address, hostKey)
+                if (refusal != null) {
+                    main.post { showPairingRefusal(refusal) }
+                    return@execute
+                }
                 FileesSession.putAndSelect(prefs, address, hostKey)
                 main.post { activate(address, hostKey) }
             } catch (e: Exception) {
                 main.post { failBusy(getString(R.string.error_pair), e) }
             }
         }
+    }
+
+    // A dialog: the busy overlay's text disappears together with the overlay.
+    private fun showPairingRefusal(message: String) {
+        setBusy(false, "")
+        if (isFinishing || isDestroyed) return
+        AlertDialog.Builder(this).setMessage(message).setPositiveButton(android.R.string.ok, null).show()
     }
 
     private fun activate(address: String, hostKey: String) {

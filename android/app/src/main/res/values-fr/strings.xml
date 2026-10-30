@@ -301,4 +301,10 @@
     <string name="watch_retry_earliest">Nouvelle tentative au plus tôt à %1$s.</string>
     <string name="watch_retry_scheduled">En attente du démarrage de la tâche par Android.</string>
     <string name="watch_pause_start">Android a suspendu l’envoi en arrière-plan. Ouvrez FileES pour reprendre la file enregistrée.</string>
+    <string name="error_pair_unreadable">Ce n’est pas un code d’appariement FileES.</string>
+    <string name="demo_refused_used">La démo sur ce téléphone est terminée. Vous pourrez recommencer 14 jours après sa fin.</string>
+    <string name="demo_refused_active">La démo sur ce téléphone est toujours en cours, mais après une réinstallation l’application ne peut pas y revenir. Vous pourrez recommencer 14 jours après sa fin.</string>
+    <string name="demo_refused_address">Trop de démos sont déjà en cours depuis ce réseau. Réessayez plus tard.</string>
+    <string name="demo_refused_capacity">Le serveur de démo est plein pour le moment. Réessayez plus tard.</string>
+    <string name="demo_refused_pending">L’appariement de la démo est toujours en cours. Réessayez dans quelques minutes.</string>
 </resources>

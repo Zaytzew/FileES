@@ -29,6 +29,61 @@ type PairResult struct {
 	ServiceRevision int64  `json:"service_revision"`
 }
 
+// DemoPairResult is PairDemoJSON's result shape. Status is "paired" or the demo
+// server's refusal code, which the caller words for the user.
+type DemoPairResult struct {
+	Status            string `json:"status"`
+	RetryAfterMinutes int    `json:"retry_after_minutes,omitempty"`
+}
+
+const demoPairStatusPaired = "paired"
+
+// PairDemoJSON pairs this device with the demo server whose public QR code it
+// read (implementation notes (not distributed)). The code carries no token,
+// so the token comes from the server, against the installation's UID.
+//
+// A server that already knows this device's key is not asked at all: this is a
+// retry or a return to a live demo, and PairJSON resumes it from proof without
+// a token. Everything after the token is the ordinary pairing path.
+func PairDemoJSON(storeDir, address, hostPublicKey, installationUID string) (string, error) {
+	if strings.TrimSpace(storeDir) == "" {
+		return "", errors.New("androidbind: store_dir is required")
+	}
+	ident, err := loadOrCreateIdentity(storeDir)
+	if err != nil {
+		return "", fmt.Errorf("androidbind: identity: %w", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), pairTimeout)
+	defer cancel()
+	proof := onboard.ProofConfig{Address: address, User: mobileOperationalUser, HostPublicKey: hostPublicKey, Signer: ident.signer}
+	token := ""
+	if _, _, err := onboard.ProveInstallationKey(ctx, proof); err != nil {
+		if !onboard.IsKeyUnauthorized(err) {
+			return "", fmt.Errorf("androidbind: prove installation key: %w", err)
+		}
+		answer, err := onboard.RequestDemoPhoneToken(ctx, onboard.PairingConfig{Address: address, HostPublicKey: hostPublicKey}, installationUID)
+		if err != nil {
+			return "", fmt.Errorf("androidbind: demo token: %w", err)
+		}
+		if answer.Status != onboard.DemoPhoneAccepted {
+			return marshalDemoPairResult(DemoPairResult{Status: answer.Status, RetryAfterMinutes: answer.RetryAfterMinutes})
+		}
+		token = answer.PairingToken
+	}
+	if _, err := PairJSON(storeDir, address, hostPublicKey, token); err != nil {
+		return "", err
+	}
+	return marshalDemoPairResult(DemoPairResult{Status: demoPairStatusPaired})
+}
+
+func marshalDemoPairResult(result DemoPairResult) (string, error) {
+	raw, err := json.Marshal(result)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
 // PairJSON drives the mobile pairing sequence
 // (implementation notes (not distributed) §4.2) using this device's
 // already-persisted installation public key (the same identity NewClient

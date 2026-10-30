@@ -78,7 +78,7 @@ func run(ctx context.Context, configPath string) error {
 		return err
 	}
 	defer cleanup()
-	mailer, mailerDone, err := startPublicMailer(configPath)
+	mailer, mailerDone, err := startPublicMailer(configPath, owner)
 	if err != nil {
 		return err
 	}
@@ -207,9 +207,15 @@ func authorityGateSandboxPaths(root string) []obsandbox.Path {
 	}
 }
 
-func startPublicMailer(configPath string) (*exec.Cmd, <-chan error, error) {
+func startPublicMailer(configPath string, owner *storage.Owner) (*exec.Cmd, <-chan error, error) {
 	command := exec.Command(publicMailerPath, "-config", configPath, "public-loop")
 	command.Stdout, command.Stderr = os.Stdout, os.Stderr
+	// SIGKILL cannot run the parent's kill/wait defer. Keep the lifetime lock
+	// in the mailer too, so neither a replacement authority nor an installer
+	// can mistake that orphan for a completely stopped service family.
+	if err := owner.Inherit(command); err != nil {
+		return nil, nil, fmt.Errorf("inherit public share lifetime: %w", err)
+	}
 	if err := command.Start(); err != nil {
 		return nil, nil, fmt.Errorf("start public share mailer: %w", err)
 	}

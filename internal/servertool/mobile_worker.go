@@ -161,13 +161,19 @@ func RunMobileFinishWorker(args []string, stdout, stderr io.Writer) int {
 }
 
 func runMobileFinishWorker(configPath string, args []string, stdout, stderr io.Writer) int {
+	return runMobileFinishWorkerWithGuard(configPath, repositoryWorkerPath, args, stdout, stderr)
+}
+
+func runMobileFinishWorkerWithGuard(configPath, guardExecutable string, args []string, stdout, stderr io.Writer) int {
 	if len(args) != 2 || args[0] == "" || args[1] == "" {
 		return ExitUsage
 	}
-	return runConfiguredCapacityWriter(configPath, stderr, func() int { return runAdmittedMobileFinishWorker(configPath, args, stdout, stderr) })
+	return runConfiguredCapacityWriter(configPath, stderr, func() int {
+		return runAdmittedMobileFinishWorker(configPath, guardExecutable, args, stdout, stderr)
+	})
 }
 
-func runAdmittedMobileFinishWorker(configPath string, args []string, stdout, stderr io.Writer) int {
+func runAdmittedMobileFinishWorker(configPath, guardExecutable string, args []string, stdout, stderr io.Writer) int {
 	if len(args) != 2 || args[0] == "" || args[1] == "" {
 		fmt.Fprintln(stderr, "filees-worker mobile-finish: operation_id and client_id required")
 		return ExitUsage
@@ -206,6 +212,15 @@ func runAdmittedMobileFinishWorker(configPath string, args []string, stdout, std
 	if err != nil {
 		report(stderr, "filees-worker mobile-finish publish", err)
 		return ExitTempFail
+	}
+	// On a demo server a mobile operation can only be the phone demo: ordinary
+	// pairing is refused there. Before the operation counts as active, so a phone
+	// that lost this answer repeats the finish and the seeding resumes.
+	if config.Demo.PhoneRealmTTL > 0 && grant.Kind == onboarding.KindMobile {
+		if err := seedDemoPhoneRepository(context.Background(), config, guardExecutable, grant.RealmID); err != nil {
+			report(stderr, "filees-worker mobile-finish demo repository", err)
+			return ExitTempFail
+		}
 	}
 	if err := files.CompleteActivation(operationID, grant.DeployRequestID, revision); err != nil {
 		report(stderr, "filees-worker mobile-finish activate", err)

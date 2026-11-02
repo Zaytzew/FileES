@@ -17,6 +17,7 @@ import (
 
 	"filees/pkg/client"
 	"filees/pkg/commit"
+	"filees/pkg/ipcserver"
 	"filees/pkg/localrepo"
 	"golang.org/x/sys/windows"
 )
@@ -265,7 +266,7 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 	var err error
 	complete := false
 	defer func() {
-		if err != nil && ctx.Err() == nil && !errors.Is(err, commit.ErrLocalStatusBusy) && !anchorProviderFetchBusy(err) {
+		if err != nil && ctx.Err() == nil && !anchorTreeRefreshBusy(err) {
 			m.setTreeRuntimeError(record, err)
 		} else if complete {
 			m.setTreeRuntimeError(record, nil)
@@ -273,7 +274,7 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 	}()
 	if refresh.target == nil {
 		old, target, err = m.readAnchorTreeRefresh(turn, record)
-		if !errors.Is(err, commit.ErrLocalStatusBusy) {
+		if !anchorTreeRefreshBusy(err) {
 			refresh.next = time.Now().Add(time.Minute)
 		}
 		if err != nil {
@@ -370,7 +371,7 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 		err = repo.WithLocalStatus(turn, paths, apply)
 	}
 	if err != nil {
-		if errors.Is(err, commit.ErrLocalStatusBusy) || anchorProviderFetchBusy(err) {
+		if anchorTreeRefreshBusy(err) {
 			// Active FETCH_DATA owns this object's identity until its receipt.
 			// Keep the exact cursor/target for the next ordinary metadata turn;
 			// do not skip it as a local obstruction, publish a receipt or relist.
@@ -400,6 +401,12 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 		refresh.target = nil
 		complete = err == nil
 	}
+}
+
+func anchorTreeRefreshBusy(err error) bool {
+	// The provider can connect before the ordinary SVN runtime is admitted
+	// during startup. This is waiting for a writer, not failed remote metadata.
+	return errors.Is(err, commit.ErrLocalStatusBusy) || errors.Is(err, ipcserver.ErrDepthUnavailable) || anchorProviderFetchBusy(err)
 }
 
 func anchorProviderFetchBusy(err error) bool {

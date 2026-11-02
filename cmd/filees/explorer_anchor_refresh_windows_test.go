@@ -38,6 +38,23 @@ func TestAnchorRefreshBusyDoesNotDelayNextTurn(t *testing.T) {
 	}
 }
 
+func TestAnchorRefreshStartupWaitDoesNotReportFailureOrBackoff(t *testing.T) {
+	m := &anchorManager{}
+	r := localrepo.Record{ServerID: "server", RepoID: "repo"}
+	m.setRuntime(r, "ready", "")
+	refresh := &anchorTreeRefresh{}
+	m.refreshRemoteTree(t.Context(), r, nil, refresh)
+	if !refresh.next.IsZero() || m.runtimeOf(anchorKey(r)).Phase != "ready" {
+		t.Fatal("startup admission was reported as failure/backoff", refresh.next, m.runtimeOf(anchorKey(r)))
+	}
+	m.setTreeRuntimeError(r, errors.New("existing tree failure"))
+	before := *m.runtimeOf(anchorKey(r))
+	m.refreshRemoteTree(t.Context(), r, nil, refresh)
+	if *m.runtimeOf(anchorKey(r)) != before {
+		t.Fatal("startup wait erased previous evidence")
+	}
+}
+
 func (r anchorDelayedTreeReader) Revision(context.Context, string) (int64, error) {
 	if r.headUnavailable {
 		return 0, errors.New("HEAD unavailable")

@@ -263,6 +263,14 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 	defer cancel()
 	var old, target anchorRemoteTree
 	var err error
+	complete := false
+	defer func() {
+		if err != nil && ctx.Err() == nil && !errors.Is(err, commit.ErrLocalStatusBusy) && !anchorProviderFetchBusy(err) {
+			m.setTreeRuntimeError(record, err)
+		} else if complete {
+			m.setTreeRuntimeError(record, nil)
+		}
+	}()
 	if refresh.target == nil {
 		old, target, err = m.readAnchorTreeRefresh(turn, record)
 		if !errors.Is(err, commit.ErrLocalStatusBusy) {
@@ -284,6 +292,7 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 	if refresh.target != nil && refresh.baseline != nil {
 		current, loadErr := loadAnchorRemoteTree(record, root)
 		if loadErr != nil || !reflect.DeepEqual(current, *refresh.baseline) {
+			err = loadErr
 			refresh.target = nil
 			return
 		}
@@ -293,11 +302,13 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 		// Network I/O held neither global intent nor directory handles. A
 		// move, a new seed, or a newer manifest invalidates this whole result.
 		if loadErr != nil || root != old.Root || !reflect.DeepEqual(current, old) {
+			err = loadErr
 			return
 		}
 		hints, hintErr := loadAnchorRemoteTreeAt(record, root, anchorReprojectionPath(record.LocalPath))
 		if hintErr != nil && !os.IsNotExist(hintErr) {
 			m.log.Warnf("remote reprojection evidence unavailable: %v", hintErr)
+			err = hintErr
 			return
 		}
 		refresh.reprojection = hints.Projection
@@ -359,7 +370,7 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 		err = repo.WithLocalStatus(turn, paths, apply)
 	}
 	if err != nil {
-		if anchorProviderFetchBusy(err) {
+		if errors.Is(err, commit.ErrLocalStatusBusy) || anchorProviderFetchBusy(err) {
 			// Active FETCH_DATA owns this object's identity until its receipt.
 			// Keep the exact cursor/target for the next ordinary metadata turn;
 			// do not skip it as a local obstruction, publish a receipt or relist.
@@ -376,6 +387,9 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 			// Intent admission still held: a new native callback cannot add a
 			// hint between this confirmed projection and its retirement.
 			hints, readErr := loadAnchorRemoteTreeAt(record, root, anchorReprojectionPath(record.LocalPath))
+			if readErr != nil {
+				err = readErr
+			}
 			if readErr == nil && hints.Projection == refresh.reprojection {
 				hints.Nodes, hints.Projection = nil, ""
 				if err = saveAnchorRemoteTreeAt(record, hints, anchorReprojectionPath(record.LocalPath)); err != nil {
@@ -384,6 +398,7 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 			}
 		}
 		refresh.target = nil
+		complete = err == nil
 	}
 }
 

@@ -21,6 +21,9 @@ func (p *daemonProvisioner) runCrossVolumeMove(ctx context.Context, r localrepo.
 	if err == nil {
 		err = m.Prepare(ctx)
 	}
+	if err == nil && r.Anchor {
+		err = prepareAnchorRelocationBinding(r, m)
+	}
 	if err != nil {
 		log.Errorf("cross-volume transfer retained for retry: %v", err)
 		if ctx.Err() == nil {
@@ -49,8 +52,8 @@ func (p *daemonProvisioner) runCrossVolumeMove(ctx context.Context, r localrepo.
 		log.Errorf("persist cross-volume activation: %v", err)
 		return
 	}
-	// No writer runs on Target until the durable switch has succeeded. Cleanup
-	// failures keep a separate receipt; the valid target can still be attached.
+	// CFAPI also waits for verified root rebinding after cleanup. Its copied
+	// metadata still names the old volume until that durable step succeeds.
 	p.cleanupCrossVolumeMove(ctx, updated)
 	p.publishLocalRecord(ctx, updated, profile)
 	if p.anchorChanged != nil {
@@ -87,7 +90,15 @@ func (p *daemonProvisioner) cleanupCrossVolumeMove(ctx context.Context, r localr
 		m, err = openRelocationMove(ctx, r, header.Source, header.Target)
 	}
 	if err == nil {
+		if r.Anchor {
+			err = prepareAnchorRelocationBinding(r, m)
+		}
+	}
+	if err == nil {
 		err = m.Cleanup(ctx)
+	}
+	if err == nil && r.Anchor {
+		err = finishAnchorRelocationBinding(r, m)
 	}
 	if err == nil {
 		_, err = p.local.CompleteRelocationCopyCleanup(r.OperationID, r.RelocationCopyJournal)

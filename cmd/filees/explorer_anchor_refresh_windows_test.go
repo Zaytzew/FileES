@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -50,7 +51,7 @@ func (r anchorDelayedTreeReader) HistoryListTree(_ context.Context, _ string, re
 }
 
 func TestAnchorRefreshNetworkReleasesIntentAndRevalidates(t *testing.T) {
-	for _, mode := range []string{"normal", "detach", "move", "root-replaced", "new-manifest", "cancel", "seed", "seed-changed", "fetch-busy"} {
+	for _, mode := range []string{"normal", "detach", "move", "root-replaced", "new-manifest", "cancel", "seed", "seed-changed", "fetch-busy", "writer-busy"} {
 		t.Run(mode, func(t *testing.T) {
 			base := t.TempDir()
 			point := filepath.Join(base, "point")
@@ -76,14 +77,19 @@ func TestAnchorRefreshNetworkReleasesIntentAndRevalidates(t *testing.T) {
 			ipc.RegisterRepoAccess("repo", record.RepoURL, point, "server", "rw")
 			reader := anchorDelayedTreeReader{started: make(chan struct{}), proceed: make(chan struct{}), headUnavailable: mode == "seed" || mode == "seed-changed"}
 			busyCalls := 0
-			if mode == "fetch-busy" {
+			if mode == "fetch-busy" || mode == "writer-busy" {
 				reader.body = "{\"path\":\"first.bin\",\"kind\":\"file\",\"size\":4}\n"
 				ipc.RepoState("server", "repo").SetLocalStatusFunc(func(context.Context, []string, func([]client.StatusEntry) error) error {
 					busyCalls++
+					if mode == "writer-busy" {
+						return commit.ErrLocalStatusBusy
+					}
 					return fmt.Errorf("connected provider tree-set refused: 0x800700aa")
 				})
 			}
 			m := &anchorManager{lifecycle: store, repos: ipc.RepoState, localIntentMu: &sync.Mutex{}, newSVN: func(string) (client.Client, error) { return reader, nil }}
+			m.setRuntime(record, "ready", "")
+			m.setTreeRuntimeError(record, errors.New("previous tree failure"))
 			root, leave, err := m.lockAnchorTreeRefresh(record)
 			if err != nil {
 				t.Fatal(err)
@@ -156,7 +162,7 @@ func TestAnchorRefreshNetworkReleasesIntentAndRevalidates(t *testing.T) {
 			}
 			got, readErr := loadAnchorRemoteTree(record, root)
 			switch mode {
-			case "fetch-busy":
+			case "fetch-busy", "writer-busy":
 				if readErr != nil || got.Revision != 7 || refresh.target == nil || refresh.cursor != 0 {
 					t.Fatal("busy fetch lost cursor or published receipt", got, refresh, readErr)
 				}
@@ -168,6 +174,9 @@ func TestAnchorRefreshNetworkReleasesIntentAndRevalidates(t *testing.T) {
 				if readErr != nil || got.Revision != 8 {
 					t.Fatal("fresh listing not published", got, readErr)
 				}
+				if m.runtimeOf(anchorKey(record)).Phase != "ready" {
+					t.Fatal("successful persisted pass did not clear metadata failure")
+				}
 			case "move", "root-replaced", "seed-changed":
 				if !os.IsNotExist(readErr) {
 					t.Fatal("stale listing created a manifest", got, readErr)
@@ -176,10 +185,17 @@ func TestAnchorRefreshNetworkReleasesIntentAndRevalidates(t *testing.T) {
 				if readErr != nil || got.Revision != 7 {
 					t.Fatal("seed baseline lost", got, readErr)
 				}
+				fault := m.runtimeOf(anchorKey(record))
+				if fault.Phase != "failed" || !strings.Contains(fault.Detail, "HEAD unavailable") {
+					t.Fatal("remote failure hidden", fault)
+				}
 			default:
 				if readErr != nil || !reflect.DeepEqual(got, old) {
 					t.Fatal("stale listing replaced baseline", got, old, readErr)
 				}
+			}
+			if mode == "fetch-busy" && m.runtimeOf(anchorKey(record)).Phase != "failed" {
+				t.Fatal("busy pass erased prior metadata fault")
 			}
 			if mode == "new-manifest" {
 				previous := old

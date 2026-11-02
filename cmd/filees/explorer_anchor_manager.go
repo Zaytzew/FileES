@@ -152,6 +152,7 @@ type anchorManager struct {
 	providerSuspect chan struct{}
 	runtimeMu       sync.Mutex
 	runtimeStatus   map[string]contract.AnchorRuntimeStatus
+	treeStatus      map[string]contract.AnchorRuntimeStatus // independent of provider connection retries
 	integrityMu     sync.Mutex
 	integrityJobs   map[string]*anchorIntegrityJob
 }
@@ -311,7 +312,7 @@ func (m *anchorManager) reconcile(ctx context.Context) {
 	defer m.mu.Unlock()
 	wanted := map[string]localrepo.Record{}
 	for _, record := range m.lifecycle.List() {
-		if m.virtualEnabled(record.ServerID) && record.Anchor && record.State == localrepo.StateAttached && filepath.IsAbs(record.LocalPath) {
+		if m.virtualEnabled(record.ServerID) && record.Anchor && record.State == localrepo.StateAttached && record.RelocationCopyJournal == "" && filepath.IsAbs(record.LocalPath) {
 			wanted[anchorKey(record)] = record
 		}
 	}
@@ -916,6 +917,7 @@ func (m *anchorManager) anchorFetchAuthority(record localrepo.Record) error {
 	} // isolated clients; production always has lifecycle
 	current, ok := m.lifecycle.Get(record.OperationID)
 	if !ok || current.State != localrepo.StateAttached || !current.Anchor ||
+		current.RelocationCopyJournal != "" ||
 		current.ServerID != record.ServerID || current.RepoID != record.RepoID ||
 		current.RepoURL != record.RepoURL || current.LocalPath != record.LocalPath || m.repos == nil {
 		return ipcserver.ErrDepthUnavailable

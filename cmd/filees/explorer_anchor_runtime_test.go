@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"filees/pkg/clientprofile"
 	"filees/pkg/commit"
 	"filees/pkg/ipcserver"
 	"filees/pkg/localrepo"
@@ -124,6 +125,83 @@ func TestAnchorRuntimeFailurePersistsThroughRetriesAndLateProjection(t *testing.
 }
 
 type anchorRuntimeSink struct{}
+
+func TestAnchorTreeFailureSurvivesProviderReconnect(t *testing.T) {
+	r := localrepo.Record{ServerID: "server", RepoID: "repo"}
+	m := &anchorManager{}
+	m.setRuntime(r, "ready", "")
+	m.setTreeRuntimeError(r, errors.New("remote tree binding changed"))
+	failed := *m.runtimeOf(anchorKey(r))
+	if failed.Phase != "failed" || !strings.Contains(failed.Detail, "remote tree binding changed") {
+		t.Fatal(failed)
+	}
+	for _, phase := range []string{"preparing", "connecting", "ready"} {
+		m.setRuntime(r, phase, "")
+		if got := *m.runtimeOf(anchorKey(r)); got != failed {
+			t.Fatal("connection retry hid metadata failure", got)
+		}
+	}
+	m.setRuntime(r, "failed", "connect_sync_root failed")
+	m.setTreeRuntimeError(r, nil)
+	if got := m.runtimeOf(anchorKey(r)); got.Detail != "connect_sync_root failed" {
+		t.Fatal("metadata recovery hid provider failure", got)
+	}
+	m.setRuntime(r, "ready", "")
+	if got := m.runtimeOf(anchorKey(r)); got.Phase != "ready" {
+		t.Fatal(got)
+	}
+	m.setTreeRuntimeError(r, errors.New("another metadata error"))
+	m.clearRuntime(r)
+	if m.runtimeOf(anchorKey(r)) != nil {
+		t.Fatal("retired tree fault retained")
+	}
+}
+
+func TestAnchorMoveBindingPendingFencesProviderAndPublication(t *testing.T) {
+	f := newQueuedMoveFixture(t)
+	if err := markFixtureAnchor(f); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := f.p.local.Get(f.record.OperationID)
+	r, err := f.p.local.StartQueuedRelocation(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err = f.p.local.BeginRelocationCopy(r.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err = f.p.local.CompleteRelocation(r.OperationID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &anchorManager{lifecycle: f.p.local, options: &anchorOptions{}}
+	m.options.servers.Store(map[string]bool{r.ServerID: true})
+	m.reconcile(t.Context())
+	if len(m.running) != 0 {
+		t.Fatal("provider started before root binding ACK")
+	}
+	f.p.publishLocalRecord(t.Context(), r, clientprofile.Profile{ServerID: r.ServerID})
+	select {
+	case <-f.events:
+		t.Fatal("target writer published before root binding ACK")
+	default:
+	}
+	if _, err := f.p.local.CompleteRelocationCopyCleanup(r.OperationID, r.RelocationCopyJournal); err != nil {
+		t.Fatal(err)
+	}
+	// Deliberately pass the stale activation image; publication must use the
+	// current durable record after a successful cleanup retry.
+	f.p.publishLocalRecord(t.Context(), r, clientprofile.Profile{ServerID: r.ServerID})
+	select {
+	case got := <-f.events:
+		if !got.Repo.Anchor || got.Repo.LocalPath != r.LocalPath {
+			t.Fatal("lost target identity")
+		}
+	default:
+		t.Fatal("completed binding did not allow target publication")
+	}
+}
 
 func (anchorRuntimeSink) Write(p []byte) (int, error) { return len(p), nil }
 func (anchorRuntimeSink) Close() error                { return nil }

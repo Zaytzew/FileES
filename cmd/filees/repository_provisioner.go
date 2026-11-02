@@ -380,6 +380,20 @@ func (p *daemonProvisioner) retryPendingCleanup(ctx context.Context) {
 	for _, record := range p.local.List() {
 		if record.State == localrepo.StateAttached && record.RelocationCopyJournal != "" && !record.RemoteDeletionObserved {
 			p.cleanupCrossVolumeMove(ctx, record)
+			if record.Anchor {
+				current, ok := p.local.Get(record.OperationID)
+				if ok && current.RelocationCopyJournal == "" {
+					p.mu.RLock()
+					profile, found := p.profiles[current.ServerID]
+					p.mu.RUnlock()
+					if found {
+						p.publishLocalRecord(ctx, current, profile)
+					}
+					if p.anchorChanged != nil {
+						p.anchorChanged()
+					}
+				}
+			}
 		}
 		if record.State == localrepo.StateDeleting && record.ServerDeleteCompleted && !record.LocalCleanupCompleted {
 			p.retryLocalCleanup(ctx, record.OperationID)
@@ -1727,6 +1741,18 @@ func (p *daemonProvisioner) publishAttachment(ctx context.Context, operation pro
 }
 
 func (p *daemonProvisioner) publishLocalRecord(ctx context.Context, record localrepo.Record, profile clientprofile.Profile) {
+	if record.Anchor && p.local != nil {
+		// Re-read after cleanup: the caller may still hold the activation image
+		// with a pending journal, or startup may race the cleanup retry.
+		current, ok := p.local.Get(record.OperationID)
+		if !ok || current.RelocationCopyJournal != "" {
+			return
+		}
+		record = current
+	}
+	if record.Anchor && record.RelocationCopyJournal != "" {
+		return
+	}
 	if p.attachments == nil {
 		return
 	}

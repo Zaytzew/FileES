@@ -51,6 +51,7 @@ func (m *anchorManager) currentReleaseRecord(record localrepo.Record) error {
 	}
 	current, exists := m.lifecycle.Get(record.OperationID)
 	if !exists || current.State != localrepo.StateAttached || !current.Anchor ||
+		current.RelocationCopyJournal != "" ||
 		current.ServerID != record.ServerID || current.RepoID != record.RepoID ||
 		current.RepoURL != record.RepoURL || current.LocalPath != record.LocalPath {
 		return ipcserver.ErrDepthUnavailable

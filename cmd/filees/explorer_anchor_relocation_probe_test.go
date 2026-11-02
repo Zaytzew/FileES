@@ -278,6 +278,14 @@ func testAnchorRelocationProviderSequence(t *testing.T, rollback, crossVolume, p
 	if after, err := os.ReadFile(anchorSeedPath(point)); err != nil || !bytes.Equal(seed, after) {
 		t.Fatal("move changed the seed")
 	}
+	rootID, rootDone, rootErr := anchorBindingRoot(point)
+	if rootErr != nil {
+		t.Fatal(rootErr)
+	}
+	rootDone()
+	if _, err := loadAnchorRemoteTree(current, rootID); err != nil {
+		t.Fatal("moved tree is not bound to the actual destination", err)
+	}
 	if !cloudfiles.NotOnDisk(filepath.Join(point, "remote.txt")) {
 		t.Fatal("reconnect eagerly downloaded remote file")
 	}
@@ -294,6 +302,26 @@ func testAnchorRelocationProviderSequence(t *testing.T, rollback, crossVolume, p
 		}
 		if commit.HasPendingWorkingCopyRecovery(point) {
 			t.Fatal("destination recovery did not finish")
+		}
+	}
+	if crossVolume {
+		// Reproduce the reported symptom: a later remote month must become
+		// visible after relocation without hydrating existing documents.
+		probeRun(t, root, cli, "mkdir", "-q", "-m", "new remote month", uri+"/11")
+		m.mu.Lock()
+		bridge := m.running[anchorKey(current)].bridge
+		m.mu.Unlock()
+		refresh := &anchorTreeRefresh{}
+		waitFor(t, 10*time.Second, "new remote month after move", func() bool {
+			m.refreshRemoteTree(ctx, current, bridge, refresh)
+			info, err := os.Lstat(filepath.Join(point, "11"))
+			return err == nil && info.IsDir()
+		})
+		if tree, err := loadAnchorRemoteTree(current, rootID); err != nil || tree.Revision != 2 {
+			t.Fatal("missing post-move remote tree receipt", tree.Revision, err)
+		}
+		if !cloudfiles.NotOnDisk(filepath.Join(point, "remote.txt")) {
+			t.Fatal("metadata refresh hydrated existing remote document")
 		}
 	}
 	got, err = os.ReadFile(filepath.Join(point, "remote.txt"))

@@ -37,6 +37,7 @@ func (m *anchorManager) unavailableRuntime(detail string) func(context.Context) 
 func (m *anchorManager) clearRuntime(record localrepo.Record) {
 	m.runtimeMu.Lock()
 	delete(m.runtimeStatus, anchorKey(record))
+	delete(m.treeStatus, anchorKey(record))
 	m.runtimeMu.Unlock()
 	if m.guardChanged != nil {
 		m.guardChanged(record.RepoID)
@@ -49,10 +50,42 @@ func (m *anchorManager) runtimeOf(key string) *contract.AnchorRuntimeStatus {
 	m.runtimeMu.Lock()
 	defer m.runtimeMu.Unlock()
 	value, ok := m.runtimeStatus[key]
+	if tree, failed := m.treeStatus[key]; failed && value.Phase != "failed" {
+		return &tree
+	}
 	if !ok {
 		return nil
 	}
 	return &value
+}
+
+// A connected provider is not evidence that remote placeholders are current.
+// Only a complete, persisted tree pass clears this independent failure.
+func (m *anchorManager) setTreeRuntimeError(record localrepo.Record, err error) {
+	key := anchorKey(record)
+	m.runtimeMu.Lock()
+	changed := false
+	if err == nil {
+		_, changed = m.treeStatus[key]
+		delete(m.treeStatus, key)
+	} else {
+		detail := "Remote folder refresh: " + err.Error()
+		if len(detail) > 2048 {
+			detail = detail[:2048]
+		}
+		if m.treeStatus[key].Detail != detail {
+			if m.treeStatus == nil {
+				m.treeStatus = make(map[string]contract.AnchorRuntimeStatus)
+			}
+			m.treeStatus[key] = contract.AnchorRuntimeStatus{Phase: "failed", Detail: detail, Since: time.Now().UTC().Format(time.RFC3339Nano)}
+			changed = true
+		}
+	}
+	m.runtimeMu.Unlock()
+	m.publishRuntime(record)
+	if changed && m.guardChanged != nil {
+		m.guardChanged(record.RepoID)
+	}
 }
 
 func (m *anchorManager) publishRuntime(record localrepo.Record) {

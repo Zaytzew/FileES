@@ -516,8 +516,15 @@ func (m *anchorManager) observedTreeRevision(ctx context.Context, record localre
 
 func anchorTreeCanonical(tree anchorRemoteTree) bool {
 	for _, node := range tree.Nodes {
-		want, err := anchorRemoteIdentity(node.Path, tree.Revision, node.Size)
-		if err != nil || node.Identity != want {
+		size := node.Size
+		if node.Kind == "dir" {
+			// SVN's listing uses -1 for directories; readRemoteTree pins 0.
+			size = 0
+		}
+		rel, revision, identitySize, ok := parseAnchorRemoteIdentity(node.Identity)
+		// A locally released file may retain an older, explicitly pinned
+		// identity within the persisted tree. It is not a legacy plain path.
+		if !ok || rel != node.Path || revision <= 0 || revision > tree.Revision || identitySize != size {
 			return false
 		}
 	}

@@ -35,7 +35,7 @@ func (r *observationTreeReader) HistoryListTree(_ context.Context, _ string, rev
 }
 
 func TestAnchorObservedTreeCacheAndInvalidation(t *testing.T) {
-	for _, mode := range []string{"unchanged", "changed", "offline", "unknown", "empty", "legacy", "seed", "hints", "regressed", "admission", "failure", "replaced"} {
+	for _, mode := range []string{"unchanged", "directory", "pinned", "changed", "offline", "unknown", "empty", "legacy", "seed", "hints", "regressed", "admission", "failure", "replaced"} {
 		t.Run(mode, func(t *testing.T) {
 			base := t.TempDir()
 			point := filepath.Join(base, "point")
@@ -73,6 +73,11 @@ func TestAnchorObservedTreeCacheAndInvalidation(t *testing.T) {
 			identity, _ := anchorRemoteIdentity("x", 7, 1)
 			old := anchorRemoteTree{Schema: "filees.anchor-tree/v1", Operation: record.OperationID, URL: record.RepoURL, Root: root, Revision: 7, Nodes: []anchorRemoteNode{{client.HistoryTreeNode{Path: "x", Kind: "file", Size: 1}, identity}}}
 			switch mode {
+			case "directory":
+				id, _ := anchorRemoteIdentity("dir", 7, 0)
+				old.Nodes = append(old.Nodes, anchorRemoteNode{client.HistoryTreeNode{Path: "dir", Kind: "dir", Size: -1}, id})
+			case "pinned":
+				old.Nodes[0].Identity, _ = anchorRemoteIdentity("x", 6, 1)
 			case "changed", "admission", "failure":
 				rs.SetObservedHeadRevision(8)
 			case "regressed":
@@ -146,7 +151,7 @@ func TestAnchorObservedTreeCacheAndInvalidation(t *testing.T) {
 			if reader.heads != 0 || reader.lists != expected {
 				t.Fatal("unexpected network reads", reader.heads, reader.lists, expected)
 			}
-			if mode == "unchanged" || mode == "empty" {
+			if mode == "unchanged" || mode == "empty" || mode == "directory" || mode == "pinned" {
 				if !reflect.DeepEqual(got, target) {
 					t.Fatal("cache not reused")
 				}

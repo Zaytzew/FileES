@@ -213,6 +213,8 @@ func TestAnchorBatchNativeDownloadsPastAutomaticGuard(t *testing.T) {
 	}
 	server := ipcserver.New("unused")
 	state := server.RegisterRepoAccess("repo", authority, point, "server", "rw")
+	// No sync poller runs in this fixture; the preceding import confirms r1.
+	state.SetObservedHeadRevision(1)
 	if err := os.Mkdir(filepath.Join(point, ".filees", "state"), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -564,6 +566,7 @@ func TestAnchorBatchNativeDownloadsPastAutomaticGuard(t *testing.T) {
 	}
 	probeRun(t, publisher, cli, "add", "-q", "new")
 	probeRun(t, publisher, cli, "commit", "-q", "-m", "remote tree revision")
+	state.SetObservedHeadRevision(2)
 	refresh := &anchorTreeRefresh{}
 	m.refreshRemoteTree(t.Context(), record, bridge, refresh)
 	if refresh.target == nil || refresh.cursor != 64 {

@@ -157,6 +157,9 @@ func TestAnchorTreeMoveNativeEndToEnd(t *testing.T) {
 			}
 			server := ipcserver.New("unused")
 			state := server.RegisterRepoAccess("repo", authority, point, "server", "rw")
+			// This isolated manager has no ordinary sync poller. Supply its
+			// confirmed HEAD observation after the successful fixture import.
+			state.SetObservedHeadRevision(1)
 			reader := &anchorMoveProbeClient{anchorBatchProbeReader: anchorBatchProbeReader{Client: svn, actual: uri, authority: authority}}
 			journal, err := activity.Open(filepath.Join(root, "activity.json"), 20)
 			if err != nil {
@@ -207,6 +210,7 @@ func TestAnchorTreeMoveNativeEndToEnd(t *testing.T) {
 				// A genuine second SVN revision, then the normal bounded remote
 				// refresh. No bytes are downloaded for the extra remote leaves.
 				probeRun(t, root, cli, "mkdir", "-q", "-m", "unrelated HEAD update", uri+"/unrelated")
+				state.SetObservedHeadRevision(2)
 				m.mu.Lock()
 				bridge := m.running[anchorKey(record)].bridge
 				m.mu.Unlock()
@@ -468,7 +472,18 @@ func TestAnchorTreeMoveNativeEndToEnd(t *testing.T) {
 // canonical stamp. Other nodes, revisions, FileIDs and bytes remain untouched.
 func forceMoveLegacyManifest(t *testing.T, m *anchorManager, record localrepo.Record, rel string, withFile bool) {
 	t.Helper()
+	// stateEvery is deliberately one hour in this fixture. Drive the real
+	// bounded observer when its first turn yielded to adoption, rather than
+	// waiting for a periodic turn that cannot run within the readiness window.
+	refresh := &anchorTreeRefresh{}
 	waitFor(t, 30*time.Second, "canonical baseline before legacy transition", func() bool {
+		m.mu.Lock()
+		bridge := m.running[anchorKey(record)].bridge
+		m.mu.Unlock()
+		if bridge == nil {
+			return false
+		}
+		m.refreshRemoteTree(t.Context(), record, bridge, refresh)
 		guards, root, err := guardAnchorMoveState(record)
 		if err != nil {
 			return false

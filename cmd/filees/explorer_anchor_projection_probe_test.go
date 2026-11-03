@@ -613,6 +613,13 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 				return service.WithLocalStatus(c, point, paths, apply)
 			})
 			reader := anchorBatchProbeReader{Client: svn, actual: uri, authority: authority}
+			// The isolated recovery service has no poller. Observe the real
+			// fixture HEAD before exercising the ordinary tree observer.
+			head, observationErr := reader.Revision(ctx, authority)
+			if observationErr != nil {
+				t.Fatal("fixture HEAD observation", observationErr)
+			}
+			state.SetObservedHeadRevision(head)
 			m.newSVN = func(string) (client.Client, error) { return reader, nil }
 			if scenario == "local-after-adopt-pause" {
 				paused := false

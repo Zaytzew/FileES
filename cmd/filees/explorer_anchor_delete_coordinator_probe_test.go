@@ -231,6 +231,8 @@ func TestAnchorFileDeleteCoordinatorNativeEndToEnd(t *testing.T) {
 			}
 			server := ipcserver.New("unused")
 			state := server.RegisterRepoAccess("repo", authority, point, "server", "rw")
+			// Stand in for the ordinary poller after the fixture's native commits.
+			state.SetObservedHeadRevision(initial)
 			reader := &anchorDeleteProbeClient{anchorMoveProbeClient: anchorMoveProbeClient{anchorBatchProbeReader: anchorBatchProbeReader{Client: svn, actual: uri, authority: authority}}, phase: scenario}
 			service := &commit.Service{Cli: svn}
 			reservationSnapshot := ipcserver.ReservationSnapshot{}
@@ -292,10 +294,10 @@ func TestAnchorFileDeleteCoordinatorNativeEndToEnd(t *testing.T) {
 			}
 			ctx, cancel := context.WithCancel(t.Context())
 			// This is deletion reception, not the independent background Shell
-			// status observer. Hold its existing priority fence so native SVN
-			// status cannot hydrate fixture files while we measure deletion.
+			// status observer. A Shell waiter yields the observer without also
+			// denying the queued registration needed to connect this fixture.
 			if metadata {
-				m.moveWaiters.Add(1)
+				m.shellWaiters.Add(1)
 			}
 			done := make(chan struct{})
 			m.running = map[string]anchorConnection{anchorKey(record): {ctx: ctx, cancel: cancel, done: done}}
@@ -304,7 +306,23 @@ func TestAnchorFileDeleteCoordinatorNativeEndToEnd(t *testing.T) {
 			waitFor(t, 30*time.Second, "provider", func() bool { m.mu.Lock(); defer m.mu.Unlock(); return m.running[anchorKey(record)].bridge != nil })
 			waitFor(t, 30*time.Second, "remote tree", func() bool { _, err := os.Stat(anchorTreePath(point)); return err == nil })
 			if !metadata {
-				m.moveWaiters.Add(1)
+				// Wait for the actual canonical receipt, not merely the seed
+				// baseline. This fixture disables ordinary periodic observation.
+				refresh := &anchorTreeRefresh{}
+				waitFor(t, 30*time.Second, "canonical deletion baseline", func() bool {
+					m.mu.Lock()
+					bridge := m.running[anchorKey(record)].bridge
+					m.mu.Unlock()
+					m.refreshRemoteTree(ctx, record, bridge, refresh)
+					guards, root, err := guardAnchorMoveState(record)
+					if err != nil {
+						return false
+					}
+					defer closeAnchorReleaseGuards(guards)
+					tree, err := loadAnchorRemoteTree(record, root)
+					return err == nil && anchorTreeCanonical(tree)
+				})
+				m.shellWaiters.Add(1)
 			}
 			manifest := filepath.Join(point, ".filees", "state", "manifest.json")
 			bindScanner := func() *watcher.Scanner {
@@ -378,7 +396,8 @@ func TestAnchorFileDeleteCoordinatorNativeEndToEnd(t *testing.T) {
 				waitFor(t, 10*time.Second, "resident checksum verified outside callback", func() bool { err = deleteProbePlaceholder(filepath.Join(point, selected)); return err == nil })
 			}
 			if err != nil {
-				t.Fatal("OS delete", err)
+				diagnostics, _ := os.ReadFile(filepath.Join(point, ".filees", "logs", "errors.jsonl"))
+				t.Fatalf("OS delete: %v; provider diagnostics: %s", err, diagnostics)
 			}
 			if strings.HasPrefix(scenario, "shell-") {
 				// The Shell submits the next item before the previous deletion

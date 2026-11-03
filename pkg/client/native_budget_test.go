@@ -123,7 +123,7 @@ func TestNativeCommandWaitCancellationDoesNotLaunch(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
 	_, e := c.nativeCommand(ctx, "", time.Second, "--version")
-	if !errors.Is(e, context.DeadlineExceeded) || IsNetworkError(e) {
+	if !errors.Is(e, context.DeadlineExceeded) || !errors.Is(e, ErrNativeAdmissionDeferred) || IsNetworkError(e) {
 		t.Fatalf("queue wait classified as network: %v", e)
 	}
 	if _, err := os.Stat(trace); !os.IsNotExist(err) {

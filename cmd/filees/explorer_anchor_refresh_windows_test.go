@@ -9,13 +9,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"filees/pkg/client"
 	"filees/pkg/commit"
+	contract "filees/pkg/contract/v1"
 	"filees/pkg/ipcserver"
 	"filees/pkg/localrepo"
 )
@@ -62,7 +62,11 @@ func (r anchorDelayedTreeReader) Revision(context.Context, string) (int64, error
 	return 8, nil
 }
 func (r anchorDelayedTreeReader) HistoryListTree(_ context.Context, _ string, revision int64, out string) (client.HistoryTreeSummary, error) {
-	close(r.started)
+	select {
+	case <-r.started:
+	default:
+		close(r.started)
+	}
 	<-r.proceed // Simulate even a late result after caller cancellation.
 	return client.HistoryTreeSummary{Revision: revision}, os.WriteFile(out, []byte(r.body), 0600)
 }
@@ -92,6 +96,8 @@ func TestAnchorRefreshNetworkReleasesIntentAndRevalidates(t *testing.T) {
 			}
 			ipc := ipcserver.New("unused")
 			ipc.RegisterRepoAccess("repo", record.RepoURL, point, "server", "rw")
+			ipc.RepoState("server", "repo").SetObservedHeadRevision(8)
+			ipc.RepoState("server", "repo").SetConnectivity(contract.ConnOnline)
 			reader := anchorDelayedTreeReader{started: make(chan struct{}), proceed: make(chan struct{}), headUnavailable: mode == "seed" || mode == "seed-changed"}
 			busyCalls := 0
 			if mode == "fetch-busy" || mode == "writer-busy" {
@@ -199,12 +205,12 @@ func TestAnchorRefreshNetworkReleasesIntentAndRevalidates(t *testing.T) {
 					t.Fatal("stale listing created a manifest", got, readErr)
 				}
 			case "seed":
-				if readErr != nil || got.Revision != 7 {
+				if readErr != nil || got.Revision != 8 {
 					t.Fatal("seed baseline lost", got, readErr)
 				}
 				fault := m.runtimeOf(anchorKey(record))
-				if fault.Phase != "failed" || !strings.Contains(fault.Detail, "HEAD unavailable") {
-					t.Fatal("remote failure hidden", fault)
+				if fault.Phase != "ready" {
+					t.Fatal("successful seed projection did not complete", fault)
 				}
 			default:
 				if readErr != nil || !reflect.DeepEqual(got, old) {

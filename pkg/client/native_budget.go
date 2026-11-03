@@ -2,8 +2,13 @@ package client
 
 import (
 	"context"
+	"errors"
 	"sync"
 )
+
+// ErrNativeAdmissionDeferred means no helper was started before the caller's
+// deadline. It is not a failed SVN operation; the deadline remains discoverable.
+var ErrNativeAdmissionDeferred = errors.New("native process admission deferred")
 
 // Process-wide, not per WC. Remote work leaves two slots for local inspection.
 // Slots cover the whole child lifetime (including pipe drain), not just Start.

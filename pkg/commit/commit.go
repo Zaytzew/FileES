@@ -128,6 +128,7 @@ type Service struct {
 	// Status callbacks keep the public daemon snapshot current without exposing
 	// commit internals to the IPC package.
 	OnHeadRevision     func(int64)
+	OnHeadObservation  func(int64) // successful remote read, not a local display fallback
 	OnLastSync         func(time.Time)
 	OnConflicts        func(int)
 	OnUnportableNames  func([]UnportableName)
@@ -996,6 +997,9 @@ func (s *Service) pollOnce(ctx context.Context, wc, headRevPath string) {
 		return
 	}
 
+	if s.OnHeadObservation != nil {
+		s.OnHeadObservation(headRev)
+	}
 	localRev, err := s.Cli.Revision(ctx, wc)
 	if err != nil {
 		s.Logger.Warnf("poll: local revision: %v", err)

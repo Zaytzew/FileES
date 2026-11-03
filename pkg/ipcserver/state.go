@@ -59,7 +59,9 @@ type RepoState struct {
 
 	state              string // contract.State*
 	connectivity       string // contract.Conn*
-	headRev            int64  // last HEAD seen by poller; 0 = unknown
+	headRev            int64  // display projection; may fall back to a local revision
+	observedHead       int64
+	headObserved       bool
 	conflicts          int
 	unportable         []contract.UnportableName
 	renameUnportableFn func(rel, newName string) error
@@ -394,6 +396,22 @@ func (rs *RepoState) SetHeadRev(rev int64) {
 	rs.mu.Lock()
 	rs.headRev = rev
 	rs.mu.Unlock()
+}
+
+// SetObservedHeadRevision records only a successful remote HEAD read.
+func (rs *RepoState) SetObservedHeadRevision(rev int64) {
+	rs.mu.Lock()
+	defer rs.mu.Unlock()
+	rs.observedHead, rs.headObserved = rev, true
+}
+
+// ObservedHeadRevision returns the poller's observation, never Snapshot's
+// local-revision fallback. Offline knowledge is retained but is not a fresh
+// remote observation. This is metadata scheduling, not write authorization.
+func (rs *RepoState) ObservedHeadRevision() (revision int64, online, known bool) {
+	rs.mu.RLock()
+	defer rs.mu.RUnlock()
+	return rs.observedHead, rs.connectivity == contract.ConnOnline, rs.headObserved
 }
 
 // SetConflicts records the number of unresolved conflicts.

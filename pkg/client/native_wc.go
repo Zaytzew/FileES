@@ -71,6 +71,9 @@ func (c *execClient) nativeCommandInput(ctx context.Context, dir string, timeout
 	releaseSlot, admissionErr := nativeProcesses.acquire(ctx, remote)
 	budgetWaitDone(admissionErr)
 	if admissionErr != nil {
+		if errors.Is(admissionErr, context.DeadlineExceeded) {
+			admissionErr = errors.Join(ErrNativeAdmissionDeferred, admissionErr)
+		}
 		return nil, fmt.Errorf("native SVN %s waiting for process slot: %w", args[0], admissionErr)
 	}
 	defer releaseSlot()

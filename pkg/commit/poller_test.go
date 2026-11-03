@@ -272,12 +272,14 @@ func TestPollOnceUpdatesPublicStatus(t *testing.T) {
 	wc := t.TempDir()
 	cli := &revisionClient{remote: 62, local: 61}
 	var head int64
+	var observed int64
 	var synced time.Time
 	var operations []string
 	service := &Service{
 		Cli: cli, RepoURL: "svn://example/repo", Logger: talk.With("poll-status-test"),
-		OnHeadRevision: func(rev int64) { head = rev },
-		OnLastSync:     func(ts time.Time) { synced = ts },
+		OnHeadRevision:    func(rev int64) { head = rev },
+		OnHeadObservation: func(rev int64) { observed = rev },
+		OnLastSync:        func(ts time.Time) { synced = ts },
 		OnCurrentOperation: func(op *string) {
 			if op == nil {
 				operations = append(operations, "")
@@ -289,7 +291,7 @@ func TestPollOnceUpdatesPublicStatus(t *testing.T) {
 
 	service.pollOnce(context.Background(), wc, filepath.Join(wc, ".filees", "state", "head.rev"))
 
-	if head != 62 || synced.IsZero() {
+	if head != 62 || observed != 62 || synced.IsZero() {
 		t.Fatalf("status callbacks: head=%d synced=%v", head, synced)
 	}
 	if len(operations) != 2 || operations[0] != "sync" || operations[1] != "" {
@@ -314,6 +316,35 @@ func TestPollOncePersistsRevisionWhenWorkingCopyAlreadyAtHead(t *testing.T) {
 	}
 	if cli.update != 0 {
 		t.Fatalf("Update calls = %d, want 0", cli.update)
+	}
+}
+
+func TestPollHeadObservationDoesNotUseLocalFallback(t *testing.T) {
+	for _, mode := range []string{"behind", "empty", "remote-failed", "local-failed"} {
+		t.Run(mode, func(t *testing.T) {
+			wc := t.TempDir()
+			cli := &revisionClient{remote: 7, local: 9}
+			if mode == "empty" {
+				cli.remote = 0
+			}
+			if mode == "remote-failed" {
+				cli.remoteErr = errors.New("offline")
+			}
+			if mode == "local-failed" {
+				cli.localErr = errors.New("local unavailable")
+			}
+			observed := int64(-1)
+			display := int64(-1)
+			s := &Service{Cli: cli, RepoURL: "svn://example/repo", Logger: talk.With("observation-test"), OnHeadObservation: func(r int64) { observed = r }, OnHeadRevision: func(r int64) { display = r }}
+			s.pollOnce(t.Context(), wc, filepath.Join(wc, ".filees", "state", "head.rev"))
+			if mode == "remote-failed" {
+				if observed != -1 {
+					t.Fatal("failed read recorded", observed)
+				}
+			} else if observed != cli.remote {
+				t.Fatal("local revision used as observation", observed, display)
+			}
+		})
 	}
 }
 

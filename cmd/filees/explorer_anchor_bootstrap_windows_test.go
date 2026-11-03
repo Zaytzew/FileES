@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"filees/pkg/client"
+	contract "filees/pkg/contract/v1"
 	"filees/pkg/ipcserver"
 	"filees/pkg/localrepo"
 	"filees/pkg/talk"
@@ -73,6 +74,10 @@ func TestAnchorBootstrapPersistsSeedBeforeHEADAndFailsClosed(t *testing.T) {
 				baseline = 0
 				seed = `{"schema":"filees.anchor-seed/v1","revision":0}`
 			}
+			// The ordinary poller already confirmed HEAD; a separate HEAD
+			// request through anchorBootstrapReader deliberately fails.
+			server.RepoState("server", "repo").SetObservedHeadRevision(baseline)
+			server.RepoState("server", "repo").SetConnectivity(contract.ConnOnline)
 			switch mode {
 			case "zero-missing":
 				seed = `{"schema":"filees.anchor-seed/v1"}`

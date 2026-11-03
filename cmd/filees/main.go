@@ -626,6 +626,7 @@ func wireRepoStatus(svc *commit.Service, rs *ipcserver.RepoState) {
 		applyState()
 	}
 	svc.OnHeadRevision = rs.SetHeadRev
+	svc.OnHeadObservation = rs.SetObservedHeadRevision
 	svc.OnLastSync = rs.SetLastSyncAt
 	svc.OnConflicts = rs.SetConflicts
 	svc.OnUnportableNames = func(names []commit.UnportableName) {

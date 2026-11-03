@@ -16,6 +16,7 @@ import (
 	"filees/pkg/clientprofile"
 	"filees/pkg/cloudfiles"
 	"filees/pkg/commit"
+	contract "filees/pkg/contract/v1"
 	"filees/pkg/ipcserver"
 	"filees/pkg/localrepo"
 )
@@ -104,6 +105,8 @@ func testAnchorRelocationProviderSequence(t *testing.T, rollback, crossVolume, p
 	service := &commit.Service{Cli: svn}
 	bind := func() *ipcserver.RepoState {
 		state := server.RegisterRepoAccess("repo", authority, point, "server", "rw")
+		state.SetObservedHeadRevision(1)
+		state.SetConnectivity(contract.ConnOnline)
 		service.BindWorkingCopy("repo", point)
 		state.SetAdoptFunc(func(ctx context.Context, rel string, revision int64) error {
 			_, err := svn.(interface {
@@ -308,6 +311,10 @@ func testAnchorRelocationProviderSequence(t *testing.T, rollback, crossVolume, p
 		// Reproduce the reported symptom: a later remote month must become
 		// visible after relocation without hydrating existing documents.
 		probeRun(t, root, cli, "mkdir", "-q", "-m", "new remote month", uri+"/11")
+		// Simulate the ordinary poller's successful observation; the CFAPI
+		// observer must consume it instead of opening another HEAD session.
+		state.SetObservedHeadRevision(2)
+		state.SetConnectivity(contract.ConnOnline)
 		m.mu.Lock()
 		bridge := m.running[anchorKey(current)].bridge
 		m.mu.Unlock()

@@ -313,6 +313,12 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 			return
 		}
 		refresh.reprojection = hints.Projection
+		if reflect.DeepEqual(old, target) && len(hints.Nodes) == 0 && hints.Projection == "" {
+			// Already persisted and revalidated under the root/lifecycle fence.
+			// Do not rewrite an unchanged manifest on every observation.
+			complete = true
+			return
+		}
 		// Hints only force a safe add/identity check through the existing
 		// provider. They never authorize deletion or replacement of local data.
 		baseline := anchorReprojectionBaseline(old.Nodes, target.Nodes, hints.Nodes)
@@ -406,8 +412,10 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 func anchorTreeRefreshBusy(err error) bool {
 	// The provider can connect before the ordinary SVN runtime is admitted
 	// during startup. This is waiting for a writer, not failed remote metadata.
-	return errors.Is(err, commit.ErrLocalStatusBusy) || errors.Is(err, ipcserver.ErrDepthUnavailable) || anchorProviderFetchBusy(err)
+	return errors.Is(err, commit.ErrLocalStatusBusy) || errors.Is(err, ipcserver.ErrDepthUnavailable) || errors.Is(err, client.ErrNativeAdmissionDeferred) || errors.Is(err, errAnchorTreeObservationPending) || anchorProviderFetchBusy(err)
 }
+
+var errAnchorTreeObservationPending = errors.New("remote tree awaits ordinary HEAD observation")
 
 func anchorProviderFetchBusy(err error) bool {
 	return err != nil && strings.HasSuffix(err.Error(), "0x800700aa")
@@ -435,6 +443,13 @@ func (m *anchorManager) readAnchorTreeRefresh(ctx context.Context, record localr
 		m.log.Warnf("remote tree metadata unavailable: %v", err)
 		return old, target, err
 	}
+	revision, err := m.observedTreeRevision(ctx, record)
+	if err != nil {
+		return old, target, err
+	}
+	if revision < old.Revision {
+		return old, target, errors.New("remote tree revision regressed")
+	}
 	if seedRaw != nil {
 		old.Nodes, err = m.readRemoteTree(ctx, record, old.Revision, true)
 		if err != nil {
@@ -445,8 +460,8 @@ func (m *anchorManager) readAnchorTreeRefresh(ctx context.Context, record localr
 		if lockErr != nil {
 			return old, target, lockErr
 		}
-		// Publish only this unchanged seed's baseline, even if a later HEAD
-		// query fails. It is not a receipt of physical placeholder updates.
+		// Publish only this unchanged seed's baseline. It is not a receipt
+		// of physical placeholder updates or of a newer observed revision.
 		_, treeErr := loadAnchorRemoteTree(record, currentRoot)
 		currentSeed, seedErr := os.ReadFile(anchorSeedPath(record.LocalPath))
 		if ctx.Err() != nil || currentRoot != root || !os.IsNotExist(treeErr) || seedErr != nil || string(currentSeed) != string(seedRaw) {
@@ -459,25 +474,54 @@ func (m *anchorManager) readAnchorTreeRefresh(ctx context.Context, record localr
 			return old, target, err
 		}
 	}
+	target = old
+	target.Revision = revision
+	if revision == old.Revision && seedRaw == nil && anchorTreeCanonical(old) {
+		return old, target, nil
+	}
+	target.Nodes, err = m.readRemoteTree(ctx, record, revision, false)
+	return old, target, err
+}
+
+func (m *anchorManager) observedTreeRevision(ctx context.Context, record localrepo.Record) (int64, error) {
+	var revision int64
+	var repo *ipcserver.RepoState
+	if m.repos != nil {
+		repo = m.repos(record.ServerID, record.RepoID)
+	}
+	if repo != nil {
+		// The ordinary poller owns HEAD acquisition. Never mistake the GUI's
+		// fallback local revision for an observation of the server.
+		var online, known bool
+		revision, online, known = repo.ObservedHeadRevision()
+		if !online || !known {
+			return 0, errAnchorTreeObservationPending
+		}
+	}
+	if repo != nil {
+		return revision, nil
+	}
+	// Standalone lifecycle fixtures without an admitted RepoState retain
+	// the bounded reader path; a present but unknown runtime never falls back.
 	svn, err := m.svn(record.ServerID)
 	if err != nil {
-		return old, target, err
+		return 0, err
 	}
 	reader, ok := svn.(anchorTreeReader)
 	if !ok {
-		return old, target, errors.New("remote tree reader unavailable")
+		return 0, errors.New("remote tree reader unavailable")
 	}
-	revision, err := reader.Revision(ctx, record.RepoURL)
-	if err != nil {
-		return old, target, err
+	return reader.Revision(ctx, record.RepoURL)
+}
+
+func anchorTreeCanonical(tree anchorRemoteTree) bool {
+	for _, node := range tree.Nodes {
+		want, err := anchorRemoteIdentity(node.Path, tree.Revision, node.Size)
+		if err != nil || node.Identity != want {
+			return false
+		}
 	}
-	if revision < old.Revision {
-		return old, target, errors.New("remote tree revision regressed")
-	}
-	target = old
-	target.Revision = revision
-	target.Nodes, err = m.readRemoteTree(ctx, record, revision, false)
-	return old, target, err
+	return true
 }
 
 func (m *anchorManager) lockAnchorTreeRefresh(record localrepo.Record) (anchorReleaseFileID, func(), error) {

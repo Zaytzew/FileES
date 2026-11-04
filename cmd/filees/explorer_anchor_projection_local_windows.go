@@ -50,10 +50,6 @@ type anchorProjectionLocalClient interface {
 // Adoption preserves the existing bytes. Only exact HEAD BASE content may
 // release the recovery fence; differences remain blocked, never auto-added.
 func (m *anchorManager) reconcileSVNProjectionLocals(ctx context.Context, repo config.Repo) error {
-	leave, err := m.enterObserverIntent()
-	if err != nil {
-		return err
-	}
 	record, err := m.svnProjectionRecord(repo)
 	var hints anchorRemoteTree
 	if err == nil {
@@ -65,7 +61,6 @@ func (m *anchorManager) reconcileSVNProjectionLocals(ctx context.Context, repo c
 			closeAnchorReleaseGuards(guards)
 		}
 	}
-	leave()
 	if err != nil {
 		return err
 	}

@@ -193,6 +193,7 @@ type Service struct {
 	commitWriterBlocked      bool                     // guarded by wcOpMu; an orphan native owner also requires recovery
 	workingRecoveryLastError string                   // guarded by wcOpMu; journal only a changed cause
 	workingRecoveryRequired  atomic.Bool              // also fences failed marker persistence
+	recoveryRetry            recoveryRetryState       // bounded local admission wakeup, not an operation queue
 	commitRecoveryCached     atomic.Bool              // last CommitRecoveryRequired answer, for callers that must not wait on wcOpMu
 	cacheSaveMu              sync.Mutex               // serialize cache snapshots and their durable replacement
 	staging                  map[string]*stageItem    // rel path -> info
@@ -927,9 +928,19 @@ func (s *Service) runPoller(ctx context.Context, wc string) {
 	ticker := time.NewTicker(s.Rules.PollInterval)
 	defer ticker.Stop()
 	for {
+		retry, retryChanged := s.recoveryRetry.snapshot()
 		select {
 		case <-ctx.Done():
 			return
+		case <-retryChanged:
+			// Another existing worker deferred recovery while this poller slept.
+			continue
+		case <-retry:
+			if s.recoveryRetry.consume(retry) && s.workingCopyAvailable(wc) &&
+				!s.Pause.Paused(s.repoID) && !s.isOfflineBackoff() &&
+				(s.workingRecoveryRequired.Load() || HasPendingWorkingCopyRecovery(wc)) {
+				s.pollOnce(ctx, wc, headRevPath)
+			}
 		case <-pauseChanged:
 			pauseChanged = s.Pause.Changes()
 			paused := s.Pause.Paused(s.repoID)

@@ -125,6 +125,7 @@ type anchorManager struct {
 	// profile's identity (profileSVN). Tests hand over a local client.
 	newSVN                func(serverID string) (client.Client, error)
 	localIntentMu         *sync.Mutex
+	recoveryAdmission     anchorRecoveryAdmission
 	moveWaiters           atomic.Int32  // observers yield to waiting user moves
 	creationWaiters       *atomic.Int32 // queued creation also has priority over background ticks
 	releaseQueue          *anchorqueue.Store
@@ -294,6 +295,7 @@ func (m *anchorManager) run(ctx context.Context) {
 	ticker := time.NewTicker(period)
 	defer ticker.Stop()
 	for {
+		m.pumpRecoveryAdmission(true)
 		m.reconcile(ctx)
 		m.reconcileShellQueue(ctx)
 		m.reconcileShell(ctx)

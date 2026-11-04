@@ -135,6 +135,7 @@ func (s *Service) ReceiveWorkingCopy(ctx context.Context, wc string) (string, er
 }
 
 func (s *Service) recoverWorkingCopy(ctx context.Context, wc string) (out string, resultErr error) {
+	defer func() { s.recoveryRetry.record(resultErr) }()
 	if HasUnresolvedCommit(wc) || HasPendingLocalTransaction(wc) {
 		return "", ErrWorkingCopyRecoveryPending
 	}

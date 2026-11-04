@@ -61,7 +61,12 @@ func (m *anchorManager) enterObserverIntent() (func(), error) {
 		m.localIntentMu.Unlock()
 		return nil, commit.ErrLocalStatusBusy
 	}
-	return m.localIntentMu.Unlock, nil
+	if !m.recoveryObserverAllowed() {
+		m.localIntentMu.Unlock()
+		m.pumpRecoveryAdmission(false)
+		return nil, commit.ErrLocalStatusBusy
+	}
+	return func() { m.localIntentMu.Unlock(); m.pumpRecoveryAdmission(false) }, nil
 }
 
 func (m *anchorManager) observerMustYield() bool {

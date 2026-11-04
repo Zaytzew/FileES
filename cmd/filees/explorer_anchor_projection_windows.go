@@ -26,6 +26,13 @@ func anchorReprojectionPath(root string) string {
 	return filepath.Join(root, ".filees", "anchor-reprojection.json")
 }
 
+func (m *anchorManager) enterProjectionIntent(ctx context.Context, repo config.Repo) (func(), error) {
+	m.mu.Lock()
+	connection := m.running[anchorKey(localrepo.Record{ServerID: repo.ServerID, RepoID: repo.ID})]
+	m.mu.Unlock()
+	return m.enterRecoveryIntent(ctx, repo.ServerID+"\x00"+repo.ID+"\x00"+repo.LocalPath, connection.providerCtx)
+}
+
 // This is not reachable through a public IPC verb or Explorer's delete
 // coordinator. The native child invokes it under the existing WC writer.
 // Never wait for that writer again, call SVN, or grant a new remote delete.
@@ -38,7 +45,7 @@ func (m *anchorManager) projectSVNWorkItem(ctx context.Context, repo config.Repo
 	}
 	// Opposite lock ordering is intentional only with NONBLOCKING admission:
 	// an explicit action may hold intent while waiting for this WC writer.
-	leave, err := m.enterObserverIntent()
+	leave, err := m.enterProjectionIntent(ctx, repo)
 	if err != nil {
 		return err
 	}
@@ -206,7 +213,7 @@ func (m *anchorManager) completeSVNWorkItems(ctx context.Context, repo config.Re
 	if err := m.reconcileSVNProjectionLocals(ctx, repo); err != nil {
 		return err
 	}
-	leave, err := m.enterObserverIntent()
+	leave, err := m.enterProjectionIntent(ctx, repo)
 	if err != nil {
 		return err
 	}

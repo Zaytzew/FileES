@@ -696,6 +696,15 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 				if err == nil || !commit.IsWorkingCopyRecoveryWaiting(err) || recoveryPhase != "waiting" {
 					t.Fatal("local contention did not wait", recoveryPhase, err)
 				}
+				// The typed local wake survives the real native pipe refusal and
+				// process failure, not merely a direct Go callback invocation.
+				signal := recoverySignal(t, err)
+				m.pumpRecoveryAdmission(false)
+				select {
+				case <-signal:
+				default:
+					t.Fatal("native recovery lost admission notification")
+				}
 				_, err = service.RecoverWorkingCopy(ctx, point)
 			}
 			if scenario == "replacement" {

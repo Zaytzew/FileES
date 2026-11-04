@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"errors"
+	"reflect"
 	"strings"
 	"time"
 
@@ -18,11 +19,16 @@ import (
 type anchorDirectoryCursor struct{ after string }
 
 func (m *anchorManager) refreshDirectoryStates(ctx context.Context, record localrepo.Record, bridge *anchorBridge, cursor *anchorDirectoryCursor) error {
-	unlock, err := m.enterObserverIntent()
+	snapshot, unlock, err := m.lockObservation(record, bridge, nil)
 	if err != nil {
 		return err
 	}
-	defer unlock()
+	// The deferred closure follows the currently held short section only.
+	defer func() {
+		if unlock != nil {
+			unlock()
+		}
+	}()
 	if err = m.currentReleaseRecord(record); err != nil {
 		return err
 	}
@@ -33,12 +39,15 @@ func (m *anchorManager) refreshDirectoryStates(ctx context.Context, record local
 	if err != nil {
 		return err
 	}
-	defer closeAnchorReleaseGuards(guards)
 	var root windows.ByHandleFileInformation
 	if err = windows.GetFileInformationByHandle(guards[len(guards)-1], &root); err != nil {
+		closeAnchorReleaseGuards(guards)
 		return err
 	}
 	tree, err := loadAnchorRemoteTree(record, anchorReleaseID(root))
+	closeAnchorReleaseGuards(guards)
+	unlock()
+	unlock = nil
 	if err != nil {
 		return err
 	}
@@ -107,6 +116,14 @@ func (m *anchorManager) refreshDirectoryStates(ctx context.Context, record local
 		}
 		// Observation and writer/ACK have separate bounded deadlines. No WC
 		// writer is held during metadata reads; the native proof rechecks USNs.
+		_, unlock, err = m.lockObservation(record, bridge, &snapshot)
+		if err != nil {
+			return err
+		}
+		currentTree, e := loadAnchorRemoteTree(record, anchorReleaseID(root))
+		if e != nil || !reflect.DeepEqual(tree, currentTree) {
+			return errors.New("directory observation baseline changed")
+		}
 		turn, cancel = context.WithTimeout(ctx, 2*time.Second)
 		confirm := func(rows []client.StatusEntry) error {
 			clean = clean && anchorDirectorySVNClean(record.LocalPath, dir, rows, states)
@@ -128,6 +145,8 @@ func (m *anchorManager) refreshDirectoryStates(ctx context.Context, record local
 			err = repo.WithLocalSubtreeStatus(turn, dir, confirm)
 		}
 		cancel()
+		unlock()
+		unlock = nil
 		if err != nil {
 			return err
 		}

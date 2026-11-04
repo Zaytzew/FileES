@@ -92,24 +92,32 @@ func (m *anchorManager) refreshLocalStates(ctx context.Context, record localrepo
 // writer locks. After proof, reacquire admission for the bounded status/ACK batch:
 // a slow earlier phase must not leave a nearly expired native write context.
 func (m *anchorManager) refreshLocalStatesDuring(metadataCtx, lifetimeCtx context.Context, record localrepo.Record, bridge *anchorBridge, cursor *string) error {
-	leave, err := m.enterObserverIntent()
-	if err != nil {
-		return err // no walk/helper/ACK; retain the existing cursor
-	}
-	candidates, paths, err := anchorLocalStateBatch(metadataCtx, record.LocalPath, cursor, func(paths []string) ([]cfapiAnswer, error) {
+	before := *cursor
+	complete := false
+	defer func() {
+		if !complete {
+			*cursor = before
+		}
+	}()
+	snapshot, candidates, paths, err := m.readLocalStateBatch(metadataCtx, record, bridge, cursor, func(paths []string) ([]cfapiAnswer, error) {
 		answer, err := m.call(metadataCtx, strings.Join(paths, "\n")+"\n", "file-states", "--root", record.LocalPath)
 		if err != nil || !answer.OK {
 			return nil, errors.New("local metadata batch unavailable")
 		}
 		return answer.States, nil
 	})
-	leave()
 	if err != nil {
 		return err
 	}
 	if lifetimeCtx.Err() != nil || len(paths) == 0 {
+		complete = lifetimeCtx.Err() == nil
 		return lifetimeCtx.Err()
 	}
+	_, leave, err := m.lockObservation(record, bridge, &snapshot)
+	if err != nil {
+		return err
+	}
+	leave()
 	verified, err := m.verifyLocalStateCandidates(lifetimeCtx, record, candidates)
 	if err != nil {
 		return err
@@ -118,12 +126,9 @@ func (m *anchorManager) refreshLocalStatesDuring(metadataCtx, lifetimeCtx contex
 	// Splitting it into tiny groups repeats a native SVN process and WC scan
 	// for each group, starving large working points despite fast helper ACKs.
 	for first := 0; first < len(paths); first += 64 {
-		leave, err := m.enterObserverIntent()
+		_, leave, err := m.lockObservation(record, bridge, &snapshot)
 		if err != nil {
 			return err
-		}
-		if m.lifecycle != nil {
-			err = m.anchorFetchAuthority(record)
 		}
 		if err == nil {
 			statusCtx, cancel := context.WithTimeout(lifetimeCtx, 2*time.Second)
@@ -135,6 +140,7 @@ func (m *anchorManager) refreshLocalStatesDuring(metadataCtx, lifetimeCtx contex
 			return err
 		}
 	}
+	complete = lifetimeCtx.Err() == nil
 	return lifetimeCtx.Err()
 }
 

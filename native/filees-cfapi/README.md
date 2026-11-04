@@ -2,6 +2,19 @@
 
 ## Opcjonalny ślad pobrań — 2026-10-27
 
+Aktualizacja 2026-11-04: opt-in obejmuje również etapy tree-set, otwarcia,
+rezerwacji, disposition/close oraz delete/FETCH callbacków. `operation`
+jest wyłącznie numeric `state-N`; nie zawiera ścieżki. Dodatkowe ramki mają
+limit8192+marker na proces i ten sam bounded collector. Opcjonalne
+`FILEES_CFAPI_TRACE_REPO=<repo-id>` przy starcie demona ogranicza ślad do
+jednego repo; bez niego działa dotychczasowy zakres. Wyłączenie jak poniżej.
+
+Mutacja rezerwuje FileID, ale nie utrzymuje g_fetch_lock przez Windows I/O:
+delete może synchronicznie uruchomić odczyt tego samego placeholdera.
+Istniejący fetch blokuje admission mutacji, nowy kolidujący fetch otrzymuje
+szybkie IN_USE bez dostępu do sieci. Rezerwacja trwa do zamknięcia uchwytu;
+nie rozszerza uprawnień i nie omija kontroli identity/USN/byte-free.
+
 `FILEES_CFAPI_FETCH_TRACE=1` przy starcie zgodnego demona włącza metadane
 diagnostyczne. Domyślnie OFF; nie zmienia kolejki, uprawnień, timeoutów,
 integrity ani anulowania. Wariant nocfapi nie uruchamia kolektora.

@@ -68,6 +68,7 @@ type fetchNativeTrace struct {
 	Schema       string `json:"schema"`
 	Phase        string `json:"phase"`
 	ID           int    `json:"id"`
+	Operation    string `json:"operation,omitempty"`
 	AtMS         int64  `json:"at_ms"`
 	ProviderPID  uint32 `json:"provider_pid"`
 	CallbackTID  uint32 `json:"callback_tid"`
@@ -212,9 +213,21 @@ func (s *anchorFetchSession) native(raw string) {
 	}
 	switch n.Phase {
 	case "ready", "request", "waiting", "daemon_answer", "transfer_begin", "transfer_end", "fetch_end", "cancel", "capacity_refused", "request_invalid":
+	case "tree_begin", "tree_end", "tree_open_begin", "tree_open_end", "tree_guard_begin", "tree_guard_acquired", "tree_inspect_end",
+		"tree_disposition_begin", "tree_disposition_end", "tree_close_begin", "tree_close_end", "tree_trace_limit",
+		"fetch_guard_wait", "fetch_guard_acquired", "fetch_mutation_refused", "delete_callback_begin", "delete_callback_owned", "delete_callback_forward",
+		"delete_execute_begin", "delete_execute_end", "delete_completion":
 	default:
 		s.trace.dropped.Add(1)
 		return
+	}
+	if n.Operation != "" {
+		token, ok := strings.CutPrefix(n.Operation, "state-")
+		value, err := strconv.ParseUint(token, 10, 64)
+		if !ok || err != nil || value == 0 || strconv.FormatUint(value, 10) != token || len(n.Operation) > 63 {
+			s.trace.dropped.Add(1)
+			return
+		}
 	}
 	for _, key := range []string{n.FileID, n.RequestKey, n.TransferKey} {
 		if len(key) != 16 {
@@ -232,6 +245,8 @@ func (s *anchorFetchSession) native(raw string) {
 	r := fetchTraceRecord{At: time.UnixMilli(n.AtMS).UTC(), Source: "native", Phase: n.Phase, Connection: s.id, Root: s.root, ProviderPID: n.ProviderPID, Native: &n}
 	if n.ID > 0 {
 		r.Token = s.token(strconv.Itoa(n.ID))
+	} else if n.Operation != "" {
+		r.Token = s.token(n.Operation)
 	}
 	s.trace.emit(r)
 }
@@ -393,5 +408,9 @@ func (c *anchorFetchTrace) write(ctx context.Context) (result error) {
 }
 
 func (m *anchorManager) fetchSession(root string, repoIDs ...string) *anchorFetchSession {
+	// Optional diagnostic scope only; no effect on admission or provider work.
+	if selected := os.Getenv("FILEES_CFAPI_TRACE_REPO"); selected != "" && (len(repoIDs) != 1 || repoIDs[0] != selected) {
+		return nil
+	}
 	return m.fetchDiagnostics.Load().connection(root, repoIDs...)
 }

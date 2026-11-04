@@ -53,6 +53,9 @@ static int release_number(const char *token, LONGLONG *value, int zero_allowed)
 #ifndef STATUS_CLOUD_FILE_ACCESS_DENIED
 #define STATUS_CLOUD_FILE_ACCESS_DENIED ((NTSTATUS)0xC000CF18L)
 #endif
+#ifndef STATUS_CLOUD_FILE_IN_USE
+#define STATUS_CLOUD_FILE_IN_USE ((NTSTATUS)0xC000CF14L)
+#endif
 
 /* One megabyte per CfExecute: large enough that a drawing does not turn into
  * thousands of round trips, small enough to keep progress moving. A transfer
@@ -70,18 +73,29 @@ static int g_trace;
 /* A callback owns its original identity until its final transfer receipt,
  * including the daemon's potentially slow pinned server read. The observer
  * must not retag/remove that object in the middle. No network wait holds
- * this lock; only the linked list and short metadata mutations do. */
+ * this lock. A mutation reserves its object, but MUST NOT retain the lock
+ * across Windows I/O: disposition can synchronously request FETCH_DATA. */
 struct fetch_guard { ULONGLONG file_id; struct fetch_guard *next; };
 static SRWLOCK g_fetch_lock = SRWLOCK_INIT;
 static struct fetch_guard *g_fetches;
+static ULONGLONG g_mutation_file;
+static int g_mutation_active;
 
-static void fetch_begin(struct fetch_guard *guard, ULONGLONG file_id)
+static int fetch_begin(struct fetch_guard *guard, const CF_CALLBACK_INFO *info)
 {
-    guard->file_id = file_id;
+    guard->file_id = (ULONGLONG)info->FileId.QuadPart;
+    filees_bridge_trace_mutation(info, "fetch_guard_wait", 0, S_OK);
     AcquireSRWLockExclusive(&g_fetch_lock);
+    if (g_mutation_active && g_mutation_file == guard->file_id) {
+        ReleaseSRWLockExclusive(&g_fetch_lock);
+        filees_bridge_trace_mutation(info, "fetch_mutation_refused", 0, HRESULT_FROM_WIN32(ERROR_BUSY));
+        return 0;
+    }
     guard->next = g_fetches;
     g_fetches = guard;
     ReleaseSRWLockExclusive(&g_fetch_lock);
+    filees_bridge_trace_mutation(info, "fetch_guard_acquired", 0, S_OK);
+    return 1;
 }
 
 static void fetch_end(struct fetch_guard *guard)
@@ -94,22 +108,33 @@ static void fetch_end(struct fetch_guard *guard)
     ReleaseSRWLockExclusive(&g_fetch_lock);
 }
 
-/* Successful admission retains this short lock through the metadata effect.
- * The caller already opened the exact object without reading its contents. */
+/* Reserve the exact object through effect+close, not the SRW lock. New fetches
+ * for it refuse promptly, existing ones prevent admission, unrelated objects
+ * remain usable. Never wait for callbacks while holding their admission lock. */
 int filees_fetch_mutation_begin(ULONGLONG file_id)
 {
     struct fetch_guard *cursor;
     if (!TryAcquireSRWLockExclusive(&g_fetch_lock)) return 0;
+    if (g_mutation_active) { ReleaseSRWLockExclusive(&g_fetch_lock); return 0; }
     for (cursor = g_fetches; cursor; cursor = cursor->next) {
         if (cursor->file_id == file_id) {
             ReleaseSRWLockExclusive(&g_fetch_lock);
             return 0;
         }
     }
+    g_mutation_file = file_id;
+    g_mutation_active = 1;
+    ReleaseSRWLockExclusive(&g_fetch_lock);
     return 1;
 }
 
-void filees_fetch_mutation_end(void) { ReleaseSRWLockExclusive(&g_fetch_lock); }
+void filees_fetch_mutation_end(void)
+{
+    AcquireSRWLockExclusive(&g_fetch_lock);
+    g_mutation_active = 0;
+    g_mutation_file = 0;
+    ReleaseSRWLockExclusive(&g_fetch_lock);
+}
 
 /* Callbacks run where nobody can see them. FILEES_CFAPI_TRACE=1 makes them
  * say what arrived and what was answered; without it the helper stays silent
@@ -266,7 +291,10 @@ static void CALLBACK on_fetch_data(const CF_CALLBACK_INFO *info, const CF_CALLBA
     state.flags = params->FetchData.Flags;
     state.offset = offset.QuadPart; state.length = length.QuadPart;
     state.started = GetTickCount64();
-    fetch_begin(&guard, (ULONGLONG)info->FileId.QuadPart);
+    if (!fetch_begin(&guard, info)) {
+        fail_fetch(info, offset, length, STATUS_CLOUD_FILE_IN_USE);
+        return;
+    }
     /* The identity is what the placeholder was created with: the path inside
      * the repository. The daemon turns it into a path on this disk, which is
      * the only thing this process is allowed to read. */
@@ -354,6 +382,7 @@ static void CALLBACK on_delete(const CF_CALLBACK_INFO *info, const CF_CALLBACK_P
     CF_OPERATION_PARAMETERS answer;
     HRESULT hr;
     int delete_id = 0;
+    filees_bridge_trace_mutation(info, "delete_callback_begin", 0, S_OK);
     (void)params;
     operation_info(info, CF_OPERATION_TYPE_ACK_DELETE, &operation);
     ZeroMemory(&answer, sizeof answer);
@@ -361,6 +390,7 @@ static void CALLBACK on_delete(const CF_CALLBACK_INFO *info, const CF_CALLBACK_P
     answer.AckDelete.Flags = CF_OPERATION_ACK_DELETE_FLAG_NONE;
     answer.AckDelete.CompletionStatus = (filees_local_identity(info->FileIdentity, info->FileIdentityLength) || own_remote_delete(info))
         ? STATUS_SUCCESS : STATUS_CLOUD_FILE_ACCESS_DENIED;
+    filees_bridge_trace_mutation(info, answer.AckDelete.CompletionStatus == STATUS_SUCCESS ? "delete_callback_owned" : "delete_callback_forward", 0, S_OK);
 #ifdef FILEES_CFAPI_DELETE_PROBE
     /* Characterization only, in a differently named, opt-in executable. The
      * regular provider has neither this environment switch nor this override. */
@@ -385,13 +415,16 @@ static void CALLBACK on_delete(const CF_CALLBACK_INFO *info, const CF_CALLBACK_P
         GetEnvironmentVariableW(L"FILEES_CFAPI_DELETE_PROBE_ALLOW", NULL, 0) > 0)
         answer.AckDelete.CompletionStatus = STATUS_SUCCESS;
 #endif
+    filees_bridge_trace_mutation(info, "delete_execute_begin", 0, S_OK);
     hr = CfExecute(&operation, &answer);
+    filees_bridge_trace_mutation(info, "delete_execute_end", 0, hr);
     if (delete_id) filees_bridge_say_delete_acked(delete_id, hr);
     trace("delete acknowledgement", hr);
 }
 
 static void CALLBACK on_delete_completion(const CF_CALLBACK_INFO *info, const CF_CALLBACK_PARAMETERS *params)
 {
+    filees_bridge_trace_mutation(info, "delete_completion", 0, S_OK);
 #ifdef FILEES_CFAPI_DELETE_PROBE
     if (GetEnvironmentVariableW(L"FILEES_CFAPI_DELETE_PROBE_BRIDGE", NULL, 0) > 0)
 #endif
@@ -583,6 +616,7 @@ int filees_cfapi_connect(const WCHAR *root)
                 parts[i] = next; next = strchr(next, '\t');
                 if (next) *next++ = 0;
             }
+            filees_bridge_tree_begin(parts[0]);
             if (i == 7 && !next && *parts[0] &&
                 (!strcmp(parts[2], "f") || !strcmp(parts[2], "d")) &&
                 (!strcmp(parts[6], "0") || !strcmp(parts[6], "1")) &&
@@ -591,6 +625,7 @@ int filees_cfapi_connect(const WCHAR *root)
                 filees_cfapi_widen(parts[4], old, FILEES_CFAPI_MAX_IDENTITY) &&
                 filees_cfapi_widen(parts[5], identity, FILEES_CFAPI_MAX_IDENTITY))
                 hr = filees_remote_tree(g_root, rel, old, identity, size, *parts[2] == 'd', *parts[6] == '1');
+            filees_bridge_tree_end(hr);
             filees_bridge_say_tree_set(line + 9, hr);
         }
         else if (!strncmp(line, "directory-set\t", 14)) {

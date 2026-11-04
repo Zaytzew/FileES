@@ -174,10 +174,12 @@ static HRESULT remote_tree(const WCHAR *root, const WCHAR *relative, const WCHAR
         !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, previous, -1, old_utf8, sizeof old_utf8, NULL, NULL) ||
         !WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, identity, -1, new_utf8, sizeof new_utf8, NULL, NULL))
         return FAILED(hr) ? hr : E_INVALIDARG;
+    filees_bridge_trace_mutation(NULL, "tree_open_begin", 0, S_OK);
     file = filees_cfapi_open_path(path, FILE_READ_ATTRIBUTES | WRITE_DAC | (remove ? DELETE : 0) | (expected_id ? FILE_APPEND_DATA : 0), 0,
                        NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS | (expected_id ? FILE_FLAG_OPEN_NO_RECALL : 0), NULL);
     if (file == INVALID_HANDLE_VALUE) {
         DWORD error = GetLastError();
+        filees_bridge_trace_mutation(NULL, "tree_open_end", 0, HRESULT_FROM_WIN32(error));
         if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND) return HRESULT_FROM_WIN32(error);
         if (remove) return S_OK; /* An acknowledged delete may be replayed. */
         /* Keep parent from being renamed, and prove the actual point. Caller
@@ -208,16 +210,20 @@ static HRESULT remote_tree(const WCHAR *root, const WCHAR *relative, const WCHAR
         CloseHandle(file);
         return hr;
     }
+    filees_bridge_trace_mutation(NULL, "tree_open_end", 0, S_OK);
     if (!GetFileInformationByHandle(file, &object)) {
         hr = HRESULT_FROM_WIN32(GetLastError());
         CloseHandle(file);
         return hr;
     }
+    filees_bridge_trace_mutation(NULL, "tree_guard_begin", ((ULONGLONG)object.nFileIndexHigh << 32) | object.nFileIndexLow, S_OK);
     if (!filees_fetch_mutation_begin(((ULONGLONG)object.nFileIndexHigh << 32) | object.nFileIndexLow)) {
         CloseHandle(file);
         return HRESULT_FROM_WIN32(ERROR_BUSY);
     }
+    filees_bridge_trace_mutation(NULL, "tree_guard_acquired", ((ULONGLONG)object.nFileIndexHigh << 32) | object.nFileIndexLow, S_OK);
     hr = inspect_tree(file, root, &before);
+    filees_bridge_trace_mutation(NULL, "tree_inspect_end", ((ULONGLONG)object.nFileIndexHigh << 32) | object.nFileIndexLow, hr);
     if (hr == S_OK && expected_id && (strcmp(before.file_id, expected_id) ||
         before.usn != expected_usn || before.size != size)) hr = HRESULT_FROM_WIN32(ERROR_RETRY);
     if (SUCCEEDED(hr) && (!before.placeholder || before.local || !before.clean ||
@@ -240,9 +246,13 @@ static HRESULT remote_tree(const WCHAR *root, const WCHAR *relative, const WCHAR
          * with any retained child is refused by the filesystem, never recursed. */
         filees_remote_delete_begin(object.dwVolumeSerialNumber,
             ((ULONGLONG)object.nFileIndexHigh << 32) | object.nFileIndexLow);
+        filees_bridge_trace_mutation(NULL, "tree_disposition_begin", ((ULONGLONG)object.nFileIndexHigh << 32) | object.nFileIndexLow, S_OK);
         if (!SetFileInformationByHandle(file, FileDispositionInfo, &disposition, sizeof disposition))
             hr = HRESULT_FROM_WIN32(GetLastError());
+        filees_bridge_trace_mutation(NULL, "tree_disposition_end", ((ULONGLONG)object.nFileIndexHigh << 32) | object.nFileIndexLow, hr);
+        filees_bridge_trace_mutation(NULL, "tree_close_begin", ((ULONGLONG)object.nFileIndexHigh << 32) | object.nFileIndexLow, hr);
         CloseHandle(file);
+        filees_bridge_trace_mutation(NULL, "tree_close_end", ((ULONGLONG)object.nFileIndexHigh << 32) | object.nFileIndexLow, hr);
         filees_remote_delete_end();
         filees_fetch_mutation_end();
         return hr;

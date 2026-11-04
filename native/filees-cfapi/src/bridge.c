@@ -49,6 +49,9 @@ static struct slot g_slots[FILEES_BRIDGE_SLOTS];
 static int g_next_id = 1;
 static int g_started;
 static int g_fetch_trace;
+static DWORD g_tree_thread;
+static char g_tree_token[64];
+static LONG g_mutation_events;
 
 void filees_bridge_start(void)
 {
@@ -56,6 +59,60 @@ void filees_bridge_start(void)
     g_fetch_trace = GetEnvironmentVariableA("FILEES_CFAPI_FETCH_TRACE", enabled, sizeof enabled) == 1 && enabled[0] == '1';
     InitializeCriticalSection(&g_lock);
     g_started = 1;
+}
+
+/* Shares the opt-in collector and its disk/backpressure limits. A separate
+ * token namespace binds one serial metadata command, never a download grant.
+ * Diagnostic output is bounded even if a reconnect/retry loop persists. */
+void filees_bridge_trace_mutation(const CF_CALLBACK_INFO *info, const char *phase, ULONGLONG file_id, HRESULT result)
+{
+    FILETIME now;
+    ULARGE_INTEGER ticks;
+    LONG count, seen;
+    if (!g_started || !g_fetch_trace) return;
+    count = InterlockedCompareExchange(&g_mutation_events, 0, 0);
+    do {
+        if (count >= 8193) return;
+        seen = InterlockedCompareExchange(&g_mutation_events, count + 1, count);
+        if (seen == count) { ++count; break; }
+        count = seen;
+    } while (1);
+    if (count == 8193) phase = "tree_trace_limit";
+    GetSystemTimePreciseAsFileTime(&now);
+    ticks.LowPart = now.dwLowDateTime; ticks.HighPart = now.dwHighDateTime;
+    EnterCriticalSection(&g_lock);
+    printf("fetch-timing\t{\"schema\":\"filees.cfapi-fetch-native/v1\",\"phase\":\"%s\",\"id\":0,\"operation\":\"%s\",\"at_ms\":%llu,\"provider_pid\":%lu,\"callback_tid\":%lu,\"requester_pid\":%lu,\"file_id\":\"%016llx\",\"request_key\":\"%016llx\",\"transfer_key\":\"%016llx\",\"flags\":0,\"offset\":0,\"length\":0,\"elapsed_ms\":0,\"hr\":%lu}\n",
+        phase, g_tree_thread == GetCurrentThreadId() ? g_tree_token : "", ticks.QuadPart/10000-11644473600000ULL,
+        (unsigned long)GetCurrentProcessId(), (unsigned long)GetCurrentThreadId(),
+        (unsigned long)(info && info->ProcessInfo ? info->ProcessInfo->ProcessId : 0),
+        info ? (ULONGLONG)info->FileId.QuadPart : file_id,
+        info ? (ULONGLONG)info->RequestKey.QuadPart : 0ULL,
+        info ? (ULONGLONG)info->TransferKey.QuadPart : 0ULL, (unsigned long)result);
+    fflush(stdout);
+    LeaveCriticalSection(&g_lock);
+}
+
+void filees_bridge_tree_begin(const char *token)
+{
+    const char *p;
+    if (!g_fetch_trace || !token || strncmp(token, "state-", 6) ||
+        token[6] < '1' || token[6] > '9' || strlen(token) >= sizeof g_tree_token) return;
+    for (p = token + 6; *p; ++p) if (*p < '0' || *p > '9') return;
+    EnterCriticalSection(&g_lock);
+    strcpy_s(g_tree_token, sizeof g_tree_token, token);
+    g_tree_thread = GetCurrentThreadId();
+    LeaveCriticalSection(&g_lock);
+    filees_bridge_trace_mutation(NULL, "tree_begin", 0, S_OK);
+}
+
+void filees_bridge_tree_end(HRESULT result)
+{
+    filees_bridge_trace_mutation(NULL, "tree_end", 0, result);
+    if (!g_fetch_trace) return;
+    EnterCriticalSection(&g_lock);
+    g_tree_token[0] = 0;
+    g_tree_thread = 0;
+    LeaveCriticalSection(&g_lock);
 }
 
 /* Optional metadata on the already drained stdout protocol. No paths, command

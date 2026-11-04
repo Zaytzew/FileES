@@ -103,6 +103,49 @@ func TestFetchTracePrivateCorrelatedAndNoDocumentPaths(t *testing.T) {
 	}
 }
 
+func TestTreeTraceTokensAndScope(t *testing.T) {
+	c, stop := traceTestCollector(t)
+	m := &anchorManager{}
+	m.fetchDiagnostics.Store(c)
+	t.Setenv("FILEES_CFAPI_TRACE_REPO", "selected")
+	if m.fetchSession(t.TempDir(), "other") != nil || m.fetchSession(t.TempDir()) != nil {
+		t.Fatal("diagnostic repository scope ignored")
+	}
+	s := m.fetchSession(t.TempDir(), "selected")
+	if s == nil {
+		t.Fatal("selected diagnostic connection absent")
+	}
+	s.pid.Store(77)
+	n := fetchNativeTrace{Schema: "filees.cfapi-fetch-native/v1", Phase: "tree_disposition_begin", Operation: "state-123", AtMS: time.Now().UnixMilli(), ProviderPID: 77, CallbackTID: 66, FileID: "0000000000000042", RequestKey: "0000000000000000", TransferKey: "0000000000000000"}
+	raw, _ := json.Marshal(n)
+	s.native(string(raw))
+	for _, token := range []string{"SECRET_PATH.dwg", "state-0", "state-01", "state-+1", "state-18446744073709551616", "state-1\nSECRET"} {
+		n.Operation = token
+		raw, _ = json.Marshal(n)
+		s.native(string(raw))
+	}
+	if c.dropped.Load() != 6 {
+		t.Fatal("malformed trace token accepted", c.dropped.Load())
+	}
+	stop()
+	matched := 0
+	for _, r := range traceTestRows(t, c) {
+		if r.Native != nil {
+			matched++
+			if r.Native.Operation != "state-123" || r.Token != s.token("state-123") || r.Native.CallbackTID != 66 {
+				t.Fatalf("uncorrelated metadata: %+v", r)
+			}
+		}
+		encoded, _ := json.Marshal(r)
+		if strings.Contains(string(encoded), "SECRET") {
+			t.Fatal("diagnostic path leak")
+		}
+	}
+	if matched != 1 {
+		t.Fatal("native trace count", matched)
+	}
+}
+
 func TestFetchAdmissionClassificationAndBridge(t *testing.T) {
 	for _, tc := range []struct {
 		program  string

@@ -595,15 +595,18 @@ func (bridge *anchorBridge) connectedCommand(ctx context.Context, command, prefi
 	bridge.queued = append(bridge.queued, command+"\t"+id+"\t"+strings.Join(args, "\t"))
 	bridge.ready.Signal()
 	bridge.queueMu.Unlock()
+	bridge.trace.event("command_queued", command, id)
 	deadline := time.NewTimer(10 * time.Second)
 	defer deadline.Stop()
 	select {
 	case hr := <-reply:
+		bridge.trace.event("command_ack", hr, id)
 		if hr != hresultOK {
 			return fmt.Errorf("connected provider %s refused: %s", command, hr)
 		}
 		return nil
 	case <-ctx.Done():
+		bridge.trace.event("command_canceled", command, id)
 		// The connected command may already be executing. Cancellation is
 		// not an ACK: reap its process before allowing another WC writer in.
 		if bridge.stopStateWriter != nil {
@@ -611,6 +614,7 @@ func (bridge *anchorBridge) connectedCommand(ctx context.Context, command, prefi
 		}
 		return ctx.Err()
 	case <-deadline.C:
+		bridge.trace.event("command_timeout", command, id)
 		if bridge.stopStateWriter != nil {
 			bridge.stopStateWriter()
 		}
@@ -698,11 +702,12 @@ func (bridge *anchorBridge) writeAnswers(writer io.Writer) {
 		verb, rest, _ := strings.Cut(line, "\t")
 		id, _, _ := strings.Cut(rest, "\t")
 		isFetchReply := bridge.trace != nil && (verb == "ok" || verb == "err")
-		if isFetchReply {
+		isTreeCommand := bridge.trace != nil && verb == "tree-set"
+		if isFetchReply || isTreeCommand {
 			bridge.trace.event("pipe_write_begin", verb, id)
 		}
 		_, err := io.WriteString(writer, line+"\n")
-		if isFetchReply {
+		if isFetchReply || isTreeCommand {
 			outcome := "ok"
 			if err != nil {
 				outcome = "error"

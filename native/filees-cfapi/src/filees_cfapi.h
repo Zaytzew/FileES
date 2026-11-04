@@ -68,6 +68,10 @@ HRESULT filees_cfapi_open_oplock(const WCHAR *path, CF_OPEN_FILE_FLAGS flags, HA
 typedef int (*filees_bridge_waiting)(void *context);
 
 void filees_bridge_start(void);
+/* Optional bounded metadata trace on the existing drained protocol; no paths. */
+void filees_bridge_tree_begin(const char *token);
+void filees_bridge_tree_end(HRESULT result);
+void filees_bridge_trace_mutation(const CF_CALLBACK_INFO *info, const char *phase, ULONGLONG file_id, HRESULT result);
 void filees_bridge_answer(char *line);
 void filees_bridge_say_reverted(const char *id, HRESULT hr);
 void filees_bridge_say_state_set(const char *id, HRESULT hr);

@@ -5,10 +5,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -18,6 +20,108 @@ import (
 	"filees/pkg/talk"
 	"golang.org/x/sys/windows"
 )
+
+// Real, isolated deletion through the daemon bridge; trace must not grant
+// hydration, change gate results or leak the synthetic document path.
+func TestTreeTraceNativeDeletion(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		t.Run(fmt.Sprint("trace=", enabled), func(t *testing.T) { testTreeTraceNativeDeletion(t, enabled) })
+	}
+}
+
+func testTreeTraceNativeDeletion(t *testing.T, enabled bool) {
+	helper := probeTool(t, "FILEES_CFAPI")
+	root := t.TempDir()
+	m := &anchorManager{helper: helper}
+	if a, e := m.call(t.Context(), "", "register", "--root", root, "--identity", "tree-trace-isolated"); e != nil || !a.OK {
+		t.Fatal(a, e)
+	}
+	t.Cleanup(func() {
+		if a, e := m.call(context.Background(), "", "unregister", "--root", root); e != nil || !a.OK {
+			t.Error(a, e)
+		}
+	})
+	var seed strings.Builder
+	for i := 0; i < 140; i++ {
+		fmt.Fprintf(&seed, "f\t204800\tSECRET_%03d.jpg\tSECRET_%03d.jpg\n", i, i)
+	}
+	if a, e := m.call(t.Context(), seed.String(), "placeholders", "--root", root); e != nil || !a.OK {
+		t.Fatal(a, e)
+	}
+	trace, stop := traceTestCollector(t)
+	session := trace.connection(root)
+	if !enabled {
+		session = nil
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+	defer cancel()
+	streams, e := startAnchorHelper(ctx, helper, root, session)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ready := make(chan struct{})
+	bridge := &anchorBridge{root: root, trace: session, log: talk.With("tree-trace-fixture"), guard: newAnchorGuard(talk.Logger{}), onConnected: func(context.Context) { close(ready) }, materialize: func(context.Context, string) (string, int64, error) {
+		return "", 0, errors.New("unexpected fixture hydration")
+	}}
+	ended := make(chan error, 1)
+	go func() { ended <- bridge.serve(ctx, streams) }()
+	t.Cleanup(func() {
+		cancel()
+		streams.abort()
+		select {
+		case <-ended:
+		case <-time.After(5 * time.Second):
+			t.Error("provider did not stop")
+		}
+	})
+	select {
+	case <-ready:
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	}
+	for i := 0; i < 140; i++ {
+		rel := fmt.Sprintf("SECRET_%03d.jpg", i)
+		if e := bridge.connectedCommand(ctx, "tree-set", "tree-set", rel, "f", "204800", rel, rel, "1"); e != nil {
+			stop()
+			for _, r := range traceTestRows(t, trace) {
+				if r.Native != nil {
+					t.Logf("native phase=%s token=%s pid=%d tid=%d file=%s hr=%x", r.Phase, r.Native.Operation, r.ProviderPID, r.Native.CallbackTID, r.Native.FileID, r.Native.HR)
+				}
+			}
+			t.Fatalf("delete index%d: %v", i, e)
+		}
+		if _, e := os.Lstat(filepath.Join(root, rel)); !os.IsNotExist(e) {
+			t.Fatal("remote fixture still present", i, e)
+		}
+	}
+	stop()
+	phases := map[string]int{}
+	for _, r := range traceTestRows(t, trace) {
+		if r.Native != nil {
+			phases[r.Phase]++
+			if r.Phase == "tree_disposition_begin" && r.Token == "" {
+				t.Fatal("native command lost correlation")
+			}
+		}
+		raw, _ := json.Marshal(r)
+		if bytes.Contains(raw, []byte("SECRET_")) {
+			t.Fatal("native document path leaked")
+		}
+		if r.Phase == "request_received" {
+			t.Fatal("metadata deletion hydrated contents")
+		}
+	}
+	for _, phase := range []string{"tree_begin", "tree_open_begin", "tree_guard_acquired", "tree_disposition_begin", "tree_disposition_end", "tree_close_end", "tree_end"} {
+		want := 140
+		if !enabled {
+			want = 0
+		}
+		if phases[phase] != want {
+			t.Fatalf("phase%s=%d, want140", phase, phases[phase])
+		}
+	}
+	t.Logf("trace=%v deleted=140 reentrant_fetch_refused=%d", enabled, phases["fetch_mutation_refused"])
+}
 
 func TestFetchTraceNativeRangeSuccessFailureAndCancel(t *testing.T) {
 	t.Setenv("FILEES_CFAPI_FETCH_TRACE", "1") // Untraced connections must scrub inherited opt-in.

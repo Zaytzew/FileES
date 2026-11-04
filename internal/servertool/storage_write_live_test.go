@@ -14,6 +14,7 @@ import (
 	"filees/internal/storagewatch"
 	"filees/pkg/clientview"
 	v1 "filees/pkg/reservation/v1"
+	"filees/pkg/reservationclient"
 	"filees/pkg/serverconfig"
 	"github.com/google/uuid"
 )
@@ -97,4 +98,39 @@ func TestStorageWriteRealBroker(t *testing.T) {
 	if result, err := fetch(repoID, true); err != nil || result.StorageWrite == nil || result.StorageWrite.State != "unknown" {
 		t.Fatal(result, err)
 	}
+	cache := filepath.Join(t.TempDir(), "view.json")
+	gate := storagewatch.Gate{Root: c.Activation.Root}
+	if err := gate.Hold(); err != nil {
+		t.Fatal(err)
+	}
+	observe := func(state, reason string, held bool) {
+		t.Helper()
+		r, err := fetch(repoID, true)
+		if err != nil || r.StorageWrite.State != state || v1.StorageWriteDiagnostic(r) != reason {
+			t.Fatal("maintenance response", r, err)
+		}
+		if err := reservationclient.ObserveStorage(cache, "lab", repoID, r, time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := reservationclient.StorageBlocked(cache, "lab", repoID); got != held || err != nil {
+			t.Fatal("maintenance latch", got, err)
+		}
+	}
+	observe("blocked", "", true)
+	if err := gate.Resume(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(root, "capacity-alerts.json")); err != nil {
+		t.Fatal(err)
+	}
+	observe("unknown", "monitor_unconfigured", true)
+	terminalJSON(t, filepath.Join(root, "capacity-alerts.json"), settings)
+	observe("unknown", "measurement_missing", true)
+	if err := s.Observe([]storagewatch.Volume{{Device: device, Sample: storagewatch.Sample{Total: 1000, Available: 800}}}, p, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(filepath.Join(root, "capacity.json")); err != nil {
+		t.Fatal(err)
+	}
+	observe("available", "", false)
 }

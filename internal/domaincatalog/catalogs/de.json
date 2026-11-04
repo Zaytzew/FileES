@@ -19,6 +19,8 @@
     "head.folder_permission": "Das System hat den Zugriff auf Dateien in diesem Ordner verweigert. Prüfen Sie Berechtigungen und Programme, die diese Dateien verwenden.",
     "commit.foreign_placeholder_wait": "Diese Datei ist auf diesem Laufwerk nicht verfügbar — laden Sie sie mit ihrem Anbieter (z. B. Nextcloud oder OneDrive) herunter. FileES behält sie in der Warteschlange; es löscht sie nicht und lädt sie nicht herunter.",
     "commit.server_storage_held": "Die Veröffentlichung wartet auf die Bestätigung, dass auf dem Server Speicherplatz verfügbar ist. Lokale Änderungen bleiben erhalten.",
+    "commit.server_storage_monitor_unconfigured": "Die Veröffentlichung bleibt angehalten: Die Speicherüberwachung des Servers ist nicht konfiguriert. Wenden Sie sich an den Serveradministrator. Lokale Änderungen bleiben erhalten.",
+    "commit.server_storage_confirmation_unavailable": "Die Veröffentlichung bleibt angehalten: Es liegt keine aktuelle Bestätigung des Serverspeichers vor. FileES prüft automatisch erneut. Lokale Änderungen bleiben erhalten.",
     "system.quiescing": "FileES bereitet einen sicheren Neustart vor. Diese Aktion wurde nicht gestartet; versuchen Sie es in Kürze erneut.",
     "activation.begin_failed": "Aktivierung konnte nicht gestartet werden",
     "activation.finish_failed": "Aktivierung konnte nicht abgeschlossen werden",

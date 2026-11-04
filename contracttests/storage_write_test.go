@@ -47,3 +47,26 @@ func TestStorageWriteWireScopeAndLifetime(t *testing.T) {
 		t.Fatal("deleted repo carried write signal")
 	}
 }
+
+func TestStorageWriteDiagnosticDoesNotChangeLockAuthority(t *testing.T) {
+	const repo = "11111111-1111-4111-8111-111111111111"
+	r := v1.Result{Schema: v1.StateSchema, RepoID: repo, RepositoryState: "active",
+		AsOf: time.Now(), Generation: "1", Reservations: []v1.Reservation{},
+		StorageWrite: &v1.StorageWrite{State: "unknown"},
+		Detail:       v1.StorageWriteDetailPrefix + "monitor_unconfigured"}
+	raw, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := v1.ParseResult(raw)
+	if err != nil || got.Unknown || got.Stale || v1.StorageWriteDiagnostic(got) != "monitor_unconfigured" {
+		t.Fatal("storage uncertainty must not invalidate confirmed locks", got, err)
+	}
+	if strings.Contains(string(raw), "storage_write_reason") || strings.Contains(string(raw), "diagnostic") {
+		t.Fatal("new fields would break existing strict clients", string(raw))
+	}
+	r.Detail = "storage_write:/etc/private-configuration"
+	if v1.StorageWriteDiagnostic(r) != "" {
+		t.Fatal("untrusted storage reason accepted")
+	}
+}

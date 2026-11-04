@@ -15,6 +15,25 @@ type StorageWrite struct {
 	ValidForSeconds int        `json:"valid_for_seconds"`
 }
 
+// Storage diagnostics reuse the existing Detail string, not a new JSON field:
+// older strict decoders must still accept responses to their existing opt-in.
+// Only a fixed vocabulary is exposed; never filesystem errors or operator data.
+const StorageWriteDetailPrefix = "storage_write:"
+
+func StorageWriteDiagnostic(r Result) string {
+	if r.StorageWrite == nil || r.StorageWrite.State != "unknown" || r.Unknown || r.Stale || r.RepositoryState != "active" {
+		return ""
+	}
+	for _, reason := range []string{"gate_unavailable", "monitor_unconfigured", "monitor_unavailable",
+		"measurement_unavailable", "measurement_missing", "measurement_expired", "measurement_future",
+		"volume_unavailable", "volume_unobserved"} {
+		if r.Detail == StorageWriteDetailPrefix+reason {
+			return reason
+		}
+	}
+	return ""
+}
+
 func validateStorageWrite(r Result) error {
 	s := r.StorageWrite
 	if s == nil {

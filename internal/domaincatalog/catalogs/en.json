@@ -19,6 +19,8 @@
     "head.folder_permission": "The system denied access to files in this folder. Check permissions and programs using these files.",
     "commit.foreign_placeholder_wait": "This file is not available on this disk — download it using its provider (such as Nextcloud or OneDrive). FileES keeps it queued; it neither deletes nor downloads the file.",
     "commit.server_storage_held": "Publication is waiting for confirmation that server storage is available. Local changes are retained.",
+    "commit.server_storage_monitor_unconfigured": "Publication remains paused: the server storage monitor is not configured. Contact the server administrator. Local changes are retained.",
+    "commit.server_storage_confirmation_unavailable": "Publication remains paused: no current server storage confirmation is available. FileES will check again automatically. Local changes are retained.",
     "system.quiescing": "FileES is preparing a safe restart. This action was not started; try again shortly.",
     "activation.begin_failed": "Activation could not be started",
     "activation.finish_failed": "Activation could not be completed",

@@ -122,6 +122,9 @@ type Result struct {
 	// implementation notes (not distributed) §1.3a — the whole
 	// point of this worker existing is that this must never again be
 	// silently discarded).
+	// For a readable active repository with unknown StorageWrite, it may instead
+	// carry the fixed storage_write diagnostic vocabulary. Never overwrite a
+	// reservation refresh failure or confuse storage uncertainty with lock state.
 	Detail string `json:"detail,omitempty"`
 
 	// The next two answer a question the client cannot answer for itself:

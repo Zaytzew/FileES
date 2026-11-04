@@ -9,6 +9,7 @@ import (
 
 	"filees/pkg/clientprofile"
 	"filees/pkg/clientview"
+	"filees/pkg/errcat"
 	"filees/pkg/reposupervisor"
 	v1 "filees/pkg/reservation/v1"
 )
@@ -56,11 +57,26 @@ func TestStoragePublicationPersistsAcrossCoordinatorRestart(t *testing.T) {
 	}
 	f.err = nil
 	f.result.StorageWrite = &v1.StorageWrite{State: "unknown"}
+	f.result.Detail = v1.StorageWriteDetailPrefix + "monitor_unconfigured"
 	c.refresh(t.Context(), key.ServerID)
-	if c.CheckStorage(t.Context(), key) == nil {
+	if err := c.CheckStorage(t.Context(), key); err == nil {
 		t.Fatal("unknown cleared hold")
+	} else {
+		var fault errcat.Fault
+		if !errors.As(err, &fault) || fault.Key != errcat.KeyServerStorageMonitorUnconfigured || fault.Hint != errcat.HintAdminOnly {
+			t.Fatal("missing monitor not explained", err)
+		}
 	}
+	// A failed refresh cannot keep claiming the last diagnostic is current.
+	f.err = errors.New("offline again")
+	c.refresh(t.Context(), key.ServerID)
+	var fault errcat.Fault
+	if err := c.CheckStorage(t.Context(), key); !errors.As(err, &fault) || fault.Key != errcat.KeyServerStorageConfirmationUnavailable {
+		t.Fatal("offline diagnostic lost", err)
+	}
+	f.err = nil
 	f.result.StorageWrite = &v1.StorageWrite{State: "available", MeasuredAt: &now, ValidForSeconds: 180}
+	f.result.Detail = ""
 	c.refresh(t.Context(), key.ServerID)
 	if err := c.CheckStorage(t.Context(), key); err != nil {
 		t.Fatal("fresh recovery did not release", err)

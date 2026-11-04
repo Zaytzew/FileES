@@ -19,6 +19,8 @@
     "head.folder_permission": "El sistema denegó el acceso a los archivos de esta carpeta. Comprueba los permisos y los programas que los utilizan.",
     "commit.foreign_placeholder_wait": "Este archivo no está disponible en este disco: descárguelo con su proveedor (como Nextcloud o OneDrive). FileES lo mantiene en la cola; no lo elimina ni lo descarga.",
     "commit.server_storage_held": "La publicación espera la confirmación de que hay espacio disponible en el servidor. Los cambios locales se conservan.",
+    "commit.server_storage_monitor_unconfigured": "La publicación sigue en pausa: el monitor de almacenamiento del servidor no está configurado. Contacta con el administrador del servidor. Los cambios locales se conservan.",
+    "commit.server_storage_confirmation_unavailable": "La publicación sigue en pausa: no hay confirmación actual del almacenamiento del servidor. FileES volverá a comprobarlo automáticamente. Los cambios locales se conservan.",
     "system.quiescing": "FileES está preparando un reinicio seguro. Esta acción no se ha iniciado; inténtalo de nuevo en unos instantes.",
     "activation.begin_failed": "No se pudo iniciar la activación",
     "activation.finish_failed": "No se pudo completar la activación",

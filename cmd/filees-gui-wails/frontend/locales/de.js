@@ -1289,6 +1289,8 @@ export default {
   "anchorDamage.help": "Die übrigen Dateien funktionieren. Die Reparatur erfordert Administratorrechte.",
   "anchorDamage.repair": "Reparieren…",
   "anchorRuntime.preparing": "Dateiliste im Explorer wird vorbereitet…",
+  "anchorRuntime.refreshing": "Dateiliste im Explorer wird abgeglichen…",
+  "anchorRuntime.refreshingHelp": "Die Liste ist noch nicht aktuell. FileES wartet auf Zugriff oder schließt den Abgleich automatisch ab; Dateiinhalte werden dabei nicht heruntergeladen.",
   "anchorRuntime.connecting": "Ordner wird mit Windows verbunden…",
   "anchorRuntime.connectingHelp": "Warten auf die Registrierung oder Verbindung des Ordners mit Windows. Es werden keine Dateien heruntergeladen.",
   "anchorRuntime.failed": "Der Explorer-Ordner ist nicht bereit — ein Fehler ist aufgetreten.",

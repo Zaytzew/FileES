@@ -18,7 +18,7 @@ func TestAnchorRuntimeStatusSurvivesIPCAndClearsOnRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := ipcclient.New(sock, "test")
-	for _, phase := range []string{"failed", "preparing", "connecting", "ready"} {
+	for _, phase := range []string{"failed", "preparing", "connecting", "refreshing", "ready"} {
 		want := *value
 		want.Phase = phase
 		r.SetAnchorRuntimeSource(func() *contract.AnchorRuntimeStatus { copy := want; return &copy })

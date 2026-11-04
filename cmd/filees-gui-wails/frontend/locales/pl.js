@@ -1316,6 +1316,8 @@ export default {
   "anchorDamage.help": "Pozostałe pliki działają. Naprawa wymaga uprawnień administratora.",
   "anchorDamage.repair": "Napraw…",
   "anchorRuntime.preparing": "Przygotowywanie listy plików w Eksploratorze…",
+  "anchorRuntime.refreshing": "Uzgadnianie listy plików w Eksploratorze…",
+  "anchorRuntime.refreshingHelp": "Lista nie jest jeszcze aktualna. FileES czeka na dostęp lub kończy uzgodnienie automatycznie; nie pobiera przy tym zawartości plików.",
   "anchorRuntime.connecting": "Łączenie folderu z Windows…",
   "anchorRuntime.connectingHelp": "Oczekiwanie na rejestrację lub połączenie folderu z Windows. To nie jest pobieranie plików.",
   "anchorRuntime.failed": "Folder w Eksploratorze nie jest gotowy — wystąpił błąd.",

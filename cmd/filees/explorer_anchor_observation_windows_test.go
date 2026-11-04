@@ -10,16 +10,22 @@ import (
 	contract "filees/pkg/contract/v1"
 	"filees/pkg/ipcserver"
 	"filees/pkg/localrepo"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
+	"time"
 )
 
 type observationTreeReader struct {
 	client.Client
 	heads, lists int
 	failure      error
+	afterList    func()
+	count        int
 }
 
 func (r *observationTreeReader) Revision(context.Context, string) (int64, error) {
@@ -31,7 +37,179 @@ func (r *observationTreeReader) HistoryListTree(_ context.Context, _ string, rev
 	if r.failure != nil {
 		return client.HistoryTreeSummary{}, r.failure
 	}
+	if r.afterList != nil {
+		r.afterList()
+	}
+	if r.count > 0 {
+		var data strings.Builder
+		for i := 0; i < r.count; i++ {
+			fmt.Fprintf(&data, "{\"path\":\"f%03d\",\"kind\":\"file\",\"size\":1}\n", i)
+		}
+		return client.HistoryTreeSummary{Revision: rev}, os.WriteFile(out, []byte(data.String()), 0600)
+	}
 	return client.HistoryTreeSummary{Revision: rev}, os.WriteFile(out, []byte("{\"path\":\"x\",\"kind\":\"file\",\"size\":1}\n"), 0600)
+}
+
+type treeRefreshAckWriter struct {
+	bridge *anchorBridge
+	calls  int
+	failAt int
+}
+
+func (w *treeRefreshAckWriter) Write(data []byte) (int, error) {
+	f := strings.Split(strings.TrimSpace(string(data)), "\t")
+	w.calls++
+	hr := hresultOK
+	if w.calls == w.failAt {
+		hr = "0x80070005"
+	}
+	w.bridge.stateMu.Lock()
+	if wait, ok := w.bridge.stateWait[f[1]]; ok {
+		wait.reply <- hr
+	}
+	w.bridge.stateMu.Unlock()
+	return len(data), nil
+}
+
+func TestAnchorTreeRetainsListingAcrossIntentContention(t *testing.T) {
+	for _, mode := range []string{"resume", "head-changed", "baseline-changed", "hints-changed", "cancel", "partial-error"} {
+		t.Run(mode, func(t *testing.T) {
+			base := t.TempDir()
+			point := filepath.Join(base, "point")
+			if err := os.MkdirAll(filepath.Join(point, ".filees"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			store, err := localrepo.Open(filepath.Join(base, "lifecycle.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			record, err := store.BeginAnchorAttach("s", "r", point, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = store.ApproveAttach(record.OperationID, "s", "r", "svn+ssh://fixture/repo", "rw"); err != nil {
+				t.Fatal(err)
+			}
+			record, err = store.MarkAttached(record.OperationID, "r")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ipc := ipcserver.New("unused")
+			rs := ipc.RegisterRepoAccess("r", record.RepoURL, point, "s", "rw")
+			rs.SetConnectivity(contract.ConnOnline)
+			rs.SetObservedHeadRevision(8)
+			intent := &sync.Mutex{}
+			reader := &observationTreeReader{count: 130}
+			reader.afterList = func() { intent.Lock() }
+			m := &anchorManager{lifecycle: store, repos: ipc.RepoState, localIntentMu: intent, newSVN: func(string) (client.Client, error) { return reader, nil }}
+			root, leave, err := m.lockAnchorTreeRefresh(record)
+			if err != nil {
+				t.Fatal(err)
+			}
+			leave()
+			old := anchorRemoteTree{Schema: "filees.anchor-tree/v1", Operation: record.OperationID, URL: record.RepoURL, Root: root, Revision: 7}
+			if err = saveAnchorRemoteTree(record, old); err != nil {
+				t.Fatal(err)
+			}
+			m.setRuntime(record, "ready", "")
+			refresh := &anchorTreeRefresh{}
+			m.refreshRemoteTree(t.Context(), record, nil, refresh)
+			intent.Unlock()
+			reader.afterList = nil
+			if refresh.target == nil || refresh.target.Revision != 8 || refresh.planned || reader.lists != 1 || m.runtimeOf(anchorKey(record)).Phase != "refreshing" {
+				t.Fatal("lost deferred listing", refresh)
+			}
+			if mode == "head-changed" {
+				rs.SetObservedHeadRevision(9)
+			}
+			if mode == "baseline-changed" {
+				old.Revision = 8
+				if err = saveAnchorRemoteTree(record, old); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if mode == "head-changed" || mode == "baseline-changed" {
+				m.refreshRemoteTree(t.Context(), record, nil, refresh)
+				if refresh.target != nil || reader.lists != 1 || !refresh.next.IsZero() {
+					t.Fatal("stale candidate not discarded")
+				}
+				return
+			}
+			if mode == "cancel" {
+				ctx, cancel := context.WithCancel(t.Context())
+				cancel()
+				m.refreshRemoteTree(ctx, record, nil, refresh)
+				if reader.lists != 1 || refresh.target == nil {
+					t.Fatal("cancellation lost candidate")
+				}
+			}
+			rs.SetLocalStatusFunc(func(context.Context, []string, func([]client.StatusEntry) error) error {
+				return commit.ErrLocalStatusBusy
+			})
+			m.refreshRemoteTree(t.Context(), record, nil, refresh)
+			if reader.lists != 1 || !refresh.planned || refresh.cursor != 0 {
+				t.Fatal("writer wait relisted")
+			}
+			if mode == "hints-changed" {
+				hints := old
+				hints.Projection = "new-operation:1"
+				if err = saveAnchorRemoteTreeAt(record, hints, anchorReprojectionPath(point)); err != nil {
+					t.Fatal(err)
+				}
+			}
+			bridge := &anchorBridge{}
+			bridge.ready = sync.NewCond(&bridge.queueMu)
+			writer := &treeRefreshAckWriter{bridge: bridge}
+			if mode == "partial-error" {
+				writer.failAt = 2
+			}
+			done := make(chan struct{})
+			go func() { defer close(done); bridge.writeAnswers(writer) }()
+			t.Cleanup(func() {
+				bridge.queueMu.Lock()
+				bridge.closed = true
+				bridge.ready.Broadcast()
+				bridge.queueMu.Unlock()
+				<-done
+			})
+			rs.SetLocalStatusFunc(func(ctx context.Context, paths []string, confirm func([]client.StatusEntry) error) error {
+				return confirm(nil)
+			})
+			m.refreshRemoteTree(t.Context(), record, bridge, refresh)
+			if mode == "hints-changed" {
+				if refresh.planned || refresh.cursor != 0 || reader.lists != 1 {
+					t.Fatal("new hints were not revalidated before use")
+				}
+				m.refreshRemoteTree(t.Context(), record, bridge, refresh)
+			}
+			if mode == "partial-error" {
+				stored, e := loadAnchorRemoteTree(record, root)
+				if e != nil || stored.Revision != 7 || refresh.target != nil || m.runtimeOf(anchorKey(record)).Phase != "failed" {
+					t.Fatal("partial failure acknowledged", e)
+				}
+				writer.failAt = 0
+				refresh.next = time.Time{}
+				for range 3 {
+					m.refreshRemoteTree(t.Context(), record, bridge, refresh)
+				}
+				stored, e = loadAnchorRemoteTree(record, root)
+				if e != nil || stored.Revision != 8 || reader.lists != 2 || m.runtimeOf(anchorKey(record)).Phase != "ready" {
+					t.Fatal("partial error did not safely replay", e)
+				}
+				return
+			}
+			if refresh.cursor != 64 || reader.lists != 1 || time.Until(refresh.next) < 0 {
+				t.Fatal("first bounded batch", refresh)
+			}
+			for i := 0; i < 3 && refresh.target != nil; i++ {
+				m.refreshRemoteTree(t.Context(), record, bridge, refresh)
+			}
+			stored, e := loadAnchorRemoteTree(record, root)
+			if e != nil || stored.Revision != 8 || len(stored.Nodes) != 130 || reader.lists != 1 || refresh.target != nil || m.runtimeOf(anchorKey(record)).Phase != "ready" {
+				t.Fatal("did not finish retained listing", refresh, e)
+			}
+		})
+	}
 }
 
 func TestAnchorObservedTreeCacheAndInvalidation(t *testing.T) {

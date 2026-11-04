@@ -8,7 +8,7 @@ import (
 func TestAnchorRuntimeDoesNotMasqueradeAsOnlineReady(t *testing.T) {
 	r := RepoViewModel{Attached: true, State: contract.StateActive, Connectivity: contract.ConnOnline}
 	vm := ViewModel{Connected: true}
-	for _, phase := range []string{"preparing", "connecting", "failed", "ready", "future"} {
+	for _, phase := range []string{"preparing", "connecting", "refreshing", "failed", "ready", "future"} {
 		r.AnchorRuntime = &contract.AnchorRuntimeStatus{Phase: phase}
 		want, icon := RepoDisplayBusy, IconBusy
 		if phase == "failed" || phase == "future" {
@@ -32,7 +32,7 @@ func TestAnchorRuntimeDoesNotMasqueradeAsOnlineReady(t *testing.T) {
 }
 
 func TestAnchorPreparationCannotHideRequiredUserAction(t *testing.T) {
-	for _, phase := range []string{"preparing", "connecting"} {
+	for _, phase := range []string{"preparing", "connecting", "refreshing"} {
 		for _, reason := range []string{"conflict", "commit-recovery", "rename-uncertain", "degraded"} {
 			r := RepoViewModel{Attached: true, State: contract.StateActive, Connectivity: contract.ConnOnline,
 				AnchorRuntime: &contract.AnchorRuntimeStatus{Phase: phase}}

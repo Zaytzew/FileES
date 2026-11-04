@@ -7,12 +7,13 @@ const escape = v => String(v).replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const t = (key, args={}) => key + JSON.stringify(args);
 const repo = phase => ({attached: true, anchor_runtime: {phase, since: "2026-10-20T11:00:00Z", detail: "<script>error</script>"}});
 test("provider preparation and failure remain visible, without invented percentages", () => {
-  for (const phase of ["preparing", "connecting", "failed", "future"]) {
+  for (const phase of ["preparing", "connecting", "refreshing", "failed", "future"]) {
     const html = anchorRuntimeMarkup(repo(phase), t, escape, v => v);
     assert.match(html, new RegExp(`anchorRuntime.${phase === "future" ? "unknown" : phase}`));
     assert.match(html, /anchorRuntime.since/);
     assert.doesNotMatch(html, /<script>|\d+%/);
-    if (phase === "failed") assert.match(html, /&lt;script&gt;error/);
+    if (["failed", "refreshing"].includes(phase)) assert.match(html, /&lt;script&gt;error/);
+    if (phase === "refreshing") assert.match(html, /anchorRuntime.refreshingHelp/);
     if (phase === "connecting") {
       assert.match(html, /anchorRuntime.connectingHelp/);
       assert.doesNotMatch(html, /anchorRuntime.waitHelp/);
@@ -24,7 +25,7 @@ test("provider preparation and failure remain visible, without invented percenta
 });
 test("provider preparation copy exists in all interface languages", () => {
   for (const language of languages) {
-    for (const key of ["preparing","connecting","connectingHelp","failed","unknown","since","waitHelp","failureHelp","diagnostic"]) {
+    for (const key of ["preparing","connecting","connectingHelp","refreshing","refreshingHelp","failed","unknown","since","waitHelp","failureHelp","diagnostic"]) {
       assert.ok(language.messages[`anchorRuntime.${key}`], `${language.code}: ${key}`);
     }
   }

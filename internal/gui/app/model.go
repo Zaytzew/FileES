@@ -708,7 +708,7 @@ func (r RepoViewModel) DisplayState() RepoDisplayState {
 		switch r.AnchorRuntime.Phase {
 		case "failed":
 			return RepoDisplayAttention
-		case "preparing", "connecting":
+		case "preparing", "connecting", "refreshing":
 			return RepoDisplayBusy
 		case "ready":
 		default:
@@ -811,7 +811,7 @@ func repoIconState(r RepoViewModel) IconState {
 		switch r.AnchorRuntime.Phase {
 		case "failed":
 			return IconError
-		case "preparing", "connecting":
+		case "preparing", "connecting", "refreshing":
 			return IconBusy
 		case "ready":
 		default:

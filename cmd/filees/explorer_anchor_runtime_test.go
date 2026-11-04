@@ -126,6 +126,35 @@ func TestAnchorRuntimeFailurePersistsThroughRetriesAndLateProjection(t *testing.
 
 type anchorRuntimeSink struct{}
 
+func TestAnchorPendingTreeDoesNotHideFailuresOrPretendReady(t *testing.T) {
+	r := localrepo.Record{ServerID: "s", RepoID: "r"}
+	m := &anchorManager{}
+	m.setRuntime(r, "ready", "")
+	m.setTreeRuntimePending(r, "waiting at intent; revision=55")
+	first := *m.runtimeOf(anchorKey(r))
+	if first.Phase != "refreshing" {
+		t.Fatal(first)
+	}
+	m.setTreeRuntimePending(r, "waiting at local-status; revision=55")
+	if m.runtimeOf(anchorKey(r)).Since != first.Since {
+		t.Fatal("waiting clock reset")
+	}
+	m.setRuntime(r, "connecting", "")
+	if m.runtimeOf(anchorKey(r)).Phase != "connecting" {
+		t.Fatal("waiting hid disconnected provider")
+	}
+	m.setRuntime(r, "ready", "")
+	m.setTreeRuntimeError(r, errors.New("actual failure"))
+	m.setTreeRuntimePending(r, "waiting again")
+	if m.runtimeOf(anchorKey(r)).Phase != "failed" {
+		t.Fatal("waiting erased fault")
+	}
+	m.setTreeRuntimeError(r, nil)
+	if m.runtimeOf(anchorKey(r)).Phase != "ready" {
+		t.Fatal("completed pass did not clear state")
+	}
+}
+
 func TestAnchorTreeFailureSurvivesProviderReconnect(t *testing.T) {
 	r := localrepo.Record{ServerID: "server", RepoID: "repo"}
 	m := &anchorManager{}

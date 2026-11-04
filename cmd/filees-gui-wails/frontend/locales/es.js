@@ -1302,6 +1302,8 @@ export default {
   "anchorDamage.help": "Los demás archivos funcionan. La reparación requiere derechos de administrador.",
   "anchorDamage.repair": "Reparar…",
   "anchorRuntime.preparing": "Preparando la lista de archivos en el Explorador…",
+  "anchorRuntime.refreshing": "Conciliando la lista de archivos en el Explorador…",
+  "anchorRuntime.refreshingHelp": "La lista aún no está actualizada. FileES espera acceso o completa la conciliación automáticamente, sin descargar el contenido de los archivos.",
   "anchorRuntime.connecting": "Conectando la carpeta con Windows…",
   "anchorRuntime.connectingHelp": "Esperando el registro o la conexión de la carpeta con Windows. No se están descargando archivos.",
   "anchorRuntime.failed": "La carpeta del Explorador no está lista: se ha producido un error.",

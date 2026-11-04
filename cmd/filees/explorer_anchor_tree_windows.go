@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -44,6 +45,36 @@ type anchorTreeRefresh struct {
 	target       *anchorRemoteTree
 	changes      []anchorTreeChange
 	cursor       int
+	planned      bool
+	hints        *anchorRemoteTree
+	waitStage    string
+	waitAt       time.Time
+}
+
+func (r *anchorTreeRefresh) discard() {
+	r.baseline, r.target, r.changes = nil, nil, nil
+	r.hints = nil
+	r.cursor, r.planned = 0, false
+}
+
+// No paths or document data in this bounded diagnostic. A pending result is
+// merely a candidate: every local turn must reacquire and revalidate authority.
+func (m *anchorManager) treeRefreshWaiting(record localrepo.Record, r *anchorTreeRefresh, stage string) {
+	revision := int64(-1)
+	if r.target != nil {
+		revision = r.target.Revision
+	}
+	detail := fmt.Sprintf("Remote folder refresh: waiting at %s; revision=%d", stage, revision)
+	if r.planned {
+		detail += fmt.Sprintf("; completed=%d/%d", r.cursor, len(r.changes))
+	}
+	if r.planned || (r.target != nil && r.baseline != nil && r.target.Revision != r.baseline.Revision) || stage == "head-changed" || stage == "baseline-changed" {
+		m.setTreeRuntimePending(record, detail)
+	}
+	if r.waitStage != stage || time.Since(r.waitAt) >= time.Minute {
+		m.log.Infof("remote tree waiting: repo=%s stage=%s revision=%d planned=%t completed=%d/%d", record.RepoID, stage, revision, r.planned, r.cursor, len(r.changes))
+		r.waitStage, r.waitAt = stage, time.Now()
+	}
 }
 
 func anchorTreePath(root string) string { return filepath.Join(root, ".filees", "anchor-tree.json") }
@@ -265,9 +296,10 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 	var old, target anchorRemoteTree
 	var err error
 	complete := false
+	stage := "read"
 	defer func() {
 		if err != nil && ctx.Err() == nil && !anchorTreeRefreshBusy(err) {
-			m.setTreeRuntimeError(record, err)
+			m.setTreeRuntimeError(record, fmt.Errorf("%s: %w", stage, err))
 		} else if complete {
 			m.setTreeRuntimeError(record, nil)
 		}
@@ -278,45 +310,83 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 			refresh.next = time.Now().Add(time.Minute)
 		}
 		if err != nil {
+			if anchorTreeRefreshBusy(err) {
+				m.treeRefreshWaiting(record, refresh, "read-admission-or-observation")
+			}
 			return
 		}
+		// Retain the successfully fetched result BEFORE reacquiring intent.
+		// Busy local work must not force another network listing a minute later.
+		refresh.baseline, refresh.target = &old, &target
 	}
+	stage = "intent"
 	root, unlock, err := m.lockAnchorTreeRefresh(record)
 	if err != nil {
+		if anchorTreeRefreshBusy(err) {
+			m.treeRefreshWaiting(record, refresh, stage)
+		}
 		return
 	}
 	defer unlock()
-	refresh.next = time.Now().Add(time.Minute)
 	if turn.Err() != nil {
+		err = turn.Err()
+		return
+	}
+	stage = "revalidate"
+	if refresh.baseline == nil {
+		refresh.discard()
+		err = errors.New("remote tree candidate lacks a bound baseline")
+		return
+	}
+	revision, observationErr := m.observedTreeRevision(turn, record)
+	if observationErr != nil {
+		err = observationErr
+		if anchorTreeRefreshBusy(err) {
+			m.treeRefreshWaiting(record, refresh, "observation")
+		}
+		return
+	}
+	if revision != refresh.target.Revision {
+		refresh.discard()
+		refresh.next = time.Time{}
+		m.treeRefreshWaiting(record, refresh, "head-changed")
 		return
 	}
 	if refresh.target != nil && refresh.baseline != nil {
 		current, loadErr := loadAnchorRemoteTree(record, root)
 		if loadErr != nil || !reflect.DeepEqual(current, *refresh.baseline) {
 			err = loadErr
-			refresh.target = nil
+			refresh.discard()
+			refresh.next = time.Time{}
+			if err == nil {
+				m.treeRefreshWaiting(record, refresh, "baseline-changed")
+			}
 			return
 		}
 	}
-	if refresh.target == nil {
-		current, loadErr := loadAnchorRemoteTree(record, root)
-		// Network I/O held neither global intent nor directory handles. A
-		// move, a new seed, or a newer manifest invalidates this whole result.
-		if loadErr != nil || root != old.Root || !reflect.DeepEqual(current, old) {
-			err = loadErr
-			return
-		}
-		hints, hintErr := loadAnchorRemoteTreeAt(record, root, anchorReprojectionPath(record.LocalPath))
-		if hintErr != nil && !os.IsNotExist(hintErr) {
-			m.log.Warnf("remote reprojection evidence unavailable: %v", hintErr)
-			err = hintErr
-			return
-		}
+	hints, hintErr := loadAnchorRemoteTreeAt(record, root, anchorReprojectionPath(record.LocalPath))
+	if hintErr != nil && !os.IsNotExist(hintErr) {
+		err = hintErr
+		return
+	}
+	if refresh.planned && (refresh.hints == nil || !reflect.DeepEqual(*refresh.hints, hints)) {
+		// Another receipted native operation may add hints while this pass
+		// yielded. Replay the bound plan, rather than acknowledge unseen hints.
+		refresh.planned = false
+		refresh.cursor = 0
+		m.treeRefreshWaiting(record, refresh, "hints-changed")
+		return
+	}
+	if !refresh.planned {
+		old, target = *refresh.baseline, *refresh.target
 		refresh.reprojection = hints.Projection
+		refresh.hints = &hints
 		if reflect.DeepEqual(old, target) && len(hints.Nodes) == 0 && hints.Projection == "" {
 			// Already persisted and revalidated under the root/lifecycle fence.
 			// Do not rewrite an unchanged manifest on every observation.
 			complete = true
+			refresh.discard()
+			refresh.next = time.Now().Add(time.Minute)
 			return
 		}
 		// Hints only force a safe add/identity check through the existing
@@ -324,9 +394,11 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 		baseline := anchorReprojectionBaseline(old.Nodes, target.Nodes, hints.Nodes)
 		refresh.baseline = &old
 		refresh.target, refresh.changes, refresh.cursor = &target, anchorTreeChanges(baseline, target.Nodes), 0
+		refresh.planned = true
 	}
 	if refresh.target.Root != root {
-		refresh.target = nil
+		refresh.discard()
+		refresh.next = time.Time{}
 		return
 	}
 	end := min(refresh.cursor+64, len(refresh.changes))
@@ -336,6 +408,7 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 	}
 	repo := m.repos(record.ServerID, record.RepoID)
 	if repo == nil {
+		m.treeRefreshWaiting(record, refresh, "repository-runtime")
 		return
 	}
 	apply := func(_ []client.StatusEntry) error {
@@ -357,6 +430,7 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 			if change.remove {
 				remove = "1"
 			}
+			stage = "provider-ack"
 			err = bridge.connectedCommand(turn, "tree-set", "tree-set", change.node.Path, kind,
 				strconv.FormatInt(size, 10), change.previous, change.node.Identity, remove)
 			closeAnchorReleaseGuards(parents)
@@ -374,6 +448,7 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 		return nil
 	}
 	if len(paths) > 0 {
+		stage = "local-status"
 		err = repo.WithLocalStatus(turn, paths, apply)
 	}
 	if err != nil {
@@ -381,13 +456,17 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 			// Active FETCH_DATA owns this object's identity until its receipt.
 			// Keep the exact cursor/target for the next ordinary metadata turn;
 			// do not skip it as a local obstruction, publish a receipt or relist.
+			m.treeRefreshWaiting(record, refresh, stage)
 			return
 		}
 		m.log.Warnf("remote tree refresh deferred: %v", err)
-		refresh.target = nil
+		err = fmt.Errorf("revision=%d completed=%d/%d: %w", refresh.target.Revision, refresh.cursor, len(refresh.changes), err)
+		refresh.discard()
+		refresh.next = time.Now().Add(time.Minute)
 		return
 	}
 	if refresh.cursor == len(refresh.changes) {
+		stage = "receipt"
 		if err = saveAnchorRemoteTree(record, *refresh.target); err != nil {
 			m.log.Warnf("remote tree receipt unavailable: %v", err)
 		} else if refresh.reprojection != "" {
@@ -404,8 +483,11 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 				}
 			}
 		}
-		refresh.target = nil
+		refresh.discard()
+		refresh.next = time.Now().Add(time.Minute)
 		complete = err == nil
+	} else {
+		m.treeRefreshWaiting(record, refresh, "next-batch")
 	}
 }
 

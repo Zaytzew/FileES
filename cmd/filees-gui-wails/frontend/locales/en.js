@@ -1290,6 +1290,8 @@ export default {
   "anchorDamage.help": "The other files work. The repair needs administrator rights.",
   "anchorDamage.repair": "Repair…",
   "anchorRuntime.preparing": "Preparing the file list in Explorer…",
+  "anchorRuntime.refreshing": "Reconciling the file list in Explorer…",
+  "anchorRuntime.refreshingHelp": "The list is not up to date yet. FileES is waiting for access or completing reconciliation automatically; file contents are not being downloaded.",
   "anchorRuntime.connecting": "Connecting the folder to Windows…",
   "anchorRuntime.connectingHelp": "Waiting for folder registration or connection to Windows. Files are not being downloaded.",
   "anchorRuntime.failed": "The Explorer folder is not ready — an error occurred.",

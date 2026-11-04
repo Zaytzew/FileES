@@ -793,7 +793,9 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			m.refreshRemoteTree(ctx, r, bridge, &anchorTreeRefresh{target: &current, reprojection: "older-operation"})
+			olderHints := hints
+			olderHints.Projection = "older-operation"
+			m.refreshRemoteTree(ctx, r, bridge, &anchorTreeRefresh{baseline: &current, target: &current, planned: true, hints: &olderHints, reprojection: "older-operation"})
 			kept, err := loadAnchorRemoteTreeAt(r, root, anchorReprojectionPath(point))
 			if err != nil || kept.Projection != "newer-operation" {
 				t.Fatal("older observer lost newer evidence", kept, err)

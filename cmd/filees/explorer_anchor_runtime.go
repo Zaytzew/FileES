@@ -50,13 +50,38 @@ func (m *anchorManager) runtimeOf(key string) *contract.AnchorRuntimeStatus {
 	m.runtimeMu.Lock()
 	defer m.runtimeMu.Unlock()
 	value, ok := m.runtimeStatus[key]
-	if tree, failed := m.treeStatus[key]; failed && value.Phase != "failed" {
+	if tree, exists := m.treeStatus[key]; exists && value.Phase != "failed" && (tree.Phase == "failed" || value.Phase == "ready") {
 		return &tree
 	}
 	if !ok {
 		return nil
 	}
 	return &value
+}
+
+// Waiting is not readiness. Do not erase an earlier failure until an entire
+// tree pass has persisted its receipt, or hide a disconnected provider.
+func (m *anchorManager) setTreeRuntimePending(record localrepo.Record, detail string) {
+	key := anchorKey(record)
+	m.runtimeMu.Lock()
+	if m.treeStatus[key].Phase == "failed" {
+		m.runtimeMu.Unlock()
+		return
+	}
+	previous := m.treeStatus[key]
+	if m.treeStatus == nil {
+		m.treeStatus = make(map[string]contract.AnchorRuntimeStatus)
+	}
+	since := previous.Since
+	if previous.Phase != "refreshing" {
+		since = time.Now().UTC().Format(time.RFC3339Nano)
+	}
+	m.treeStatus[key] = contract.AnchorRuntimeStatus{Phase: "refreshing", Detail: detail, Since: since}
+	m.runtimeMu.Unlock()
+	m.publishRuntime(record)
+	if previous.Phase != "refreshing" && m.guardChanged != nil {
+		m.guardChanged(record.RepoID)
+	}
 }
 
 // A connected provider is not evidence that remote placeholders are current.

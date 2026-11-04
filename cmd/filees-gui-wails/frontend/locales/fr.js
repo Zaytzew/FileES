@@ -1302,6 +1302,8 @@ export default {
   "anchorDamage.help": "Les autres fichiers fonctionnent. La réparation nécessite des droits d’administrateur.",
   "anchorDamage.repair": "Réparer…",
   "anchorRuntime.preparing": "Préparation de la liste des fichiers dans l’Explorateur…",
+  "anchorRuntime.refreshing": "Rapprochement de la liste des fichiers dans l’Explorateur…",
+  "anchorRuntime.refreshingHelp": "La liste n’est pas encore à jour. FileES attend l’accès ou termine automatiquement le rapprochement, sans télécharger le contenu des fichiers.",
   "anchorRuntime.connecting": "Connexion du dossier à Windows…",
   "anchorRuntime.connectingHelp": "En attente de l’enregistrement ou de la connexion du dossier à Windows. Aucun fichier n’est téléchargé.",
   "anchorRuntime.failed": "Le dossier de l’Explorateur n’est pas prêt — une erreur est survenue.",

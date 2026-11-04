@@ -136,7 +136,7 @@ type ChangeStormStatus struct {
 // connectivity. Since dates the current phase, not a progress estimate.
 // Failed remains visible during automatic retries until a connection succeeds.
 type AnchorRuntimeStatus struct {
-	Phase  string `json:"phase"`            // preparing | connecting | ready | failed
+	Phase  string `json:"phase"`            // preparing | connecting | refreshing | ready | failed
 	Since  string `json:"since"`            // RFC3339Nano
 	Detail string `json:"detail,omitempty"` // diagnostic only, never an action token
 }

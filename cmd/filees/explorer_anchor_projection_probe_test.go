@@ -266,7 +266,7 @@ func TestAnchorRecoveryRemoveNativePinsObjectAndExcludesWriters(t *testing.T) {
 // Real SVN creates and retains its own file-remove work item. Neither fixture
 // nor product inserts/deletes SQL rows. Only a disposable point is registered.
 func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
-	for _, scenario := range []string{"resume", "lost-ack", "resident", "resident-lost-ack", "partial", "dirty", "replacement", "busy", "restore-obstruction", "local", "local-lost-ack", "local-dirty", "local-edited-clean", "local-no-proof", "local-after-adopt-pause", "local-remote-removed", "local-remote-changed", "local-replacement"} {
+	for _, scenario := range []string{"resume", "lost-ack", "resident", "resident-lost-ack", "partial", "dirty", "replacement", "busy", "restore-obstruction", "local", "local-lost-ack", "local-dirty", "local-edited-clean", "local-no-proof", "local-after-adopt-pause", "local-remote-removed", "local-remote-changed", "local-replacement", "local-no-proof-preserve", "local-remote-removed-preserve", "local-no-proof-preserve-reverted"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 			defer cancel()
@@ -278,7 +278,7 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 				t.Fatal(err)
 			}
 			rel := "mobile/Camera/photo 新.bin"
-			if scenario == "local-remote-removed" {
+			if strings.HasPrefix(scenario, "local-remote-removed") {
 				rel = "mobile/Camera/photo.bin"
 			} // stock CLI delete receives ANSI argv
 			const second = "mobile/Camera/second.bin"
@@ -458,7 +458,7 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 				t.Fatal("fixture did not retain the expected SVN queue/lock", got)
 			}
 			authority := "svn+ssh://_filees-client@fixture/11111111-1111-4111-8111-111111111111"
-			if strings.HasPrefix(scenario, "local") && scenario != "local-no-proof" {
+			if strings.HasPrefix(scenario, "local") && !strings.HasPrefix(scenario, "local-no-proof") {
 				sum := sha256.Sum256(firstData)
 				proof := commit.AnchorIntegrityRecord{Path: rel, URL: authority, Identity: identity, FileID: retained.FileID, Revision: 1, Size: firstSize, SHA256: hex.EncodeToString(sum[:])}
 				if err := commit.BeginAnchorIntegrity(point, &proof, false); err != nil {
@@ -485,7 +485,7 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 			}
 			ipc := ipcserver.New("unused")
 			state := ipc.RegisterRepoAccess("repo", authority, point, "lab", "rw")
-			m := &anchorManager{helper: p.helper, lifecycle: store, repos: ipc.RepoState, localIntentMu: &sync.Mutex{}, options: &anchorOptions{}, log: talk.With("projection-probe")}
+			m := &anchorManager{helper: p.helper, profiles: filepath.Join(base, "profiles"), lifecycle: store, repos: ipc.RepoState, localIntentMu: &sync.Mutex{}, options: &anchorOptions{}, log: talk.With("projection-probe")}
 			m.options.servers.Store(map[string]bool{"lab": true})
 			guards, root, err := guardAnchorMoveState(r)
 			if err != nil {
@@ -554,10 +554,10 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if scenario == "local-remote-removed" || scenario == "local-remote-changed" {
+			if strings.HasPrefix(scenario, "local-remote-removed") || scenario == "local-remote-changed" {
 				editor := filepath.Join(base, "editor")
 				probeRun(t, base, cli, "checkout", "-q", uri, editor)
-				if scenario == "local-remote-removed" {
+				if strings.HasPrefix(scenario, "local-remote-removed") {
 					probeRun(t, base, cli, "delete", filepath.Join(editor, rel))
 				} else {
 					if err := os.WriteFile(filepath.Join(editor, rel), []byte("diff"), 0600); err != nil {
@@ -609,6 +609,9 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 					}
 				}}
 			service.BindWorkingCopy("repo", point)
+			state.SetRecoveryResolutionFunc(func(c context.Context, op func() error, paths []string) error {
+				return service.WithRecoveryResolution(c, point, op, paths...)
+			})
 			state.SetLocalStatusFunc(func(c context.Context, paths []string, apply func([]client.StatusEntry) error) error {
 				return service.WithLocalStatus(c, point, paths, apply)
 			})
@@ -631,11 +634,96 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 				m.localIntentMu.Lock()
 			}
 			_, err = service.RecoverWorkingCopy(ctx, point)
+			if strings.Contains(scenario, "-preserve") {
+				if err == nil || !commit.HasPendingWorkingCopyRecovery(point) || countQueue() != "0/0" {
+					t.Fatal("recovery did not retain local file/decision", err, countQueue())
+				}
+				a := anchorBatchAdapter{manager: m}
+				selection := contract.RepoAnchorPlanPayload{ServerID: "lab", RepoID: "repo", Path: ".", Action: "preserve"}
+				plan, err := a.Plan(ctx, selection)
+				if err != nil || plan.Files != 1 {
+					t.Fatal("preserve preview", plan, err)
+				}
+				if _, err := a.Execute(ctx, contract.RepoAnchorBatchPayload{RepoAnchorPlanPayload: selection, Fingerprint: strings.Repeat("0", 64)}); err == nil {
+					t.Fatal("foreign plan accepted")
+				}
+				if strings.HasSuffix(scenario, "-reverted") {
+					uuid, err := reader.HistoryRepositoryUUID(ctx, authority)
+					if err != nil {
+						t.Fatal(err)
+					}
+					store, err := m.releaseStore()
+					if err != nil {
+						t.Fatal(err)
+					}
+					identity := anchorReleaseIdentity{ServerID: r.ServerID, RepoID: r.RepoID, RepoURL: r.RepoURL, RepoUUID: uuid, WC: point, Rel: rel, Revision: head}
+					j, err := prepareAnchorReleaseJournal(ctx, store, identity, func(c context.Context) (cfapiAnswer, error) {
+						return m.call(c, "", "file-state", "--root", point, "--rel", rel)
+					})
+					if err != nil {
+						t.Fatal(err)
+					}
+					retained, err := j.inspect(ctx)
+					if err != nil {
+						t.Fatal(err)
+					}
+					pending := anchorRecoveryPreservation{Schema: "filees.recovery-preserve/v1", Operation: r.OperationID, Root: root, Fingerprint: plan.Fingerprint, Records: []anchorReleaseRecord{retained}}
+					if err := writeAnchorReleaseJSONFileLimit(filepath.Dir(recoveryPreservePath(point)), filepath.Base(recoveryPreservePath(point)), pending, 1<<20); err != nil {
+						t.Fatal(err)
+					}
+					if err := bridge.prepareRelease(ctx, rel, retained.USN, moveObjectID(retained.Source), retained.Size, retained.SHA256); err != nil {
+						t.Fatal(err)
+					}
+				}
+				result, err := a.Execute(ctx, contract.RepoAnchorBatchPayload{RepoAnchorPlanPayload: selection, Fingerprint: plan.Fingerprint})
+				if err != nil || result.Completed != 1 {
+					t.Fatal("preserve apply", result, err)
+				}
+				files, err := filepath.Glob(filepath.Join(base, "explorer-release", "*", "00.json"))
+				if err != nil || len(files) != 1 {
+					t.Fatal(files, err)
+				}
+				retained, err := readAnchorReleaseRecord(ctx, files[0])
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, err := os.ReadFile(recoveryPreserveDestination(retained))
+				if err != nil || !bytes.Equal(got, firstData) {
+					t.Fatal("original not preserved", err)
+				}
+				got, err = os.ReadFile(filepath.Join(filepath.Dir(files[0]), "data.bin"))
+				if err != nil || !bytes.Equal(got, firstData) {
+					t.Fatal("independent copy not preserved", err)
+				}
+				// Simulate loss of the reply after the original has moved, before
+				// the caller observes retirement. A fresh request reuses the same
+				// durable binding and verifies the exact archived FileID/hash.
+				pending := anchorRecoveryPreservation{Schema: "filees.recovery-preserve/v1", Operation: r.OperationID, Root: root, Fingerprint: plan.Fingerprint, Records: []anchorReleaseRecord{retained}}
+				if err := writeAnchorReleaseJSONFileLimit(filepath.Dir(recoveryPreservePath(point)), filepath.Base(recoveryPreservePath(point)), pending, 1<<20); err != nil {
+					t.Fatal(err)
+				}
+				resumed, err := a.Plan(ctx, selection)
+				if err != nil || resumed.Fingerprint != plan.Fingerprint {
+					t.Fatal("lost reply preview", resumed, err)
+				}
+				result, err = a.Execute(ctx, contract.RepoAnchorBatchPayload{RepoAnchorPlanPayload: selection, Fingerprint: resumed.Fingerprint})
+				if err != nil || result.Completed != 1 {
+					t.Fatal("lost reply replay", result, err)
+				}
+				_, err = service.RecoverWorkingCopy(ctx, point)
+				if err != nil || commit.HasPendingWorkingCopyRecovery(point) {
+					t.Fatal("ordinary recovery did not finish", err)
+				}
+				if countQueue() != "0/0" || fetches.Load() != 0 {
+					t.Fatal("queue not drained or implicit hydration", countQueue(), fetches.Load())
+				}
+				return
+			}
 			if scenario == "local-dirty" || scenario == "local-edited-clean" || scenario == "local-no-proof" || scenario == "local-replacement" || scenario == "local-remote-removed" || scenario == "local-remote-changed" {
 				if err == nil || !commit.HasPendingWorkingCopyRecovery(point) {
 					t.Fatal("unsafe local object accepted", scenario, err)
 				}
-				cause := map[string]string{"local-dirty": "local file is dirty", "local-no-proof": "matching delivery provenance"}[scenario]
+				cause := map[string]string{"local-dirty": "local file is dirty"}[scenario]
 				if cause != "" && !strings.Contains(err.Error(), cause) {
 					t.Fatal("unrelated failure, not the expected safety refusal", scenario, err)
 				}

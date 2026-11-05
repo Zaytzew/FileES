@@ -176,6 +176,7 @@ type Service struct {
 	AcknowledgePublication func(*watcher.PublicationSnapshot) error
 	EventAcknowledged      func(watcher.Event) bool
 	FenceFileRelease       func(context.Context, string, func() error) error
+	FenceRecoveryPreserve  func(context.Context, []string, func() error) error
 	FenceTreeMove          func(context.Context, string, string, func(*watcher.TreeMoveSnapshot) error) error
 	RecoverTreeMove        func(context.Context, *watcher.TreeMoveSnapshot, func() error) error
 	FenceFileDelete        func(context.Context, string, func(*watcher.FileDeleteSnapshot) error) error

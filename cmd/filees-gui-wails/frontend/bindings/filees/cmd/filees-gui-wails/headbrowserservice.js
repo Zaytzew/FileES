@@ -8,6 +8,10 @@
 // JSON shape.
 import { Call as $Call } from "/wails/runtime.js";
 
+export function PreserveRecovery(serverID, repoID) {
+    return $Call.ByID(826833540, serverID, repoID);
+}
+
 export function Open(serverID, repoID) {
     return $Call.ByID(710813287, serverID, repoID);
 }

@@ -1,5 +1,8 @@
 // GUI presentation catalogue. Keep keys and named arguments aligned across languages.
 export default {
+  "retained.preserve": "Keep copies and reconcile",
+  "retained.confirm": "Keep %d local files outside the project folder and receive the server state? Originals will be moved to %s. An independent safety copy will also be retained. Files will not be published again.",
+  "retained.preserved": "Local files were preserved in FileES-odzyskane beside the project. Synchronization will finish reconciliation with the server.",
   "progress.localRecovery.decision_required": "Reconciliation needs a decision about retained files",
   "retained.help": "FileES retained local files. They were neither removed nor republished. Retrying alone cannot resolve the differences; do not manually remove folder metadata.",
   "retained.list": "Retained files ({count})",

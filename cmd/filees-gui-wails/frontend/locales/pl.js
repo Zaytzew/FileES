@@ -1,5 +1,8 @@
 // GUI presentation catalogue. Keep keys and named arguments aligned across languages.
 export default {
+  "retained.preserve": "Zachowaj kopie i uzgodnij",
+  "retained.confirm": "Zachować %d lokalnych plików poza folderem projektu i odebrać stan serwera? Oryginały trafią do %s. Powstanie też niezależna kopia bezpieczeństwa. Pliki nie zostaną ponownie opublikowane.",
+  "retained.preserved": "Lokalne pliki zachowano w folderze FileES-odzyskane obok projektu. Synchronizacja dokończy uzgodnienie z serwerem.",
   "progress.localRecovery.decision_required": "Uzgodnienie wymaga decyzji o zachowanych plikach",
   "retained.help": "FileES zachował lokalne pliki. Nie zostały usunięte ani ponownie opublikowane. Samo ponowienie nie rozstrzyga różnic; nie usuwaj ręcznie metadanych folderu.",
   "retained.list": "Zachowane pliki ({count})",

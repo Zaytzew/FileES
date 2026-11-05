@@ -1,5 +1,8 @@
 // GUI presentation catalogue. Keep keys and named arguments aligned across languages.
 export default {
+  "retained.preserve": "Kopien behalten und abgleichen",
+  "retained.confirm": "%d lokale Dateien außerhalb des Projektordners behalten und den Serverstand empfangen? Die Originale werden nach %s verschoben. Eine unabhängige Sicherungskopie bleibt erhalten. Die Dateien werden nicht erneut veröffentlicht.",
+  "retained.preserved": "Lokale Dateien wurden in FileES-odzyskane neben dem Projekt gesichert. Die Synchronisierung schließt den Abgleich mit dem Server ab.",
   "progress.localRecovery.decision_required": "Abgleich erfordert eine Entscheidung über aufbewahrte Dateien",
   "retained.help": "FileES hat lokale Dateien aufbewahrt. Sie wurden weder gelöscht noch erneut veröffentlicht. Erneutes Versuchen allein löst die Unterschiede nicht; Ordnermetadaten nicht manuell löschen.",
   "retained.list": "Aufbewahrte Dateien ({count})",

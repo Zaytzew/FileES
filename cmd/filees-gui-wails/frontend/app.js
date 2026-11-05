@@ -702,7 +702,7 @@ function renderRepo(repo) {
     <div class="repo-tools">${settings}${actions}</div>
     <div class="repo-meta repo-size"><small>${escapeHTML(t("repo.size"))}</small><span>${escapeHTML(size)}</span></div>
     ${renderUnportable(repo)}
-    ${retainedRecovery(repo, t, escapeHTML)}
+    ${retainedRecovery(repo, t, escapeHTML, repo.access === "rw" && (currentSnapshot.capabilities || []).includes("repo.recovery_preserve"))}
     ${repo.intent_resolution_required ? `<div class="intent-folder-warning"><strong>${escapeHTML(t("intent.required"))}</strong><button type="button" data-action="resolve_intents">${escapeHTML(t("intent.resolve"))}</button></div>` : ""}
     ${recoveryRequired ? `<div class="intent-folder-warning"><div><strong>${escapeHTML(t("commitRecovery.required"))}</strong><p>${escapeHTML(t("commitRecovery.help"))}</p></div><button type="button" data-action="resolve_commit_recovery">${escapeHTML(t("commitRecovery.resolve"))}</button></div>` : ""}
     ${anchorDamage ? `<div class="intent-folder-warning"><div><strong>${escapeHTML(t("anchorDamage.title", {count: anchorDamage}))}</strong><p>${escapeHTML(t("anchorDamage.help"))}</p></div><button type="button" data-action="repair_anchor">${escapeHTML(t("anchorDamage.repair"))}</button></div>` : ""}
@@ -1761,6 +1761,16 @@ $("#repositories").addEventListener("click", (event) => {
     return;
   }
   const button = event.target.closest("[data-action]");
+  if (button?.dataset.action === "preserve_recovery") {
+    const row = button.closest("[data-repo-id]");
+    const server = button.closest("[data-server-id]");
+    button.disabled = true;
+    HeadBrowser.PreserveRecovery(server?.dataset.serverId || "", row?.dataset.repoId || "")
+      .then(result => { if (result?.state === "attached") showToast({title:t("retained.preserve"),message:t("retained.preserved")}); })
+      .catch(error => showToast({title:t("retained.preserve"),message:String(error?.message ?? error ?? "")}))
+      .finally(() => { button.disabled = false; });
+    return;
+  }
   if (button?.dataset.action === "browse_head") {
     // The browser window checks the repository and the daemon checks every
     // read again; nothing here needs the action controller.

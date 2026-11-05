@@ -1,5 +1,8 @@
 // GUI presentation catalogue. Keep keys and named arguments aligned across languages.
 export default {
+  "retained.preserve": "Conserver les copies et rapprocher",
+  "retained.confirm": "Conserver %d fichiers locaux hors du dossier du projet et recevoir l’état du serveur ? Les originaux seront déplacés vers %s. Une copie de sécurité indépendante sera aussi conservée. Les fichiers ne seront pas publiés à nouveau.",
+  "retained.preserved": "Les fichiers locaux sont conservés dans FileES-odzyskane à côté du projet. La synchronisation terminera le rapprochement avec le serveur.",
   "progress.localRecovery.decision_required": "Le rapprochement nécessite une décision sur les fichiers conservés",
   "retained.help": "FileES a conservé les fichiers locaux. Ils n’ont été ni supprimés ni republiés. Réessayer ne résout pas les différences ; ne supprimez pas manuellement les métadonnées du dossier.",
   "retained.list": "Fichiers conservés ({count})",

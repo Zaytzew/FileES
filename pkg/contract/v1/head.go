@@ -22,6 +22,7 @@ const CmdRepoAnchorRelease = "repo.anchor_release"
 // Folder actions require a metadata preview and explicit confirmation of that
 // exact selection. They never invoke ordinary sparse SVN operations.
 const CapRepoAnchorBatch = "repo.anchor_batch"
+const CapRepoRecoveryPreserve = "repo.recovery_preserve"
 const CmdRepoAnchorPlan = "repo.anchor_plan"
 const CmdRepoAnchorBatch = "repo.anchor_batch"
 
@@ -29,7 +30,7 @@ type RepoAnchorPlanPayload struct {
 	ServerID string `json:"server_id"`
 	RepoID   string `json:"repo_id"`
 	Path     string `json:"path"`
-	Action   string `json:"action"` // download or release
+	Action   string `json:"action"` // download, release, or explicit preserve (whole recovering point)
 }
 
 type RepoAnchorPlan struct {

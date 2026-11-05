@@ -129,11 +129,10 @@ func (m *anchorManager) projectSVNWorkItemHeld(ctx context.Context, record local
 	if selected == nil {
 		return errors.New("SVN projection path is absent from the bound manifest")
 	}
-	if local {
-		if err := anchorProjectionLocalProof(record, *selected, state); err != nil {
-			return err
-		}
-	}
+	// This ACK only retains the exact resident object. Historical points may
+	// predate delivery receipts; requiring one here deadlocks SVN before its
+	// queue can drain. Completion still verifies provenance/BASE or reports a
+	// retained-file decision. This grants no deletion or publication authority.
 	// A durable hint is NOT deletion authority. It only forces the existing
 	// remote-tree observer to recreate this entry after successful SVN replay,
 	// even if the server revision is unchanged. Keep the canonical tree intact.

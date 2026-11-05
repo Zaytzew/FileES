@@ -68,6 +68,9 @@ func (s *Server) anchorBatchService() AnchorBatchService {
 }
 
 func validAnchorBatchSelection(p contract.RepoAnchorPlanPayload) bool {
+	if p.Action == "preserve" {
+		return p.ServerID != "" && p.RepoID != "" && p.Path == "."
+	}
 	if p.ServerID == "" || p.RepoID == "" || (p.Action != "download" && p.Action != "release") {
 		return false
 	}
@@ -91,8 +94,16 @@ func (s *Server) handleAnchorBatch(req contract.Request, execute bool) contract.
 	if service == nil {
 		return contract.ErrResponse(req.RequestID, "HEAD-2014", "ERROR", "NONE", "head.release_unavailable", nil)
 	}
+	if p.Action == "preserve" {
+		if _, ok := service.(interface{ RecoveryPreservationSupported() }); !ok {
+			return contract.ErrResponse(req.RequestID, "HEAD-2020", "ERROR", "NONE", "head.folder_unavailable", nil)
+		}
+	}
 	if !summary.Attached || !filepath.IsAbs(summary.LocalPath) {
 		return contract.ErrResponse(req.RequestID, "HEAD-2005", "ERROR", "REQUIRE_ACTION", "head.anchor_required", nil)
+	}
+	if p.Action == "preserve" && (summary.Access != contract.AccessReadWrite || !commit.HasPendingWorkingCopyRecovery(summary.LocalPath)) {
+		return contract.ErrResponse(req.RequestID, "HEAD-2019", "ERROR", "REQUIRE_ACTION", "head.folder_recovery_required", nil)
 	}
 	if commit.HasPendingRemoteTree(summary.LocalPath) {
 		return contract.ErrResponse(req.RequestID, "HEAD-2019", "ERROR", "REQUIRE_ACTION", "head.folder_recovery_required", nil)

@@ -492,6 +492,7 @@ func startReadWrite(ctx context.Context, runtimeRepo repoRuntime, svn client.Cli
 	service.AcknowledgePublication = scanner.AcknowledgePublication
 	service.EventAcknowledged = scanner.EventAcknowledged
 	service.FenceFileRelease = scanner.WithCleanFileMutation
+	service.FenceRecoveryPreserve = scanner.WithPreservedFilesMutation
 	service.FenceTreeMove = scanner.WithTreeMove
 	service.FenceFileDelete = scanner.WithFileDeletePreparation
 	service.RecoverFileDelete = scanner.WithFileDeleteRecovery
@@ -561,6 +562,9 @@ func startReadWrite(ctx context.Context, runtimeRepo repoRuntime, svn client.Cli
 	})
 	runtimeRepo.state.SetLocalMetadataGuardFunc(func(ctx context.Context, operation func() error) error {
 		return service.WithLocalMetadataGuard(ctx, wc, operation)
+	})
+	runtimeRepo.state.SetRecoveryResolutionFunc(func(ctx context.Context, operation func() error, paths []string) error {
+		return service.WithRecoveryResolution(ctx, wc, operation, paths...)
 	})
 	runtimeRepo.state.SetFileReleaseFunc(func(ctx context.Context, rel string, recovery bool, operation func() error, complete func() error) error {
 		return service.WithFileRelease(ctx, wc, rel, recovery, operation, complete)

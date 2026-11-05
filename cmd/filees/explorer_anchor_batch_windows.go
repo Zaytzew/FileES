@@ -85,7 +85,7 @@ func (a anchorBatchAdapter) record(p contract.RepoAnchorPlanPayload) (localrepo.
 			if err := m.currentReleaseRecord(record); err != nil {
 				return localrepo.Record{}, err
 			}
-			if commit.HasPendingLocalMutation(record.LocalPath) {
+			if commit.HasPendingLocalMutation(record.LocalPath) && (p.Action != "preserve" || commit.HasPendingLocalTransaction(record.LocalPath)) {
 				return localrepo.Record{}, commit.LocalMutationPendingError(record.LocalPath)
 			}
 			repo := m.repos(record.ServerID, record.RepoID)
@@ -175,6 +175,9 @@ func (a anchorBatchAdapter) selectionSnapshot(ctx context.Context, p contract.Re
 }
 
 func (a anchorBatchAdapter) Plan(ctx context.Context, p contract.RepoAnchorPlanPayload) (contract.RepoAnchorPlan, error) {
+	if p.Action == "preserve" {
+		return a.recoveryPreservePlan(ctx, p)
+	}
 	record, err := a.record(p)
 	if err != nil {
 		return contract.RepoAnchorPlan{}, err
@@ -187,6 +190,9 @@ func (a anchorBatchAdapter) Plan(ctx context.Context, p contract.RepoAnchorPlanP
 }
 
 func (a anchorBatchAdapter) Execute(ctx context.Context, p contract.RepoAnchorBatchPayload) (contract.RepoAnchorBatchResult, error) {
+	if p.Action == "preserve" {
+		return a.recoveryPreserveExecute(ctx, p)
+	}
 	return a.execute(ctx, p, -1)
 }
 

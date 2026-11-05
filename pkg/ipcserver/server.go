@@ -439,6 +439,9 @@ func (s *Server) capabilities() []string {
 	}
 	if s.anchorBatchService() != nil {
 		caps = append(caps, contract.CapRepoAnchorBatch)
+		if _, ok := s.anchorBatchService().(interface{ RecoveryPreservationSupported() }); ok {
+			caps = append(caps, contract.CapRepoRecoveryPreserve)
+		}
 	}
 	if s.anchorQueueService() != nil {
 		caps = append(caps, contract.CapRepoAnchorReleaseQueue)

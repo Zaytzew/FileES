@@ -14,6 +14,10 @@ import (
 
 const workingCopyRecoveryName = "working-copy-recovery.json"
 
+// An explicit preservation request must finish before SVN can resume. Its
+// presence is a fence even for a later nocfapi build or corrupt evidence.
+const RecoveryPreservePendingName = "recovery-preserve.pending.json"
+
 var ErrWorkingCopyRecoveryPending = errors.New("unfinished local SVN operation is awaiting recovery")
 
 func IsWorkingCopyRecoveryWaiting(err error) bool {
@@ -136,6 +140,9 @@ func (s *Service) ReceiveWorkingCopy(ctx context.Context, wc string) (string, er
 
 func (s *Service) recoverWorkingCopy(ctx context.Context, wc string) (out string, resultErr error) {
 	defer func() { s.recoveryRetry.record(resultErr) }()
+	if _, err := os.Lstat(filepath.Join(wc, ".filees", "state", RecoveryPreservePendingName)); !errors.Is(err, os.ErrNotExist) {
+		return "", ErrWorkingCopyRecoveryPending
+	}
 	if HasUnresolvedCommit(wc) || HasPendingLocalTransaction(wc) {
 		return "", ErrWorkingCopyRecoveryPending
 	}

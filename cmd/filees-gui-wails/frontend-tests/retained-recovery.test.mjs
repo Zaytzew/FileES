@@ -27,3 +27,15 @@ test("retained files are explicit, escaped and translated without granting an ac
  }
  assert.equal(retainedRecovery({},()=>"",escape),"");
 });
+
+test("preservation is an explicit capability-gated action in every language",()=>{
+ for(const l of languages){
+  const t=(k,a)=>translate(catalogues,l.code,k,a);
+  const repo={working_copy_recovery:{phase:"decision_required",retained:[{path:"local.dwg",reason:"remote_deleted"}]}};
+  assert.doesNotMatch(retainedRecovery(repo,t,escape,false),/data-action/);
+  const html=retainedRecovery(repo,t,escape,true);
+  assert.match(html,/data-action="preserve_recovery"/);
+  assert.ok(html.includes(t("retained.preserve")));
+  assert.doesNotMatch(html,/\[retained\./);
+ }
+});

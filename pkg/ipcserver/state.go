@@ -89,6 +89,7 @@ type RepoState struct {
 	localStatusFn            func(context.Context, []string, func([]client.StatusEntry) error) error
 	localSubtreeStatusFn     func(context.Context, string, func([]client.StatusEntry) error) error
 	localMetadataGuardFn     func(context.Context, func() error) error
+	recoveryResolutionFn     func(context.Context, func() error, []string) error
 	fileReleaseFn            func(context.Context, string, bool, func() error, func() error) error
 	treeMutationFn           func(context.Context, string, string, *watcher.TreeMoveSnapshot, func(*watcher.TreeMoveSnapshot) error, func() error) error
 	fileDeleteFn             func(context.Context, string, *watcher.FileDeleteSnapshot, func(*watcher.FileDeleteSnapshot) error, func() error) error
@@ -190,6 +191,9 @@ func (rs *RepoState) WithLocalStatus(ctx context.Context, paths []string, confir
 func (rs *RepoState) SetLocalMetadataGuardFunc(fn func(context.Context, func() error) error) {
 	rs.mu.Lock()
 	rs.localMetadataGuardFn = fn
+	if fn == nil {
+		rs.recoveryResolutionFn = nil
+	}
 	rs.mu.Unlock()
 }
 func (rs *RepoState) WithLocalMetadataGuard(ctx context.Context, operation func() error) error {
@@ -200,6 +204,22 @@ func (rs *RepoState) WithLocalMetadataGuard(ctx context.Context, operation func(
 		return ErrDepthUnavailable
 	}
 	return fn(ctx, operation)
+}
+
+func (rs *RepoState) SetRecoveryResolutionFunc(fn func(context.Context, func() error, []string) error) {
+	rs.mu.Lock()
+	rs.recoveryResolutionFn = fn
+	rs.mu.Unlock()
+}
+
+func (rs *RepoState) WithRecoveryResolution(ctx context.Context, operation func() error, paths ...string) error {
+	rs.mu.RLock()
+	fn := rs.recoveryResolutionFn
+	rs.mu.RUnlock()
+	if fn == nil {
+		return ErrDepthUnavailable
+	}
+	return fn(ctx, operation, paths)
 }
 
 // Internal recursive observer only, not an IPC capability or server command.

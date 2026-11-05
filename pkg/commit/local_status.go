@@ -9,6 +9,41 @@ import (
 
 var ErrLocalStatusBusy = errors.New("working copy writer is busy")
 
+// Explicit retained-file resolution only. Unlike an observer, this operation
+// must enter while SVN recovery is fenced. It never clears that fence or
+// bypasses an unresolved commit/local mutation, and never queues behind a writer.
+func (s *Service) WithRecoveryResolution(ctx context.Context, wc string, operation func() error, paths ...string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !s.wcOpMu.TryLock() {
+		return ErrLocalStatusBusy
+	}
+	defer s.wcOpMu.Unlock()
+	if s.wc != wc || s.commitWriterBlocked || s.Cli == nil || operation == nil || HasUnresolvedCommit(wc) {
+		return ErrLocalStatusBusy
+	}
+	if !HasPendingWorkingCopyRecovery(wc) {
+		return ErrWorkingCopyRecoveryPending
+	}
+	if HasPendingLocalTransaction(wc) {
+		return LocalMutationPendingError(wc)
+	}
+	if err := s.requireIdleCommitWriter(ctx, wc); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	staged := len(s.staging) != 0
+	s.mu.Unlock()
+	if staged {
+		return ErrLocalStatusBusy
+	}
+	if len(paths) > 0 && s.FenceRecoveryPreserve != nil {
+		return s.FenceRecoveryPreserve(ctx, paths, operation)
+	}
+	return operation()
+}
+
 // WithLocalMetadataGuard is an internal nonblocking observer fence. It gives
 // no publication proof: callers may conservatively CLEAR a parent marker,
 // never set it clean without a separate complete status/descendant proof.

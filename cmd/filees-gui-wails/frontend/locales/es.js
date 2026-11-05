@@ -1,5 +1,8 @@
 // GUI presentation catalogue. Keep keys and named arguments aligned across languages.
 export default {
+  "retained.preserve": "Conservar copias y conciliar",
+  "retained.confirm": "¿Conservar %d archivos locales fuera de la carpeta del proyecto y recibir el estado del servidor? Los originales se moverán a %s. También se conservará una copia de seguridad independiente. Los archivos no se volverán a publicar.",
+  "retained.preserved": "Los archivos locales se conservaron en FileES-odzyskane junto al proyecto. La sincronización terminará la conciliación con el servidor.",
   "progress.localRecovery.decision_required": "La conciliación requiere decidir sobre los archivos conservados",
   "retained.help": "FileES conservó archivos locales. No se eliminaron ni se volvieron a publicar. Reintentar no resuelve las diferencias; no elimines manualmente los metadatos de la carpeta.",
   "retained.list": "Archivos conservados ({count})",

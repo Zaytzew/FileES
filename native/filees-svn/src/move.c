@@ -77,6 +77,14 @@ static svn_error_t *empty_delete_status(void *baton, const char *path,
     return SVN_NO_ERROR;
 }
 
+/* SVN 1.14 exposes metadata-only removal (destroy_wf=FALSE) through its public
+ * compatibility API. Keep this exception local to the two reconciler functions;
+ * the rest of the helper must still build with -Werror, including deprecations. */
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+
 /* The caller has an owned SVN write lock while every metadata check and the
  * metadata-only removal run. Public compatibility API uses that same baton. */
 static svn_error_t *reconcile_empty_delete_locked(const char *wc_arg, svn_boolean_t live,
@@ -190,6 +198,10 @@ svn_error_t *filees_reconcile_empty_incoming_delete(const char *wc_arg, svn_bool
     err = reconcile_empty_delete_locked(wc_arg, live, url, uuid, revision, rel, adm, pool);
     return svn_error_compose_create(err, svn_wc_adm_close2(adm, pool));
 }
+
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
 
 static svn_error_t *observe(void *baton, const char *path,
                             const svn_client_status_t *status, apr_pool_t *pool)

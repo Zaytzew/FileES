@@ -15,6 +15,7 @@ import (
 	"filees/pkg/client"
 	"filees/pkg/clientprofile"
 	"filees/pkg/clientview"
+	"filees/pkg/commit"
 	"filees/pkg/config"
 	contract "filees/pkg/contract/v1"
 	"filees/pkg/detachment"
@@ -441,6 +442,14 @@ func runDynamicSupervisedRepositories(ctx context.Context, repos []config.Repo, 
 		return 0, errors.New("virtual folder merge lifecycle unavailable")
 	}
 	deps.canonicalRebuild = canonicalRecoveryLifecycle(ctx, attachmentEvents, recoverCanonicalWorkingCopy)
+	deps.anchorProjection = func(repo config.Repo, operation func(commit.AnchorProjectionSnapshot) error) error {
+		for _, record := range lifecycle.List() {
+			if record.Anchor && record.State == localrepo.StateAttached && record.ServerID == repo.ServerID && record.RepoID == repo.ID && record.RepoURL == repo.RepoURL && record.LocalPath == repo.LocalPath {
+				return withAnchorProjectionBoundTree(record, operation)
+			}
+		}
+		return errors.New("received directory lifecycle unavailable")
+	}
 	deps.pathOwnership = reservationRefreshes.Ownership
 	deps.heartbeatOwnership = reservationRefreshes.HeartbeatOwnership
 	deps.passportBackend = func(repo config.Repo, svn client.Client) (passport.Backend, error) {

@@ -3,9 +3,35 @@
 package main
 
 import (
+	"errors"
+	"filees/pkg/commit"
 	"filees/pkg/localrepo"
 	"golang.org/x/sys/windows"
 )
+
+func withAnchorProjectionBoundTree(record localrepo.Record, operation func(commit.AnchorProjectionSnapshot) error) error {
+	guards, err := guardAnchorReleaseDirectories(record.LocalPath, record.LocalPath)
+	if err != nil {
+		return err
+	}
+	defer closeAnchorReleaseGuards(guards)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(guards[len(guards)-1], &info); err != nil {
+		return err
+	}
+	tree, err := loadAnchorRemoteTree(record, anchorReleaseID(info))
+	if err != nil {
+		return err
+	}
+	if tree.Projection != "" || !anchorTreeCanonical(tree) {
+		return errors.New("received directory requires a complete canonical remote tree")
+	}
+	nodes := make(map[string]string, len(tree.Nodes))
+	for _, node := range tree.Nodes {
+		nodes[node.Path] = node.Kind
+	}
+	return operation(commit.AnchorProjectionSnapshot{Revision: tree.Revision, Nodes: nodes})
+}
 
 // The same strict manifest/root binding as remote refresh and release. It
 // supplies the already-known BASE, never a newer HEAD guessed during a copy.

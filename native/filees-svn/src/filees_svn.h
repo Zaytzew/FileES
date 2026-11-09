@@ -61,6 +61,13 @@ svn_error_t *filees_unschedule_move(const char *wc_arg, const char *old_rel,
 svn_error_t *filees_unschedule_plain_adds(const char *wc_arg, svn_boolean_t live,
     const char **rels, int n, apr_pool_t *pool);
 
+/* Unchanged received directory, or exact same-path incoming-delete conflict;
+ * no resident descendants, local schedules or properties. Metadata-only.
+ * Caller supplies bound remote absence and pins the physical directory. */
+svn_error_t *filees_reconcile_empty_incoming_delete(const char *wc, svn_boolean_t live,
+    const char *url, const char *uuid, svn_revnum_t revision, const char *rel,
+    apr_pool_t *pool);
+
 /* Offline tree metadata phases; exact remote receipt and physical object pins
  * are coordinator preconditions, NOT implied by a helper success. */
 svn_error_t *filees_local_tree(const char *phase, const char *wc, svn_boolean_t live,

@@ -333,6 +333,7 @@ type readWriteFactory func(context.Context, repoRuntime, client.Client, reposupe
 
 type readWriteDependencies struct {
 	anchorMergeRevision func(config.Repo) (int64, error)
+	anchorProjection    func(config.Repo, func(commit.AnchorProjectionSnapshot) error) error
 	canonicalRebuild    func(context.Context, config.Repo, client.Client) error
 	passportBackend     func(config.Repo, client.Client) (passport.Backend, error)
 	pathOwnership       func(context.Context, config.Repo, client.Client) (passport.OwnershipView, error)
@@ -466,6 +467,12 @@ func startReadWrite(ctx context.Context, runtimeRepo repoRuntime, svn client.Cli
 	if repo.Anchor && deps.anchorMergeRevision != nil {
 		service.AnchorMergeRevision = func() (int64, error) { return deps.anchorMergeRevision(repo) }
 	}
+	if repo.Anchor && deps.anchorProjection != nil {
+		service.AnchorProjection = func(operation func(commit.AnchorProjectionSnapshot) error) error {
+			return deps.anchorProjection(repo, operation)
+		}
+	}
+	service.FenceReceivedDirectories = scanner.WithReceivedDirectoriesMutation
 	if deps.reservations != nil {
 		service.CheckPublication = func(ctx context.Context) error { return deps.reservations.CheckStorage(ctx, desired.Key) }
 	}

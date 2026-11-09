@@ -36,6 +36,9 @@ func workingCopyRecoveryPath(wc string) string {
 // This marker is only a conservative writer fence, never deletion authority.
 // Unknown/unreadable metadata also holds the fence. SVN owns its work queue.
 func HasPendingWorkingCopyRecovery(wc string) bool {
+	if hasReceivedDirectoryIntent(wc) {
+		return true
+	}
 	_, err := os.Lstat(workingCopyRecoveryPath(wc))
 	return !errors.Is(err, os.ErrNotExist)
 }
@@ -187,6 +190,9 @@ func (s *Service) recoverWorkingCopy(ctx context.Context, wc string) (out string
 		resultErr = errors.Join(resultErr, s.setWorkingCopyRecovery(wc, phase, resultErr))
 	}()
 	if _, err := s.Cli.Cleanup(ctx, wc); err != nil {
+		return "", err
+	}
+	if err := s.reconcileReceivedDirectories(ctx, wc); err != nil {
 		return "", err
 	}
 	status, err := s.Cli.Status(ctx, wc, nil)

@@ -5,12 +5,191 @@
 #include <apr_strings.h>
 #include <svn_dirent_uri.h>
 #include <svn_props.h>
+#include <svn_path.h>
 
 struct observation {
     const char *path;
     apr_pool_t *pool;
     svn_client_status_t *status;
 };
+static svn_error_t *read_status(svn_client_status_t **status, const char *path,
+    svn_client_ctx_t *ctx, apr_pool_t *pool);
+
+struct empty_delete {
+    const char *wc, *target, *url, *uuid;
+    const svn_client_info2_t *info;
+    svn_client_ctx_t *ctx;
+    apr_pool_t *pool;
+    int count, root_seen, root_conflict;
+};
+
+static svn_error_t *empty_delete_info(void *baton, const char *path,
+    const svn_client_info2_t *info, apr_pool_t *pool)
+{
+    struct empty_delete *b = baton;
+    (void)path; (void)pool;
+    if (b->info) return filees_refuse("incoming delete returned multiple exact nodes");
+    b->info = svn_client_info2_dup(info, b->pool);
+    return SVN_NO_ERROR;
+}
+
+static svn_error_t *empty_delete_status(void *baton, const char *path,
+    const svn_client_status_t *s, apr_pool_t *pool)
+{
+    struct empty_delete *b = baton;
+    apr_finfo_t info;
+    apr_status_t err;
+    const char *rel = svn_dirent_skip_ancestor(b->target, s->local_abspath);
+    (void)path;
+    if (!rel || ++b->count > 100000 || !s->versioned || s->switched ||
+        s->file_external || s->moved_from_abspath || s->moved_to_abspath ||
+        (s->prop_status != svn_wc_status_none && s->prop_status != svn_wc_status_normal))
+        return filees_refuse("incoming directory contains unrelated or modified metadata");
+    if (!*rel) {
+        b->root_seen++;
+        if (s->kind != svn_node_dir ||
+            (b->root_conflict && (s->node_status != svn_wc_status_added || !s->copied || !s->conflicted)) ||
+            (!b->root_conflict && (s->conflicted || s->copied ||
+                (s->node_status != svn_wc_status_missing && s->node_status != svn_wc_status_normal))))
+            return filees_refuse("expected an unchanged received directory or its incoming delete conflict");
+        return SVN_NO_ERROR;
+    }
+    if (s->conflicted || s->node_status != svn_wc_status_missing)
+        return filees_refuse("incoming directory has a surviving or changed descendant");
+    {
+        struct empty_delete child;
+        const svn_wc_info_t *w;
+        const char *wc_rel = svn_dirent_skip_ancestor(b->wc, s->local_abspath);
+        memset(&child, 0, sizeof child);
+        child.pool = b->pool;
+        SVN_ERR(svn_client_info4(s->local_abspath, NULL, NULL, svn_depth_empty,
+            TRUE, TRUE, FALSE, NULL, empty_delete_info, &child, b->ctx, pool));
+        w = child.info ? child.info->wc_info : NULL;
+        if (!w || !wc_rel || w->schedule != svn_wc_schedule_normal ||
+            w->moved_from_abspath || w->moved_to_abspath ||
+            !child.info->URL || strcmp(child.info->URL, svn_path_url_add_component2(b->url, wc_rel, pool)) ||
+            !child.info->repos_UUID || strcmp(child.info->repos_UUID, b->uuid))
+            return filees_refuse("incoming directory contains an independently scheduled descendant");
+    }
+    err = apr_stat(&info, s->local_abspath, APR_FINFO_TYPE | APR_FINFO_LINK, pool);
+    if (!APR_STATUS_IS_ENOENT(err) && !APR_STATUS_IS_ENOTDIR(err))
+        return filees_refuse("incoming directory descendant is still present or unknown");
+    return SVN_NO_ERROR;
+}
+
+/* The caller has an owned SVN write lock while every metadata check and the
+ * metadata-only removal run. Public compatibility API uses that same baton. */
+static svn_error_t *reconcile_empty_delete_locked(const char *wc_arg, svn_boolean_t live,
+    const char *url, const char *uuid, svn_revnum_t revision, const char *rel,
+    svn_wc_adm_access_t *adm, apr_pool_t *pool)
+{
+    const char *wc, *target, *root_url, *root_uuid, *old_path, *new_path;
+    svn_revnum_t old_rev, new_rev;
+    svn_node_kind_t old_kind, new_kind;
+    svn_client_ctx_t *ctx;
+    svn_client_conflict_t *conflict;
+    svn_boolean_t text, tree;
+    apr_array_header_t *props;
+    svn_opt_revision_t working;
+    struct empty_delete b;
+    apr_finfo_t info;
+    apr_status_t err;
+    svn_client_status_t *after;
+    svn_wc_adm_access_t *parent_adm;
+    if (!filees_safe_relative(rel) || !url || !uuid || revision < 1)
+        return filees_refuse("invalid bound incoming directory selection");
+    SVN_ERR(filees_require_wc(&wc, &ctx, wc_arg, live, pool));
+    target = svn_dirent_join(wc, rel, pool);
+    memset(&b, 0, sizeof b);
+    b.wc = wc; b.target = target; b.url = url; b.uuid = uuid; b.pool = pool; b.ctx = ctx;
+    SVN_ERR(svn_client_info4(wc, NULL, NULL, svn_depth_empty, TRUE, TRUE, FALSE,
+        NULL, empty_delete_info, &b, ctx, pool));
+    if (!b.info || !b.info->URL || strcmp(b.info->URL, url) ||
+        !b.info->repos_UUID || strcmp(b.info->repos_UUID, uuid) ||
+        b.info->rev != revision || !b.info->wc_info || !b.info->wc_info->wcroot_abspath ||
+        strcmp(b.info->wc_info->wcroot_abspath, wc))
+        return filees_refuse("incoming directory WC identity or revision differs");
+    root_url = b.info->repos_root_URL;
+    b.info = NULL;
+    SVN_ERR(svn_client_info4(target, NULL, NULL, svn_depth_empty, TRUE, TRUE, FALSE,
+        NULL, empty_delete_info, &b, ctx, pool));
+    if (!b.info || b.info->kind != svn_node_dir || !b.info->wc_info ||
+        !b.info->URL || strcmp(b.info->URL, svn_path_url_add_component2(url, rel, pool)) ||
+        !b.info->repos_UUID || strcmp(b.info->repos_UUID, uuid) ||
+        b.info->wc_info->moved_from_abspath || b.info->wc_info->moved_to_abspath)
+        return filees_refuse("incoming directory identity differs");
+    b.root_conflict = b.info->wc_info->schedule == svn_wc_schedule_add;
+    if (b.root_conflict) {
+      if (!b.info->wc_info->copyfrom_url ||
+          strcmp(b.info->wc_info->copyfrom_url, svn_path_url_add_component2(url, rel, pool)))
+          return filees_refuse("incoming directory is not an exact same-path copied baseline");
+      SVN_ERR(svn_client_conflict_get(&conflict, target, ctx, pool, pool));
+    SVN_ERR(svn_client_conflict_get_conflicted(&text, &props, &tree, conflict, pool, pool));
+    if (!tree || text || props->nelts ||
+        svn_client_conflict_get_operation(conflict) != svn_wc_operation_update ||
+        svn_client_conflict_get_incoming_change(conflict) != svn_wc_conflict_action_delete ||
+        svn_client_conflict_get_local_change(conflict) != svn_wc_conflict_reason_edited)
+        return filees_refuse("not an isolated incoming directory deletion conflict");
+    SVN_ERR(svn_client_conflict_get_repos_info(&root_url, &root_uuid, conflict, pool, pool));
+    SVN_ERR(svn_client_conflict_get_incoming_old_repos_location(&old_path, &old_rev, &old_kind, conflict, pool, pool));
+    SVN_ERR(svn_client_conflict_get_incoming_new_repos_location(&new_path, &new_rev, &new_kind, conflict, pool, pool));
+    if (!root_url || !root_uuid || strcmp(root_uuid, uuid) || !old_path || !new_path ||
+        strcmp(old_path, new_path) ||
+        strcmp(svn_path_url_add_component2(root_url, old_path, pool), svn_path_url_add_component2(url, rel, pool)) ||
+        old_kind != svn_node_dir || new_kind != svn_node_none ||
+        old_rev < 0 || old_rev >= new_rev || new_rev != revision ||
+        b.info->wc_info->copyfrom_rev != old_rev)
+        return filees_refuse("incoming directory conflict has different source or receipt");
+    } else if (b.info->wc_info->schedule != svn_wc_schedule_normal || b.info->wc_info->copyfrom_url ||
+               b.info->rev < 0 || b.info->rev > revision) {
+        return filees_refuse("incoming directory has an unrelated local operation");
+    }
+    err = apr_stat(&info, target, APR_FINFO_TYPE | APR_FINFO_LINK, pool);
+    if (!APR_STATUS_IS_ENOENT(err)) {
+        apr_dir_t *dir;
+        if (err || info.filetype != APR_DIR) return filees_refuse("incoming directory is not absent or ordinary");
+        SVN_ERR(filees_plain_node(target, APR_DIR, FALSE, pool));
+        err = apr_dir_open(&dir, target, pool);
+        if (err) return filees_refuse("cannot inspect incoming empty directory");
+        while (!(err = apr_dir_read(&info, APR_FINFO_NAME, dir))) {
+            if (strcmp(info.name, ".") && strcmp(info.name, "..")) {
+                apr_dir_close(dir);
+                return filees_refuse("incoming directory still contains local entries");
+            }
+        }
+        apr_dir_close(dir);
+        if (!APR_STATUS_IS_ENOENT(err)) return filees_refuse("incoming directory enumeration failed");
+    }
+    working.kind = svn_opt_revision_working;
+    SVN_ERR(svn_client_status6(NULL, ctx, target, &working, svn_depth_infinity,
+        TRUE, FALSE, TRUE, TRUE, TRUE, FALSE, NULL, empty_delete_status, &b, pool));
+    if (b.root_seen != 1) return filees_refuse("incoming directory status is incomplete");
+    /* destroy_wf=FALSE is mandatory. No revert materialization, recursive
+     * filesystem deletion, SQL, revision manufacture, or remote mutation. */
+    SVN_ERR(svn_wc_adm_retrieve(&parent_adm, adm, svn_dirent_dirname(target, pool), pool));
+    SVN_ERR(svn_wc_remove_from_revision_control(parent_adm, svn_dirent_basename(target, pool), FALSE, TRUE,
+        ctx->cancel_func, ctx->cancel_baton, pool));
+    SVN_ERR(read_status(&after, target, ctx, pool));
+    if (after->versioned || after->conflicted ||
+        (after->node_status != svn_wc_status_none && after->node_status != svn_wc_status_unversioned))
+        return filees_refuse("incoming directory metadata reconciliation is not complete");
+    return SVN_NO_ERROR;
+}
+
+svn_error_t *filees_reconcile_empty_incoming_delete(const char *wc_arg, svn_boolean_t live,
+    const char *url, const char *uuid, svn_revnum_t revision, const char *rel,
+    apr_pool_t *pool)
+{
+    const char *wc;
+    svn_client_ctx_t *ctx;
+    svn_wc_adm_access_t *adm;
+    svn_error_t *err;
+    SVN_ERR(filees_require_wc(&wc, &ctx, wc_arg, live, pool));
+    SVN_ERR(filees_writer_guard(wc, pool));
+    SVN_ERR(svn_wc_adm_open3(&adm, NULL, wc, TRUE, -1, NULL, NULL, pool));
+    err = reconcile_empty_delete_locked(wc_arg, live, url, uuid, revision, rel, adm, pool);
+    return svn_error_compose_create(err, svn_wc_adm_close2(adm, pool));
+}
 
 static svn_error_t *observe(void *baton, const char *path,
                             const svn_client_status_t *status, apr_pool_t *pool)

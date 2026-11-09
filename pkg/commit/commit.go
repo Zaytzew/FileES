@@ -190,17 +190,19 @@ type Service struct {
 	wc                       string // set from Run(); local shout inbox / last_seen
 	mu                       sync.Mutex
 	unportableWake           chan struct{}
-	wcOpMu                   sync.Mutex               // serialize publication, poll/update and event merging
-	commitWriterBlocked      bool                     // guarded by wcOpMu; an orphan native owner also requires recovery
-	workingRecoveryLastError string                   // guarded by wcOpMu; journal only a changed cause
-	workingRecoveryRequired  atomic.Bool              // also fences failed marker persistence
-	recoveryRetry            recoveryRetryState       // bounded local admission wakeup, not an operation queue
-	commitRecoveryCached     atomic.Bool              // last CommitRecoveryRequired answer, for callers that must not wait on wcOpMu
-	cacheSaveMu              sync.Mutex               // serialize cache snapshots and their durable replacement
-	staging                  map[string]*stageItem    // rel path -> info
-	cachePath                string                   // .filees/commit_cache/cache.json
-	Anchor                   bool                     // Explicit daemon lifecycle identity; never infer from a name/provider.
-	AnchorMergeRevision      func() (int64, error)    // Bound remote tree, not a guessed current HEAD.
+	wcOpMu                   sync.Mutex                                       // serialize publication, poll/update and event merging
+	commitWriterBlocked      bool                                             // guarded by wcOpMu; an orphan native owner also requires recovery
+	workingRecoveryLastError string                                           // guarded by wcOpMu; journal only a changed cause
+	workingRecoveryRequired  atomic.Bool                                      // also fences failed marker persistence
+	recoveryRetry            recoveryRetryState                               // bounded local admission wakeup, not an operation queue
+	commitRecoveryCached     atomic.Bool                                      // last CommitRecoveryRequired answer, for callers that must not wait on wcOpMu
+	cacheSaveMu              sync.Mutex                                       // serialize cache snapshots and their durable replacement
+	staging                  map[string]*stageItem                            // rel path -> info
+	cachePath                string                                           // .filees/commit_cache/cache.json
+	Anchor                   bool                                             // Explicit daemon lifecycle identity; never infer from a name/provider.
+	AnchorMergeRevision      func() (int64, error)                            // Bound remote tree, not a guessed current HEAD.
+	AnchorProjection         func(func(AnchorProjectionSnapshot) error) error // Holds the bound physical root through reconciliation.
+	FenceReceivedDirectories func(context.Context, []string, func() error) error
 	intentPlan               *intentPlanState         // guarded by wcOpMu; unaccepted plans die on restart
 	commitRecoveryPlan       *commitRecoveryPlanState // guarded by wcOpMu; explicit retirement of a proven no-effect attempt
 	intentReceipts           []intentReceipt          // guarded by mu; atomically stored with staging
@@ -1410,6 +1412,12 @@ func (s *Service) tryCommitLocked(ctx context.Context, wc string, force bool) er
 	}
 	if s.SyncHeld != nil && s.SyncHeld() {
 		return runtime.ErrSyncPaused
+	}
+	if err := s.reconcileReceivedDirectories(ctx, wc); err != nil {
+		return err
+	}
+	if HasPendingWorkingCopyRecovery(wc) {
+		return ErrWorkingCopyRecoveryPending
 	}
 	if err := s.repairOrphanedScheduledMoves(ctx, wc); err != nil {
 		return err

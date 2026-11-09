@@ -19,7 +19,7 @@
 #endif
 
 static const char *const k_verbs[] = {
-    "record-move", "unschedule-move", "unschedule-add", "checkout", "update", "commit", "lock", "unlock", "cat",
+    "record-move", "unschedule-move", "unschedule-add", "reconcile-empty-incoming-delete", "checkout", "update", "commit", "lock", "unlock", "cat",
     "log", "status", "info", "add", "delete", "propget", "propset",
     "propdel", "cleanup", "revert", "resolve", "recover-commit", "writer-release", "writer-inspect", "list",
     "fetch-file", "list-tree", "fetch-tree", "exclude-retained", "exclude-bound", "resume-bound", "inspect-excluded", "remote-tree-move", "remote-file-delete", "local-tree", "local-file-delete", NULL
@@ -42,6 +42,7 @@ static void print_ok_version(void)
     printf(",\"local_tree_metadata_bound_v1\"");
     printf(",\"local_file_delete_metadata_bound_v1\"");
     printf(",\"unschedule_plain_add_v1\"");
+    printf(",\"reconcile_empty_incoming_delete_v1\"");
     printf(",\"sparse_adopt_batch_v1\"");
     printf(",\"pull_pause_v1\"");
     printf(",\"unlock_token_receipt_v1\"");
@@ -596,6 +597,22 @@ static svn_error_t *run_verb(int argc, const char **argv, apr_pool_t *pool)
     }
 
     if (!strcmp(verb, "commit")) return run_commit(argc, argv, pool);
+    if (!strcmp(verb, "reconcile-empty-incoming-delete")) {
+        svn_revnum_t revision;
+        const char *end;
+        char number[32];
+        if (argc != 12 || (strcmp(argv[2], "--wc") && strcmp(argv[2], "--disposable-wc")) ||
+            strcmp(argv[4], "--url") || strcmp(argv[6], "--uuid") ||
+            strcmp(argv[8], "--revision") || strcmp(argv[10], "--"))
+            return filees_refuse("incoming directory delete requires WC, URL, UUID, revision and one relative path");
+        SVN_ERR(svn_revnum_parse(&revision, argv[9], &end));
+        apr_snprintf(number, sizeof number, "%ld", (long)revision);
+        if (*end || revision < 1 || strcmp(number, argv[9])) return filees_refuse("invalid incoming directory revision");
+        SVN_ERR(filees_reconcile_empty_incoming_delete(argv[3], !strcmp(argv[2], "--wc"),
+            argv[5], argv[7], revision, argv[11], pool));
+        printf("{\"schema\":\"" FILEES_SVN_SCHEMA "\",\"ok\":true,\"state\":\"reconciled\"}\n");
+        return SVN_NO_ERROR;
+    }
     if (!strcmp(verb, "local-file-delete")) {
         svn_revnum_t base, revision;
         const char *end;

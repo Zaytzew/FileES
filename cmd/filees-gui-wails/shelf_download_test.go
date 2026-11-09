@@ -5,9 +5,23 @@ import (
 	"testing"
 )
 
-func TestShelfChoiceRequiresCurrentChannelAndListedUpload(t *testing.T) {
+func TestShelfWithoutFetchCapabilityRejectsForgedDownloadButAllowsRefresh(t *testing.T) {
 	s := &RepositoryService{}
 	s.snapshot = RepositorySnapshot{Mode: "shelf", Context: RepositoryContextProjection{ServerID: "office", RepoID: "parent"}, FocusChannelID: "channel", Shelf: []ShelfItemProjection{{UploadID: "upload"}}}
+	s.shelf = &repositoryShelfSession{result: make(chan platform.ShelfDialogResult, 1)}
+	choice := RepositoryChoice{ServerID: "office", RepoID: "parent", ChannelID: "channel", UploadID: "upload", Action: "fetch"}
+	if s.ChooseShelf(choice).Accepted {
+		t.Fatal("unavailable fetch accepted")
+	}
+	choice.Action, choice.UploadID = "refresh", ""
+	if !s.ChooseShelf(choice).Accepted {
+		t.Fatal("listing refresh unnecessarily disabled")
+	}
+}
+
+func TestShelfChoiceRequiresCurrentChannelAndListedUpload(t *testing.T) {
+	s := &RepositoryService{}
+	s.snapshot = RepositorySnapshot{ShelfCanFetch: true, Mode: "shelf", Context: RepositoryContextProjection{ServerID: "office", RepoID: "parent"}, FocusChannelID: "channel", Shelf: []ShelfItemProjection{{UploadID: "upload"}}}
 	s.shelf = &repositoryShelfSession{result: make(chan platform.ShelfDialogResult, 1)}
 	choice := RepositoryChoice{ServerID: "office", RepoID: "parent", ChannelID: "other", UploadID: "upload", Action: "fetch"}
 	if s.ChooseShelf(choice).Accepted {
@@ -31,7 +45,7 @@ func TestShelfChoiceRequiresCurrentChannelAndListedUpload(t *testing.T) {
 
 func TestShelfImportChoiceRequiresDaemonCapability(t *testing.T) {
 	s := &RepositoryService{}
-	s.snapshot = RepositorySnapshot{Mode: "shelf", Context: RepositoryContextProjection{ServerID: "office", RepoID: "parent"}, FocusChannelID: "channel", Shelf: []ShelfItemProjection{{UploadID: "upload"}}}
+	s.snapshot = RepositorySnapshot{ShelfCanFetch: true, Mode: "shelf", Context: RepositoryContextProjection{ServerID: "office", RepoID: "parent"}, FocusChannelID: "channel", Shelf: []ShelfItemProjection{{UploadID: "upload"}}}
 	s.shelf = &repositoryShelfSession{result: make(chan platform.ShelfDialogResult, 1)}
 	choice := RepositoryChoice{ServerID: "office", RepoID: "parent", ChannelID: "channel", UploadID: "upload", Action: "import"}
 	if s.ChooseShelf(choice).Accepted {
@@ -49,7 +63,7 @@ func TestShelfImportChoiceRequiresDaemonCapability(t *testing.T) {
 func TestShelfBatchChoiceRequiresCurrentNonemptyAuthorizedSnapshot(t *testing.T) {
 	for _, action := range []string{"import_all", "refresh"} {
 		s := &RepositoryService{}
-		s.snapshot = RepositorySnapshot{Mode: "shelf", Context: RepositoryContextProjection{ServerID: "office", RepoID: "parent"}, FocusChannelID: "channel", Shelf: []ShelfItemProjection{{UploadID: "one"}, {UploadID: "two"}}}
+		s.snapshot = RepositorySnapshot{ShelfCanFetch: true, Mode: "shelf", Context: RepositoryContextProjection{ServerID: "office", RepoID: "parent"}, FocusChannelID: "channel", Shelf: []ShelfItemProjection{{UploadID: "one"}, {UploadID: "two"}}}
 		s.shelf = &repositoryShelfSession{result: make(chan platform.ShelfDialogResult, 1)}
 		choice := RepositoryChoice{ServerID: "office", RepoID: "parent", ChannelID: "channel", Action: action}
 		if action == "import_all" && s.ChooseShelf(choice).Accepted {

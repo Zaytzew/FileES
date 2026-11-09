@@ -110,8 +110,10 @@ func (state State) Advance(envelope *releaseenvelope.Envelope, installedVersion 
 	if err := state.Check(envelope); err != nil {
 		return State{}, err
 	}
-	if envelope.Sequence > state.HighestSequence {
+	if envelope.Sequence >= state.HighestSequence {
 		state.HighestSequence = envelope.Sequence
+		// A manually installed release may have established only a numeric
+		// floor. A completed verified install also binds that floor to its ID.
 		state.ReleaseID = envelope.ReleaseID
 	}
 	if envelope.SecurityEpoch > state.SecurityEpoch {

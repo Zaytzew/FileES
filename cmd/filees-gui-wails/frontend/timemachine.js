@@ -88,7 +88,7 @@ async function loadRepositories(focus) {
   const current = state.repo ? repos.find(repo => repoKey(repo) === repoKey(state.repo)) : null;
   const chosen = wanted ?? current ?? repos[0];
   select.value = repoKey(chosen);
-  if (!current || wanted || repoKey(chosen) !== repoKey(current)) await openRepository(chosen);
+  if (!current || wanted || repoKey(chosen) !== repoKey(current) || state.repo?.density_available !== chosen.density_available) await openRepository(chosen);
 }
 
 async function openRepository(repo) {
@@ -101,6 +101,11 @@ async function openRepository(repo) {
   });
   state.expanded.clear();
   state.selection.clear();
+  const densityAvailable = repo.density_available === true;
+  for (const selector of ["#tm-chart-card > header", "#tm-chart-card .tm-legend", "#tm-chart", "#tm-chart-card .tm-slider", "#tab-changes"]) {
+    $(selector).hidden = !densityAvailable;
+  }
+  if (!densityAvailable) showTab("files");
   renderAll();
   await resolveMoment(new Date().toISOString(), "at", token);
   if (token === state.token) loadDensity(token);
@@ -153,7 +158,7 @@ async function withSnapshot(call, token = state.token) {
 }
 
 async function loadDensity(token = state.token) {
-  if (!state.snapshot) return;
+  if (!state.snapshot || state.repo?.density_available !== true) return;
   window.clearTimeout(state.densityTimer);
   const buckets = [];
   let cursor = "";

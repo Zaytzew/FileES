@@ -83,6 +83,7 @@ type settingsBrowserRouter struct {
 
 type RepositorySnapshot struct {
 	ShelfCanImport bool                         `json:"shelf_can_import"`
+	ShelfCanFetch  bool                         `json:"shelf_can_fetch"`
 	TextKey        string                       `json:"text_key,omitempty"`
 	TextPrefix     string                       `json:"text_prefix,omitempty"`
 	Revision       uint64                       `json:"revision"`
@@ -372,7 +373,7 @@ func (service *RepositoryService) ChooseShelf(choice RepositoryChoice) Repositor
 	importing := choice.Action == "import" || choice.Action == "import_all"
 	batch := choice.Action == "import_all" && choice.UploadID == "" && len(snapshot.Shelf) > 0
 	refresh := choice.Action == "refresh" && choice.UploadID == ""
-	if session == nil || session.resolved || !sameRepositoryContext(snapshot, choice) || (choice.Action != "fetch" && choice.Action != "import" && !batch && !refresh) || (importing && !snapshot.ShelfCanImport) || choice.ChannelID != snapshot.FocusChannelID {
+	if session == nil || session.resolved || !sameRepositoryContext(snapshot, choice) || (choice.Action != "fetch" && choice.Action != "import" && !batch && !refresh) || (!refresh && !snapshot.ShelfCanFetch) || (importing && !snapshot.ShelfCanImport) || choice.ChannelID != snapshot.FocusChannelID {
 		service.mu.Unlock()
 		return RepositoryAcceptance{Code: "shelf_action_unavailable"}
 	}
@@ -1109,7 +1110,8 @@ func projectShelf(request platform.ShelfDialogRequest, contextProjection Reposit
 	}
 	snapshot := RepositorySnapshot{
 		Mode: "shelf", Title: request.Title, Text: request.Text, TextKey: request.TextKey, TextPrefix: request.TextPrefix,
-		Context: contextProjection, ShelfName: request.ShelfName, FocusChannelID: request.ChannelID, ShelfCanImport: request.CanImport,
+		ShelfCanFetch: request.CanFetch,
+		Context:       contextProjection, ShelfName: request.ShelfName, FocusChannelID: request.ChannelID, ShelfCanImport: request.CanImport,
 		Actions: []RepositoryActionProjection{}, Shares: []PublicShareProjection{}, Grants: []RealmGrantProjection{},
 		Uploads: []UploadChannelProjection{}, Quarantine: []QuarantineItemProjection{},
 		Shelf: make([]ShelfItemProjection, 0, len(request.Items)),

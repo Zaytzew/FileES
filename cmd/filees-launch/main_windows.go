@@ -10,6 +10,7 @@ import (
 	"filees/internal/explorermenu"
 	"filees/internal/msistartup"
 	"fmt"
+	"golang.org/x/sys/windows"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -144,6 +145,6 @@ func showError(message string) {
 	title, _ := syscall.UTF16PtrFromString("FileES")
 	text, err := syscall.UTF16PtrFromString(message)
 	if err == nil {
-		_, _, _ = syscall.NewLazyDLL("user32.dll").NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), 0x10)
+		_, _, _ = windows.NewLazySystemDLL("user32.dll").NewProc("MessageBoxW").Call(0, uintptr(unsafe.Pointer(text)), uintptr(unsafe.Pointer(title)), 0x10)
 	}
 }

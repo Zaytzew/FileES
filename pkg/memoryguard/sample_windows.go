@@ -2,14 +2,14 @@ package memoryguard
 
 import (
 	"fmt"
-	"syscall"
+	"golang.org/x/sys/windows"
 	"unsafe"
 )
 
-var memoryKernel = syscall.NewLazyDLL("kernel32.dll")
+var memoryKernel = windows.NewLazySystemDLL("kernel32.dll")
 var memoryStatus = memoryKernel.NewProc("GlobalMemoryStatusEx")
 var currentProcess = memoryKernel.NewProc("GetCurrentProcess")
-var processMemory = syscall.NewLazyDLL("psapi.dll").NewProc("GetProcessMemoryInfo")
+var processMemory = windows.NewLazySystemDLL("psapi.dll").NewProc("GetProcessMemoryInfo")
 
 func ReadSample() (Sample, error) {
 	var mem struct {

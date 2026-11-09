@@ -305,7 +305,7 @@ func (service *Service) checkChannel(ctx context.Context) (contract.UpdateStatus
 // the network. The anti-rollback state is still checked against it.
 func (service *Service) planResolution(ctx context.Context) (*releaseenvelope.Resolved, State, error) {
 	if job, ok := service.currentDownload(); ok && !job.running && job.err == nil && service.now().Sub(job.finished) < downloadResolvedTTL {
-		state, err := service.State.Load()
+		state, err := service.loadObservedState()
 		if err != nil {
 			return nil, State{}, err
 		}
@@ -418,7 +418,7 @@ func (service *Service) resolve(ctx context.Context) (*releaseenvelope.Resolved,
 	if service.Resolver == nil || service.Installer == nil {
 		return nil, State{}, errors.New("client update service is incomplete")
 	}
-	state, err := service.State.Load()
+	state, err := service.loadObservedState()
 	if err != nil {
 		return nil, State{}, err
 	}
@@ -426,7 +426,7 @@ func (service *Service) resolve(ctx context.Context) (*releaseenvelope.Resolved,
 	if err != nil {
 		return nil, State{}, err
 	}
-	if err := state.Check(resolved.Envelope); err != nil {
+	if err := state.Check(resolved.Envelope); err != nil && !service.olderChannelAlreadySuperseded(state, resolved) {
 		return nil, State{}, err
 	}
 	return resolved, state, nil

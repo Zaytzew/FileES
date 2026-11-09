@@ -5,13 +5,14 @@ package main
 import (
 	"errors"
 	"fmt"
+	"golang.org/x/sys/windows"
 	"os"
 	"path/filepath"
 	"syscall"
 	"unsafe"
 )
 
-var getCurrentPackageFamilyName = syscall.NewLazyDLL("kernel32.dll").NewProc("GetCurrentPackageFamilyName")
+var getCurrentPackageFamilyName = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetCurrentPackageFamilyName")
 
 // nativeCacheRoot is where the embedded native SVN runtime is extracted.
 //

@@ -65,11 +65,12 @@ type TimeMachineContext struct {
 }
 
 type TimeMachineRepository struct {
-	ServerID   string `json:"server_id"`
-	ServerName string `json:"server_name"`
-	RepoID     string `json:"repo_id"`
-	Name       string `json:"name"`
-	LocalPath  string `json:"local_path,omitempty"`
+	DensityAvailable bool   `json:"density_available"`
+	ServerID         string `json:"server_id"`
+	ServerName       string `json:"server_name"`
+	RepoID           string `json:"repo_id"`
+	Name             string `json:"name"`
+	LocalPath        string `json:"local_path,omitempty"`
 }
 
 type timeMachineBrowserAdapter struct{ service *TimeMachineService }
@@ -136,7 +137,8 @@ func (service *TimeMachineService) Repositories() []TimeMachineRepository {
 			continue
 		}
 		out = append(out, TimeMachineRepository{
-			ServerID: repo.ServerID, ServerName: firstNonBlank(servers[repo.ServerID], repo.ServerID),
+			DensityAvailable: timeMachineDensityOffered(snapshot),
+			ServerID:         repo.ServerID, ServerName: firstNonBlank(servers[repo.ServerID], repo.ServerID),
 			RepoID: repo.ID, Name: firstNonBlank(repo.DisplayName, repo.ID), LocalPath: repo.LocalPath,
 		})
 	}
@@ -255,9 +257,24 @@ func (service *TimeMachineService) List(snapshotID, path, cursor string) (contra
 }
 
 func (service *TimeMachineService) Density(snapshotID string, bucketHours, utcOffsetMinutes int, cursor string) (contract.RepoHistoryDensityResult, error) {
+	if !timeMachineDensityOffered(service.projection()) {
+		return contract.RepoHistoryDensityResult{}, errors.New(service.render("HISTORY-1001", "history.read_failed", nil))
+	}
 	return timeMachineCall(service, func(ctx context.Context) (*contract.RepoHistoryDensityResult, error) {
 		return service.daemon.HistoryDensity(ctx, contract.RepoHistoryDensityPayload{SnapshotID: snapshotID, BucketHours: bucketHours, UTCOffsetMinutes: utcOffsetMinutes, Cursor: cursor})
 	})
+}
+
+func timeMachineDensityOffered(snapshot Snapshot) bool {
+	if !snapshot.Connected || snapshot.Stale || !timeMachineOffered(snapshot) {
+		return false
+	}
+	for _, c := range snapshot.Capabilities {
+		if c == contract.CapRepoHistoryDensity {
+			return true
+		}
+	}
+	return false
 }
 
 // ChooseDestination asks for the parent folder of a copy. An empty answer is

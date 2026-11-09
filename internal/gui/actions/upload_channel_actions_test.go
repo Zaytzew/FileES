@@ -48,7 +48,7 @@ func (r *recordingUploadChannels) created() []actions.UploadChannelDeclaration {
 }
 
 func uploadChannelCaps() []string {
-	return []string{contract.CapRepoUploadChannelList, contract.CapRepoUploadChannelCreate, contract.CapRepoUploadChannelUpdate, contract.CapRepoUploadChannelRevoke, contract.CapRepoUploadChannelDelete}
+	return []string{contract.CapRepoUploadChannelList, contract.CapRepoUploadChannelCreate, contract.CapRepoUploadChannelUpdate, contract.CapRepoUploadChannelRevoke, contract.CapRepoUploadChannelDelete, contract.CapRepoShelfFetch}
 }
 
 func TestControllerCreateUploadShelfCollectsSlugAndRecipientsWithoutOTP(t *testing.T) {

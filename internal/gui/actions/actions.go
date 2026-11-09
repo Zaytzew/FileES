@@ -2632,13 +2632,15 @@ refreshShelf:
 	if name == "" {
 		name = shelf.ChannelID
 	}
+	_, downloadable := c.cfg.Shelf.(ShelfDownloader)
 	request := platform.ShelfDialogRequest{
+		CanFetch: c.canFetchShelf() && downloadable,
 		TextKey:  "view.shelf",
 		Title:    c.uiText("shelf.title", "Zawartość półki"),
 		Text:     c.uiText("shelf.intro", "Pliki wniesione przez zaproszonych. Leżą na serwerze, dopóki ich stąd nie zabierzesz."),
 		ServerID: serverID, RepoID: repoID, ChannelID: shelf.ChannelID, ShelfName: name,
 	}
-	if downloader, ok := c.cfg.Shelf.(ShelfDownloader); ok {
+	if downloader, ok := c.cfg.Shelf.(ShelfDownloader); ok && request.CanFetch {
 		status, err := downloader.ShelfFetch(ctx, serverID, repoID, shelf.ChannelID, "", "", true)
 		if err == nil && status.State != "" {
 			request.TextPrefix = c.shelfStatusText(status.State) + " · " + status.LocalPath

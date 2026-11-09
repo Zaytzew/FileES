@@ -81,6 +81,9 @@ func configureClientUpdate(ipc *ipcserver.Server, update *config.UpdateConfig, e
 		Channel: update.Channel, ChannelPath: "channels/" + update.Channel + ".v2.json", Component: update.Component,
 		Platform: update.Platform, CurrentVersion: currentVersion,
 	}
+	if err := service.ObserveRunningRelease(); err != nil {
+		return fmt.Errorf("record installed client release: %w", err)
+	}
 	ipc.SetUpdateService(service)
 	return nil
 }

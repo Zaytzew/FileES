@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"filees/internal/gui/platform"
+	contract "filees/pkg/contract/v1"
 	"filees/pkg/portablepath"
 	"fmt"
 	"path/filepath"
@@ -27,7 +28,18 @@ type ShelfImporter interface {
 	ShelfImport(context.Context, string, string, string, string, string, string) (ShelfDownload, error)
 }
 
+func (c *Controller) canFetchShelf() bool {
+	if c.cfg.ViewModel == nil {
+		return false
+	}
+	vm := c.cfg.ViewModel()
+	return vm.Connected && !vm.Stale && vm.HasCap(contract.CapRepoShelfFetch)
+}
+
 func (c *Controller) downloadShelfItem(ctx context.Context, key, serverID, repoID, channelID, uploadID, shelfName string, importing ...bool) (completed bool) {
+	if !c.canFetchShelf() {
+		return false
+	}
 	downloads, ok := c.cfg.Shelf.(ShelfDownloader)
 	if !ok {
 		return
@@ -98,6 +110,9 @@ chooseLocalFolder:
 		}
 		localPath = filepath.Join(picked.Path, name.Value)
 	}
+	if !c.canFetchShelf() {
+		return false
+	} // Recheck after the native picker/consent.
 	if destination != "" {
 		status, err = c.cfg.Shelf.(ShelfImporter).ShelfImport(ctx, serverID, repoID, channelID, uploadID, localPath, destination)
 	} else {

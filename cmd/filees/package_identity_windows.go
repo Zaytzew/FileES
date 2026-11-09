@@ -4,7 +4,7 @@ package main
 
 import (
 	"fmt"
-	"syscall"
+	"golang.org/x/sys/windows"
 	"unsafe"
 )
 
@@ -13,7 +13,7 @@ import (
 // cannot accidentally enable its in-place updater inside WindowsApps.
 var injectedClientUpdateMode string
 
-var getCurrentPackageFullName = syscall.NewLazyDLL("kernel32.dll").NewProc("GetCurrentPackageFullName")
+var getCurrentPackageFullName = windows.NewLazySystemDLL("kernel32.dll").NewProc("GetCurrentPackageFullName")
 
 func windowsPackageIdentityPresent() (bool, error) {
 	var length uint32

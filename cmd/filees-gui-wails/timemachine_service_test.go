@@ -69,9 +69,10 @@ func TestTimeMachineFrontendBindingUsesBuildContextIDs(t *testing.T) {
 }
 
 type fakeTimeMachineDaemon struct {
-	resolved []contract.RepoHistoryResolvePayload
-	fetched  []contract.RepoHistoryFetchPayload
-	err      error
+	densityCalls int
+	resolved     []contract.RepoHistoryResolvePayload
+	fetched      []contract.RepoHistoryFetchPayload
+	err          error
 }
 
 func (f *fakeTimeMachineDaemon) HistoryResolve(_ context.Context, payload contract.RepoHistoryResolvePayload) (*contract.RepoHistorySnapshot, error) {
@@ -95,7 +96,29 @@ func (f *fakeTimeMachineDaemon) HistoryList(context.Context, contract.RepoHistor
 }
 
 func (f *fakeTimeMachineDaemon) HistoryDensity(context.Context, contract.RepoHistoryDensityPayload) (*contract.RepoHistoryDensityResult, error) {
+	f.densityCalls++
 	return &contract.RepoHistoryDensityResult{}, f.err
+}
+
+func TestHistoryDensityRequiresItsOwnCapability(t *testing.T) {
+	snapshot := timeMachineSnapshot()
+	service, daemon := newTestTimeMachine(snapshot)
+	if _, err := service.Density("snap", 4, 60, ""); err == nil || daemon.densityCalls != 0 {
+		t.Fatal("old daemon received density IPC", err, daemon.densityCalls)
+	}
+	// General history browsing must remain available on that same daemon.
+	if _, err := service.Resolve("office", "proj", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	snapshot.Capabilities = append(snapshot.Capabilities, contract.CapRepoHistoryDensity)
+	service.projection = func() Snapshot { return snapshot }
+	if _, err := service.Density("snap", 4, 60, ""); err != nil || daemon.densityCalls != 1 {
+		t.Fatal(err, daemon.densityCalls)
+	}
+	snapshot.Stale = true
+	if _, err := service.Density("snap", 4, 60, ""); err == nil || daemon.densityCalls != 1 {
+		t.Fatal("stale capability reused", err, daemon.densityCalls)
+	}
 }
 
 func (f *fakeTimeMachineDaemon) HistoryFetch(_ context.Context, payload contract.RepoHistoryFetchPayload) (*contract.RepoHistoryOperation, error) {

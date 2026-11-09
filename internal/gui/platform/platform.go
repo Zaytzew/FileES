@@ -216,6 +216,7 @@ type ShelfBrowser interface {
 }
 
 type ShelfDialogRequest struct {
+	CanFetch                      bool
 	CanImport                     bool
 	TextKey                       string // GUI-authored description; empty preserves Text verbatim.
 	TextPrefix                    string // Literal server message preceding GUI copy.

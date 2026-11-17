@@ -1324,7 +1324,7 @@ func (s *Server) handleRepoActivity(req contract.Request) contract.Response {
 	entries := activity.LimitGroups(source.List(), limit)
 	result := make([]contract.ActivityRecord, len(entries))
 	for i, entry := range entries {
-		result[i] = contract.ActivityRecord{RepoID: entry.RepoID, Path: entry.Path, Kind: string(entry.Kind), Stage: string(entry.Stage), DetectedAt: entry.DetectedAt.Format(time.RFC3339Nano), UpdatedAt: entry.UpdatedAt.Format(time.RFC3339Nano), Revision: entry.Revision, ErrorID: entry.ErrorID, Size: entry.Size}
+		result[i] = contract.ActivityRecord{RepoID: entry.RepoID, Path: entry.Path, Kind: string(entry.Kind), Stage: entry.PresentationStage(), DetectedAt: entry.DetectedAt.Format(time.RFC3339Nano), UpdatedAt: entry.UpdatedAt.Format(time.RFC3339Nano), Revision: entry.Revision, ErrorID: entry.ErrorID, Size: entry.Size}
 	}
 	var sessions []contract.SessionRecord
 	if source, ok := source.(interface {

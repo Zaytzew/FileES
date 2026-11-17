@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"filees/pkg/activity"
 	"filees/pkg/client"
 	"filees/pkg/cloudfiles"
 	"filees/pkg/errcat"
@@ -142,16 +143,21 @@ func TestAnchorReadOnlyDownloadWaitsForAdoptionWithoutPublicationError(t *testin
 	if err := os.MkdirAll(filepath.Dir(cache), 0700); err != nil {
 		t.Fatal(err)
 	}
-	cli := &readOnlyAdoptionClient{&stagingClient{statuses: map[string]string{rel: "normal"}}}
+	cli := &readOnlyAdoptionClient{&stagingClient{statuses: map[string]string{rel: "unversioned"}, revision: 25, commitOut: "Committed revision 26."}}
+	feedPath := filepath.Join(wc, ".filees", "activity.json")
+	feed, err := activity.Open(feedPath, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
 	var journal bytes.Buffer
 	var holds []bool
 	newService := func() *Service {
-		return &Service{Anchor: true, Cli: cli, RepoURL: "svn://fixture/repo", wc: wc,
+		return &Service{Anchor: true, Cli: cli, RepoURL: "svn://fixture/repo", wc: wc, repoID: "fixture", Activity: feed,
 			cachePath: cache, staging: map[string]*stageItem{}, Rules: Rules{MaxBatchFiles: 10},
 			ErrSink: errmap.NewSink(&journal, "fixture"), OnPublicationHeld: func(v bool) { holds = append(holds, v) }}
 	}
 	s := newService()
-	s.addEvent(watcher.Event{Path: filepath.Join(wc, rel), Rel: rel, Op: watcher.Added, Type: watcher.EntryFile})
+	s.acceptEvent(watcher.Event{Path: filepath.Join(wc, rel), Rel: rel, Op: watcher.Added, Type: watcher.EntryFile})
 	checkWait := func(s *Service, stage string) {
 		t.Helper()
 		failure := s.tryCommitMode(ctx, wc, true)
@@ -162,6 +168,9 @@ func TestAnchorReadOnlyDownloadWaitsForAdoptionWithoutPublicationError(t *testin
 		s.recordCommitFailure("read-only fixture", failure)
 		if cli.adds != 0 || cli.commits != 0 || len(s.staging) != 1 || len(holds) != 0 {
 			t.Fatalf("%s changed publication state: adds=%d commits=%d pending=%d holds=%v", stage, cli.adds, cli.commits, len(s.staging), holds)
+		}
+		if entries := feed.List(); len(entries) != 1 || entries[0].PresentationStage() != "cloud_reconciling" || entries[0].Stage != activity.Pending {
+			t.Fatal("cloud observation looked like an upload", entries)
 		}
 	}
 	checkWait(s, "remote placeholder without delivery")
@@ -207,6 +216,10 @@ func TestAnchorReadOnlyDownloadWaitsForAdoptionWithoutPublicationError(t *testin
 	if err := s.saveCacheChecked(); err != nil {
 		t.Fatal(err)
 	}
+	feed, err = activity.Open(feedPath, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
 	s = newService()
 	s.loadCache()
 	checkWait(s, "resumed verified download before local adoption")
@@ -236,11 +249,15 @@ func TestAnchorReadOnlyDownloadWaitsForAdoptionWithoutPublicationError(t *testin
 	if local, clean := cloudfiles.LocalState(filepath.Join(wc, rel)); !local || !clean {
 		t.Fatal("missing native local ACK")
 	}
+	cli.statuses[rel] = "normal" // The coordinator has also adopted sparse SVN metadata.
 	if err := s.tryCommitMode(ctx, wc, true); err != nil {
 		t.Fatal("read-only reconciliation", err)
 	}
 	if cli.commits != 0 || cli.adds != 0 || len(s.staging) != 0 || len(holds) != 0 || strings.Contains(journal.String(), "SYNC-2025") {
 		t.Fatalf("ordinary read produced outgoing work/error: %s pending=%d", journal.String(), len(s.staging))
+	}
+	if entries := feed.List(); len(entries) != 1 || entries[0].PresentationStage() != "reconciled" {
+		t.Fatal(entries)
 	}
 	if fetches.Load() != before {
 		t.Fatal("reconciliation hydrated the file")
@@ -256,7 +273,10 @@ func TestAnchorReadOnlyDownloadWaitsForAdoptionWithoutPublicationError(t *testin
 		t.Fatal(err)
 	}
 	cli.statuses[rel] = "modified"
-	s.addEvent(watcher.Event{Path: filepath.Join(wc, rel), Rel: rel, Op: watcher.Modified, Type: watcher.EntryFile})
+	s.acceptEvent(watcher.Event{Path: filepath.Join(wc, rel), Rel: rel, Op: watcher.Modified, Type: watcher.EntryFile})
+	if entries := feed.List(); len(entries) != 1 || entries[0].CloudReconciling || entries[0].Stage != activity.Pending {
+		t.Fatal("real edit hidden as cloud reconciliation", entries)
+	}
 	if err := s.tryCommitMode(ctx, wc, true); err != nil {
 		t.Fatal("real subsequent edit was blocked", err)
 	}

@@ -878,7 +878,15 @@ func (s *Service) recordActivity(rel string, op watcher.OpType, stage activity.S
 			size = &value
 		}
 	}
-	if err := s.Activity.Record(activity.Entry{RepoID: s.repoID, Path: filepath.ToSlash(rel), Kind: kind, Stage: stage, Revision: revision, ErrorID: errorID, Size: size}); err != nil {
+	cloudReconcile := false
+	if s.Anchor && s.wc != "" && (stage == activity.Detected || stage == activity.Pending) && (op == watcher.Added || op == watcher.Modified) {
+		abs := filepath.Join(s.wc, filepath.FromSlash(rel))
+		if cloudfiles.IsPlaceholder(abs) {
+			local, _ := cloudfiles.LocalState(abs)
+			cloudReconcile = !local
+		}
+	}
+	if err := s.Activity.Record(activity.Entry{RepoID: s.repoID, Path: filepath.ToSlash(rel), Kind: kind, Stage: stage, Revision: revision, ErrorID: errorID, Size: size, CloudReconciling: cloudReconcile}); err != nil {
 		s.Logger.Warnf("activity journal: %v", err)
 		return
 	}

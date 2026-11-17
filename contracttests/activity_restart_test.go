@@ -2,6 +2,7 @@ package contracttests
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"testing"
@@ -89,5 +90,48 @@ func TestIPCRestartRequiredSurvivesNewClientConnection(t *testing.T) {
 		if err != nil || result.State != "restart_required" || !result.RestartRequired || result.CurrentVersion != "967" {
 			t.Fatalf("update=%+v, %v", result, err)
 		}
+	}
+}
+
+func TestCloudActivityUsesExistingWireFieldsWithoutClaimingPublication(t *testing.T) {
+	j, err := activity.Open(filepath.Join(t.TempDir(), "activity.json"), 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range []activity.Entry{
+		{RepoID: "repo", Path: "cloud.pdf", Kind: activity.Added, Stage: activity.Pending, CloudReconciling: true},
+		{RepoID: "repo", Path: "local.txt", Kind: activity.Modified, Stage: activity.Pending},
+	} {
+		if err := j.Record(e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sock := testSocketPath(t)
+	s := ipcserver.New(sock)
+	s.SetActivitySource(j)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := s.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	result, err := ipcclient.New(sock, "cloud-presentation-test").RepoActivity(ctx, 20)
+	if err != nil || len(result.Entries) != 2 {
+		t.Fatal(result, err)
+	}
+	for _, e := range result.Entries {
+		want := "pending"
+		if e.Path == "cloud.pdf" {
+			want = "cloud_reconciling"
+		}
+		if e.Stage != want || e.Revision != 0 || e.ErrorID != "" {
+			t.Fatal(e)
+		}
+	}
+	// A pre-change result reader has the identical field set. The new label
+	// is a string value, not an additional key rejected by strict IPC decoding.
+	raw, _ := json.Marshal(result)
+	var legacy contract.RepoActivityResult
+	if err := contract.DecodeResult(raw, &legacy); err != nil {
+		t.Fatal(err)
 	}
 }

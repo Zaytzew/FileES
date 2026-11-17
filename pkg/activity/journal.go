@@ -48,6 +48,18 @@ type Entry struct {
 	Revision   int64     `json:"revision,omitempty"`
 	ErrorID    string    `json:"error_id,omitempty"`
 	Size       *int64    `json:"size,omitempty"`
+	// Presentation metadata only. Keep the persisted stage pending/detected so
+	// an older daemon can still read the feed after a rollback.
+	CloudReconciling bool `json:"cloud_reconciling,omitempty"`
+}
+
+// PresentationStage distinguishes cloud intake from an outgoing change without
+// changing the durable queue, receipts, or IPC object's field set.
+func (entry Entry) PresentationStage() string {
+	if entry.CloudReconciling && (entry.Stage == Pending || entry.Stage == Detected) {
+		return "cloud_reconciling"
+	}
+	return string(entry.Stage)
 }
 
 type document struct {
@@ -135,6 +147,7 @@ func (j *Journal) RepairCompletedPublication(receipt Entry, receiptWrittenAt tim
 	}
 	updated := old
 	updated.Stage, updated.Revision = Published, receipt.Revision
+	updated.CloudReconciling = false
 	if err := validate(updated); err != nil {
 		return false, err
 	}
@@ -291,7 +304,7 @@ func LimitGroups(entries []Entry, limit int) []Entry {
 	receivedGroups, otherGroups := 0, 0
 	result := make([]Entry, 0, len(entries))
 	for _, entry := range entries {
-		key := groupKey{repo: entry.RepoID, stage: string(entry.Stage)}
+		key := groupKey{repo: entry.RepoID, stage: entry.PresentationStage()}
 		switch entry.Stage {
 		case Published, Received:
 			key.result = strconv.FormatInt(entry.Revision, 10)
@@ -347,6 +360,9 @@ func (j *Journal) persist() error {
 }
 
 func validate(entry Entry) error {
+	if entry.CloudReconciling && (entry.Stage != Pending && entry.Stage != Detected) {
+		return errors.New("cloud reconciliation requires an unfinished activity")
+	}
 	if strings.TrimSpace(entry.RepoID) == "" || entry.Path == "" || filepath.IsAbs(entry.Path) || filepath.Clean(entry.Path) == "." || strings.HasPrefix(filepath.Clean(entry.Path), ".."+string(filepath.Separator)) {
 		return errors.New("activity repository and relative path are required")
 	}

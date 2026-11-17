@@ -1,6 +1,7 @@
 package journal
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -152,5 +153,27 @@ func TestBuildAggregatesInFlightPerRepositoryAndStage(t *testing.T) {
 	got := Build(vm, testTexts())
 	if len(got) != 1 || got[0].Summary != "repo — oczekujące zmiany: 2" {
 		t.Fatalf("entries=%#v", got)
+	}
+}
+
+func TestCloudResourceReconciliationDoesNotLookLikeOutgoingWork(t *testing.T) {
+	for _, count := range []int{1, 2} {
+		vm := app.ViewModel{Activity: []app.ActivityViewModel{{RepoID: "repo", Path: "local-edit", Stage: "pending"}}}
+		for i := 0; i < count; i++ {
+			vm.Activity = append(vm.Activity, app.ActivityViewModel{RepoID: "repo", Path: fmt.Sprint("cloud-", i), Stage: "cloud_reconciling"})
+		}
+		entries := Build(vm, Texts{})
+		if len(entries) != 2 {
+			t.Fatal(entries)
+		}
+		for _, entry := range entries {
+			if strings.Contains(entry.Details, "cloud-") {
+				if !strings.Contains(entry.Summary, "uzgadnianie zasob") || strings.Contains(entry.Summary, "wysłanie") || entry.Emphasized {
+					t.Fatal(entry)
+				}
+			} else if !strings.Contains(entry.Summary, "oczekuje na wysłanie") {
+				t.Fatal(entry)
+			}
+		}
 	}
 }

@@ -435,6 +435,8 @@ func activityEntry(id string, group *activityGroup, texts Texts) Entry {
 			summary = fmt.Sprintf(texts.chrome("journal.queueDetected", "%s — wykryte zmiany: %d"), group.repo, count)
 		case "pending":
 			summary = fmt.Sprintf(texts.chrome("journal.queuePending", "%s — oczekujące zmiany: %d"), group.repo, count)
+		case "cloud_reconciling":
+			summary = fmt.Sprintf(texts.chrome("journal.queueCloudReconciling", "%s — uzgadnianie zasobów chmurowych: %d"), group.repo, count)
 		case "publishing":
 			summary = fmt.Sprintf(texts.chrome("journal.queuePublishing", "%s — publikowane zmiany: %d"), group.repo, count)
 		case "failed":
@@ -494,6 +496,8 @@ func singleActivityLabel(record app.ActivityViewModel, texts Texts) string {
 		return texts.chrome("journal.stage.detected", "wykryto lokalnie")
 	case "pending":
 		return texts.chrome("journal.stage.pending", "oczekuje na wysłanie")
+	case "cloud_reconciling":
+		return texts.chrome("journal.stage.cloudReconciling", "uzgadnianie zasobu chmurowego")
 	case "publishing":
 		return texts.chrome("journal.stage.publishing", "publikowanie")
 	case "published":

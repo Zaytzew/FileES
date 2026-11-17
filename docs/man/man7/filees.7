@@ -1,4 +1,4 @@
-.Dd October 17, 2026
+.Dd November 17, 2026
 .Dt FILEES 7
 .Os
 .Sh NAME
@@ -34,6 +34,21 @@ reconciled without treating downloaded bytes as new files.
 Explicit empty revision zero is a valid first-publication baseline;
 missing metadata is not revision zero.
 Linux uses ordinary or partial working copies.
+.Pp
+For a cloud file, download verification and adoption into local SVN metadata
+are separate acknowledgements.
+Waiting between them still fences publication of the path, including after
+restart, but is not itself an integrity failure or an upload.
+The desktop journal distinguishes cloud-resource reconciliation from
+actual local changes waiting to be uploaded.
+Durable integrity failures continue to block publication.
+.Pp
+The desktop GUI sends system notifications for new problems classified as
+requiring user or administrator action, and for fatal errors.
+Temporary retries and historical startup records do not trigger these alerts.
+Repeated observations of the same ongoing problem are suppressed;
+several new problems can be grouped into one notification.
+Notifications depend on operating-system settings and grant no repair authority.
 .Pp
 Confirmed folder space-release intents retain a fixed selection and can
 wait for publication and writer admission.

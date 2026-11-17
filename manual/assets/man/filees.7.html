@@ -3,7 +3,7 @@
 <head>
 <meta name="filees-source-revision" content="$Rev$">
 <meta name="filees-generator" content="tools/manual-man-pages">
-<meta name="filees-mandoc-source" content="docs/man/man7/filees.7 sha256:f8978fe83926629e7e57b20ba09aff8c9db5449cc850f2547a2df9a3eeca398b">
+<meta name="filees-mandoc-source" content="docs/man/man7/filees.7 sha256:975613f7a1dfdea2c2bf9aae6b95801161897dc62990ebd5697aff975c04b010">
 <meta charset="utf-8"/>
 <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
 <title>filees(7) — FileES manual pages</title>
@@ -70,6 +70,18 @@
     treating downloaded bytes as new files. Explicit empty revision zero is a
     valid first-publication baseline; missing metadata is not revision zero.
     Linux uses ordinary or partial working copies.</p>
+<p class="Pp">For a cloud file, download verification and adoption into local
+    SVN metadata are separate acknowledgements. Waiting between them still
+    fences publication of the path, including after restart, but is not itself
+    an integrity failure or an upload. The desktop journal distinguishes
+    cloud-resource reconciliation from actual local changes waiting to be
+    uploaded. Durable integrity failures continue to block publication.</p>
+<p class="Pp">The desktop GUI sends system notifications for new problems
+    classified as requiring user or administrator action, and for fatal errors.
+    Temporary retries and historical startup records do not trigger these
+    alerts. Repeated observations of the same ongoing problem are suppressed;
+    several new problems can be grouped into one notification. Notifications
+    depend on operating-system settings and grant no repair authority.</p>
 <p class="Pp">Confirmed folder space-release intents retain a fixed selection
     and can wait for publication and writer admission. Unknown or partial
     effects require reconciliation, not blind replay. The GUI's separate
@@ -192,7 +204,7 @@
 </div>
 <table class="foot">
   <tr>
-    <td class="foot-date">October 17, 2026</td>
+    <td class="foot-date">November 17, 2026</td>
     <td class="foot-os">Debian</td>
   </tr>
 </table>

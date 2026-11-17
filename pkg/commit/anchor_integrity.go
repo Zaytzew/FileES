@@ -306,7 +306,13 @@ func (s *Service) checkDownloadIntegrity(wc string, paths []string) error {
 		if cloudfiles.IsPlaceholder(path) {
 			local, _ := cloudfiles.LocalState(path)
 			if !local {
-				return AnchorIntegrityError(rel, errors.New("remote placeholder has no completed delivery proof"))
+				// A watcher observation is not outgoing work. Download verification
+				// and the coordinator's local/SVN adoption are separate ACKs: even
+				// verified, resident bytes may still carry their remote identity.
+				// Keep publication fenced until adoption, but do not turn an
+				// ordinary read (or its restart) into a checksum-failure alarm.
+				// Durable held/corrupt receipts were checked above and still win.
+				return anchorIntegrityPending(rel)
 			}
 		}
 	}

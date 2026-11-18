@@ -8,9 +8,65 @@ import (
 	"strings"
 	"testing"
 
+	"filees/pkg/client"
+	"filees/pkg/commit"
+	"filees/pkg/errcat"
+	"filees/pkg/errmap"
 	"filees/pkg/localrepo"
 	"golang.org/x/sys/windows"
 )
+
+func TestReceivedDirectoryWaitsForCanonicalMapWithoutRelaxingBinding(t *testing.T) {
+	r := localrepo.Record{ServerID: "fixture", RepoID: "repo", OperationID: "operation", RepoURL: "svn://fixture/repo", LocalPath: t.TempDir()}
+	if err := os.MkdirAll(filepath.Join(r.LocalPath, ".filees", "state"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	guards, root, err := guardAnchorMoveState(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeAnchorReleaseGuards(guards)
+	identity, err := anchorRemoteIdentity("remote", 3, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree := anchorRemoteTree{Schema: "filees.anchor-tree/v1", Operation: r.OperationID, URL: r.RepoURL, Root: root, Revision: 3,
+		Nodes: []anchorRemoteNode{{client.HistoryTreeNode{Path: "remote", Kind: "dir"}, "remote"}}}
+	calls := 0
+	reconcile := func(s commit.AnchorProjectionSnapshot) error {
+		calls++
+		if s.Revision != 3 || s.Nodes["remote"] != "dir" {
+			t.Fatalf("incorrect bound snapshot: %+v", s)
+		}
+		return nil
+	}
+	if err := saveAnchorRemoteTree(r, tree); err != nil {
+		t.Fatal(err)
+	}
+	entry := errmap.Classify(withAnchorProjectionBoundTree(r, reconcile))
+	if calls != 0 || entry.Key != errcat.KeyAnchorTreeWaiting || entry.Severity != errcat.SevInfo || entry.Hint != errcat.HintRetryBackoff {
+		t.Fatalf("expected a non-mutating wait, got %d calls and %+v", calls, entry)
+	}
+	tree.Nodes[0].Identity = identity
+	tree.Projection = "misplaced-hint"
+	if err := saveAnchorRemoteTree(r, tree); err != nil {
+		t.Fatal(err)
+	}
+	if err := withAnchorProjectionBoundTree(r, reconcile); err == nil || errmap.Classify(err).Key == errcat.KeyAnchorTreeWaiting || calls != 0 {
+		t.Fatalf("misplaced hint must remain an error: %d, %v", calls, err)
+	}
+	tree.Projection = ""
+	if err := saveAnchorRemoteTree(r, tree); err != nil {
+		t.Fatal(err)
+	}
+	if err := withAnchorProjectionBoundTree(r, reconcile); err != nil || calls != 1 {
+		t.Fatalf("canonical map did not resume work: %d, %v", calls, err)
+	}
+	r.OperationID = "another attachment"
+	if err := withAnchorProjectionBoundTree(r, reconcile); err == nil || errmap.Classify(err).Key == errcat.KeyAnchorTreeWaiting || calls != 1 {
+		t.Fatalf("foreign map must remain an error: %d, %v", calls, err)
+	}
+}
 
 func TestAnchorMergeRevisionRequiresBoundManifestAndRoot(t *testing.T) {
 	root := t.TempDir()

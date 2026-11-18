@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"filees/pkg/commit"
+	"filees/pkg/errcat"
 	"filees/pkg/localrepo"
 	"golang.org/x/sys/windows"
 )
@@ -23,8 +24,13 @@ func withAnchorProjectionBoundTree(record localrepo.Record, operation func(commi
 	if err != nil {
 		return err
 	}
-	if tree.Projection != "" || !anchorTreeCanonical(tree) {
-		return errors.New("received directory requires a complete canonical remote tree")
+	// A reprojection hint in the canonical slot is not an older tree
+	// awaiting refresh: the normal refresh does not clear that marker.
+	if tree.Projection != "" {
+		return errors.New("received directory canonical map contains a reprojection marker")
+	}
+	if !anchorTreeCanonical(tree) {
+		return errcat.New(errcat.KeyAnchorTreeWaiting, nil, errors.New("received directory requires a complete canonical remote tree"))
 	}
 	nodes := make(map[string]string, len(tree.Nodes))
 	for _, node := range tree.Nodes {

@@ -463,7 +463,7 @@ func errorEntry(record app.ErrorViewModel, repo string, activity []app.ActivityV
 		Details: details, Diagnostics: strings.TrimSpace(record.Details),
 		Severity: record.Severity, Emphasized: true, time: parseTime(record.Timestamp),
 	}
-	if record.MessageKey == "commit.recovery_resolved" {
+	if strings.EqualFold(record.Severity, "info") || record.MessageKey == "commit.recovery_resolved" {
 		entry.Summary = repo + " — " + record.Message
 		entry.Emphasized = false
 	}

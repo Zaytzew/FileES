@@ -208,6 +208,7 @@
     "shout.publish_failed": "Die Mitteilung konnte nicht auf dem Server gespeichert werden",
     "shout.read_only": "Dieses Repository ist schreibgeschützt",
     "sync.unknown": "Unerwarteter Fehler",
+    "sync.anchor_tree_waiting": "Warten auf eine aktuelle Ordnerübersicht. FileES versucht es automatisch erneut.",
     "sync.working_copy_busy": "Die lokale Kopie wird von einem anderen Programm auf diesem Computer verwendet",
     "sync.download_integrity_pending": "Die heruntergeladene Datei wird noch geprüft. Schließen Sie sie, falls sie geöffnet ist. FileES versucht es automatisch erneut; lokale Änderungen bleiben erhalten",
     "sync.download_integrity_held": "Veröffentlichung angehalten: Die Integrität der heruntergeladenen Datei ist nicht bestätigt. Lokale Änderungen bleiben erhalten",

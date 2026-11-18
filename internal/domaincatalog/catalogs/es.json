@@ -208,6 +208,7 @@
     "shout.publish_failed": "No se pudo guardar el anuncio en el servidor",
     "shout.read_only": "Este repositorio es de solo lectura",
     "sync.unknown": "Error inesperado",
+    "sync.anchor_tree_waiting": "Esperando un mapa actualizado de las carpetas. FileES lo reintentará automáticamente.",
     "sync.working_copy_busy": "Otro programa de este equipo está utilizando la copia local",
     "sync.download_integrity_pending": "Esperando para verificar el archivo descargado. Ciérrelo si está abierto. FileES lo reintentará automáticamente; se conservan los cambios locales",
     "sync.download_integrity_held": "Publicación pausada: no se ha confirmado la integridad del archivo descargado. Se conservan los cambios locales",

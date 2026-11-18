@@ -32,6 +32,7 @@ const (
 	KeyServerStorageConfirmationUnavailable Key = "commit.server_storage_confirmation_unavailable"
 	KeyCommitRecoveryHeld                   Key = "commit.recovery_held"
 	KeyCommitRecoveryResolved               Key = "commit.recovery_resolved"
+	KeyAnchorTreeWaiting                    Key = "sync.anchor_tree_waiting"
 	KeyCommitRecoveryRefused                Key = "commit.recovery_refused"
 	KeyCommitRecoveryUnavailable            Key = "commit.recovery_unavailable"
 	KeyCommitOutdated                       Key = "commit.outdated"
@@ -150,6 +151,7 @@ var specs = []Spec{
 	{CodeWCBusy, KeyWorkingCopyBusy, SevWarn, HintRetryLocal, nil, "Working copy is busy in another local process"},
 	{"SYNC-2025", "sync.download_integrity_held", SevError, HintRequireAction, []Field{{"path", ParamPath}}, "Publication held: downloaded file integrity is unverified; local edits are preserved"},
 	{"SYNC-2026", "sync.download_integrity_pending", SevInfo, HintRetryBackoff, []Field{{"path", ParamPath}}, "Waiting for download verification; close the file if open. FileES will retry automatically; local changes are preserved"},
+	{"SYNC-2027", KeyAnchorTreeWaiting, SevInfo, HintRetryBackoff, nil, "Waiting for an up-to-date folder map. FileES will retry automatically"},
 	{"FILE-3001", "repo.file_delete_failed", SevWarn, HintRequireAction, detailOnly(), "File deletion could not be completed"},
 	{CodeUnknown, KeyUnknown, SevError, HintRetryLocal, nil, "Unexpected error"},
 

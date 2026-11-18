@@ -86,3 +86,15 @@ func TestRawDiagnosticsReachTheJournalSeparately(t *testing.T) {
 		t.Fatalf("summary = %q; raw diagnostics must never enter a sentence", entries[0].Summary)
 	}
 }
+
+func TestTreeWaitIsNotAnErrorInTheJournal(t *testing.T) {
+	vm := errorViewModel()
+	vm.Errors[0].Code, vm.Errors[0].Severity, vm.Errors[0].Hint = "SYNC-2027", "INFO", "RETRY_BACKOFF"
+	vm.Errors[0].MessageKey = "sync.anchor_tree_waiting"
+	vm.Errors[0].Message = "Oczekiwanie na aktualną mapę drzewa"
+	rows := BuildAt(vm, time.Now(), testTexts())
+	if len(rows) != 1 || rows[0].Emphasized || rows[0].Summary != "Dokumenty — Oczekiwanie na aktualną mapę drzewa" ||
+		rows[0].Diagnostics != "DIAGNOSTIC-LAB-ONLY" {
+		t.Fatalf("informational wait rendered as an error or lost diagnostics: %#v", rows)
+	}
+}

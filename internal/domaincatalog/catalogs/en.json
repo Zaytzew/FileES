@@ -208,6 +208,7 @@
     "shout.publish_failed": "The announcement could not be saved on the server",
     "shout.read_only": "This repository is read-only",
     "sync.unknown": "Unexpected error",
+    "sync.anchor_tree_waiting": "Waiting for an up-to-date folder map. FileES will retry automatically.",
     "sync.working_copy_busy": "The local copy is busy in another program on this computer",
     "sync.download_integrity_pending": "Waiting to verify the downloaded file. Close it if open. FileES will retry automatically; local changes are preserved",
     "sync.download_integrity_held": "Publication paused: downloaded file integrity is unverified. Local changes are preserved",

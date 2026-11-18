@@ -64,6 +64,108 @@ func (c ownershipSVN) GetInfo(context.Context, string) (string, error) {
 	return "Repository UUID: " + c.uuid + "\n", c.infoErr
 }
 
+func TestOwnershipRechecksReplacementObservationOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name, wantError string
+		heartbeat       bool
+		wantInfo        int
+	}{
+		{name: "new HEAD and owner", wantInfo: 2},
+		{name: "heartbeat", heartbeat: true, wantInfo: 2},
+		{name: "replacement HEAD mismatch", wantError: "revision_mismatch", wantInfo: 1},
+		{name: "replacement incarnation mismatch", wantError: "working_copy_incarnation_mismatch", wantInfo: 2},
+		{name: "replacement expired", wantError: "observation_expired", wantInfo: 1},
+		{name: "second replacement", wantError: "observation_changed", wantInfo: 2},
+		{name: "reactivation during retry", wantError: "activation_changed", wantInfo: 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newReservationProjectionCoordinator(t.Context(), nil)
+			defer c.Close()
+			repo := config.Repo{ID: uuid.NewString(), ServerID: "lab", RealmID: uuid.NewString(), LocalPath: t.TempDir()}
+			key := reposupervisor.Key{ServerID: repo.ServerID, RepoID: repo.ID}
+			incarnation := uuid.NewString()
+			nextOwner := uuid.NewString()
+			started := time.Now().Add(-2 * time.Second)
+			replaced := started.Add(time.Second)
+			c.views[repo.ServerID] = clientview.View{RealmID: repo.RealmID, Generation: 1}
+			initial := cachedReservationResult{present: true, receivedAt: started, result: reservationv1.Result{
+				Schema: reservationv1.AutolockSchema, RepoID: repo.ID, RepositoryState: "active", ViewGeneration: 1,
+				PathOwnership: &pathownership.Snapshot{RepositoryUUID: incarnation, Revision: 3},
+			}}
+			c.results[key] = initial
+			svn := &replacementOwnershipSVN{head: 3, uuid: incarnation}
+			svn.onInfo = func() {
+				c.mu.Lock()
+				defer c.mu.Unlock()
+				next := initial
+				next.receivedAt = replaced
+				next.result.PathOwnership = &pathownership.Snapshot{RepositoryUUID: incarnation, Revision: 4,
+					Entries: []pathownership.Entry{{Path: "a", Object: pathownership.Object{Kind: "file"}, OwnerRealmID: nextOwner}}}
+				if svn.infos == 1 {
+					if tc.name == "replacement incarnation mismatch" {
+						next.result.PathOwnership.RepositoryUUID = uuid.NewString()
+					}
+					if tc.name != "replacement HEAD mismatch" {
+						svn.head = 4
+					}
+					c.results[key] = next
+				} else if tc.name == "second replacement" {
+					next.receivedAt = replaced.Add(time.Millisecond)
+					c.results[key] = next
+				} else if tc.name == "reactivation during retry" {
+					c.profileEpochs[repo.ServerID]++
+				}
+			}
+			// Expiration cannot occur only after the retry starts in real time
+			// without a lengthy sleep. Use a stale replacement instead: it
+			// must be refused by the final gate, with no repeat SVN call.
+			if tc.name == "replacement expired" {
+				replaced = started.Add(-2 * time.Minute)
+			}
+			read := c.Ownership
+			if tc.heartbeat {
+				read = c.HeartbeatOwnership
+			}
+			got, err := read(t.Context(), repo, svn)
+			if tc.wantError == "" {
+				if err != nil || got.Owners["a"] != nextOwner || !got.ObservedAt.Equal(replaced) {
+					t.Fatalf("want the fully checked replacement, got %+v, %v", got, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) || got.Owners != nil {
+				t.Fatalf("wanted no ownership proof and %q, got %+v, %v", tc.wantError, got, err)
+			}
+			wantHeads := 2
+			if tc.heartbeat {
+				wantHeads = 0
+			} else if tc.name == "replacement expired" {
+				wantHeads = 1
+			}
+			if svn.heads != wantHeads || svn.infos != tc.wantInfo {
+				t.Fatalf("HEAD=%d info=%d; want %d/%d", svn.heads, svn.infos, wantHeads, tc.wantInfo)
+			}
+		})
+	}
+}
+
+type replacementOwnershipSVN struct {
+	client.Client
+	head         int64
+	uuid         string
+	heads, infos int
+	onInfo       func()
+}
+
+func (s *replacementOwnershipSVN) Revision(context.Context, string) (int64, error) {
+	s.heads++
+	return s.head, nil
+}
+
+func (s *replacementOwnershipSVN) GetInfo(context.Context, string) (string, error) {
+	s.infos++
+	s.onInfo()
+	return "Repository UUID: " + s.uuid + "\n", nil
+}
+
 func TestOwnershipDiagnosticPreservesEveryGateAndCancellation(t *testing.T) {
 	workerFailure := errors.New("authenticated worker request exceeds size limit")
 	repo := config.Repo{ID: uuid.NewString(), ServerID: "lab", RealmID: uuid.NewString(), RepoURL: "svn://example/repo", LocalPath: t.TempDir()}

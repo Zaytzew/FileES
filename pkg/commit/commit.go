@@ -145,11 +145,11 @@ type Service struct {
 	// was being published - the owner's desktop, 2026-09-23.
 	OnPublicationHeld func(bool)
 	// heldMu guards the failure bookkeeping below; see publicationFailed.
-	heldMu                 sync.Mutex
-	heldConsecutive        int
-	heldReported           bool
-	heldLastJournaled      string
-	integrityWaitJournaled string // guarded by heldMu; never marks publication as failed
+	heldMu                   sync.Mutex
+	heldConsecutive          int
+	heldReported             bool
+	heldLastJournaled        string
+	publicationWaitJournaled map[errcat.Key]string // guarded by heldMu; never marks publication as failed
 	// BeginPublish verifies edit-passport fencing and freezes lock mutation until
 	// the returned release function is called after the publication attempt.
 	BeginPublish func(context.Context, []string) (func(), error)
@@ -788,13 +788,16 @@ func (s *Service) acceptEvent(ev watcher.Event) {
 // talk log. tryCommit used to Warnf only, which never reached `filees log`.
 func (s *Service) recordCommitFailure(what string, err error) {
 	var waiting errcat.Fault
-	if errors.As(err, &waiting) && waiting.Key == "sync.download_integrity_pending" {
-		if other := withoutIntegrityWaiting(err); other != nil {
+	if errors.As(err, &waiting) && isPublicationWaiting(waiting.Key) {
+		if other := withoutPublicationWaiting(err); other != nil {
 			err = other // A joined persistence failure must not become an INFO.
 		} else {
 			s.heldMu.Lock()
-			fresh := s.integrityWaitJournaled != err.Error()
-			s.integrityWaitJournaled = err.Error()
+			if s.publicationWaitJournaled == nil {
+				s.publicationWaitJournaled = make(map[errcat.Key]string)
+			}
+			fresh := s.publicationWaitJournaled[waiting.Key] != waiting.Error()
+			s.publicationWaitJournaled[waiting.Key] = waiting.Error()
 			s.heldMu.Unlock()
 			if fresh {
 				s.ErrSink.Emit(errmap.Classify(err))
@@ -818,6 +821,38 @@ func (s *Service) recordCommitFailure(what string, err error) {
 		s.ErrSink.Emit(entry)
 	}
 	s.Logger.Warnf("%s [%s]: %v", what, entry.Code, err)
+}
+
+func isPublicationWaiting(key errcat.Key) bool {
+	return key == "sync.download_integrity_pending" || key == errcat.KeyAnchorTreeWaiting
+}
+
+// Keep independent joined failures visible, especially queue persistence.
+func withoutPublicationWaiting(err error) error {
+	if err == nil {
+		return nil
+	}
+	if fault, ok := err.(errcat.Fault); ok {
+		if isPublicationWaiting(fault.Key) {
+			return nil
+		}
+		return err
+	}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		var remaining []error
+		for _, child := range joined.Unwrap() {
+			if other := withoutPublicationWaiting(child); other != nil {
+				remaining = append(remaining, other)
+			}
+		}
+		return errors.Join(remaining...)
+	}
+	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
+		if child := wrapped.Unwrap(); child != nil {
+			return withoutPublicationWaiting(child)
+		}
+	}
+	return err
 }
 
 // heldAfter is how many consecutive failed cycles it takes to call publication
@@ -851,7 +886,7 @@ func (s *Service) publicationSucceeded() {
 	s.heldMu.Lock()
 	wasHeld := s.heldReported
 	s.heldConsecutive, s.heldReported, s.heldLastJournaled = 0, false, ""
-	s.integrityWaitJournaled = ""
+	s.publicationWaitJournaled = nil
 	s.heldMu.Unlock()
 	if wasHeld && s.OnPublicationHeld != nil {
 		s.OnPublicationHeld(false)

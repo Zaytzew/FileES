@@ -1,6 +1,7 @@
 package commit
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -9,6 +10,8 @@ import (
 	"time"
 
 	"filees/pkg/client"
+	"filees/pkg/errcat"
+	"filees/pkg/errmap"
 	"filees/pkg/watcher"
 )
 
@@ -101,6 +104,43 @@ func TestReceivedDirectoriesPreserveFilesAndReplayLostACK(t *testing.T) {
 	}
 	if !HasPendingWorkingCopyRecovery(s.wc) {
 		t.Fatal("ordinary recovery was bypassed")
+	}
+}
+
+func TestTreeWaitRetainsQueueAndDoesNotSetPublicationHold(t *testing.T) {
+	s, cli := receivedDirectoryService(t)
+	var journal bytes.Buffer
+	s.ErrSink = errmap.NewSink(&journal, "fixture")
+	var held []bool
+	s.OnPublicationHeld = func(v bool) { held = append(held, v) }
+	wait := errcat.New(errcat.KeyAnchorTreeWaiting, nil, nil)
+	projection := s.AnchorProjection
+	s.AnchorProjection = func(func(AnchorProjectionSnapshot) error) error { return wait }
+	for range 3 {
+		err := s.reconcileReceivedDirectories(t.Context(), s.wc)
+		if err == nil {
+			t.Fatal("missing canonical map did not block reconciliation")
+		}
+		s.recordCommitFailure("try", err)
+	}
+	if len(s.staging) != 3 || cli.calls != 0 || hasReceivedDirectoryIntent(s.wc) {
+		t.Fatalf("wait consumed queued work or reached SVN: %v %d", s.staging, cli.calls)
+	}
+	if len(held) != 0 || bytes.Count(journal.Bytes(), []byte("\n")) != 1 ||
+		!bytes.Contains(journal.Bytes(), []byte(`"severity":"INFO"`)) {
+		t.Fatalf("wait became failure or repeated: %v %s", held, journal.String())
+	}
+	broken := errors.New("persist publication queue: disk full")
+	s.recordCommitFailure("try", errors.Join(wait, broken))
+	s.recordCommitFailure("try", errors.Join(broken, wait))
+	s.recordCommitFailure("try", wait)
+	if len(held) != 1 || !held[0] || bytes.Count(journal.Bytes(), []byte("disk full")) == 0 {
+		t.Fatalf("wait hid/cleared a real failure: %v %s", held, journal.String())
+	}
+	s.AnchorProjection = projection
+	if err := s.reconcileReceivedDirectories(t.Context(), s.wc); err != nil || cli.calls != 1 ||
+		len(s.staging) != 1 || s.staging["other.txt"] == nil {
+		t.Fatalf("updated map did not resume safely: %v %d %v", err, cli.calls, s.staging)
 	}
 }
 

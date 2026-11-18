@@ -52,34 +52,6 @@ func anchorIntegrityPending(rel string) error {
 		fmt.Errorf("%s: waiting for completed download verification; close the file if it is open", rel))
 }
 
-// Keep independent joined failures visible, especially queue persistence.
-func withoutIntegrityWaiting(err error) error {
-	if err == nil {
-		return nil
-	}
-	if fault, ok := err.(errcat.Fault); ok {
-		if fault.Key == "sync.download_integrity_pending" {
-			return nil
-		}
-		return err
-	}
-	if joined, ok := err.(interface{ Unwrap() []error }); ok {
-		var remaining []error
-		for _, child := range joined.Unwrap() {
-			if other := withoutIntegrityWaiting(child); other != nil {
-				remaining = append(remaining, other)
-			}
-		}
-		return errors.Join(remaining...)
-	}
-	if wrapped, ok := err.(interface{ Unwrap() error }); ok {
-		if child := wrapped.Unwrap(); child != nil {
-			return withoutIntegrityWaiting(child)
-		}
-	}
-	return err
-}
-
 func integrityDir(wc string, create bool) (string, error) {
 	current := wc
 	for _, part := range []string{".filees", "state", "anchor-integrity"} {

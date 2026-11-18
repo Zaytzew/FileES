@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -27,7 +28,28 @@ func (c *reservationProjectionCoordinator) HeartbeatOwnership(ctx context.Contex
 	return c.ownership(ctx, repo, svn, false)
 }
 
+var errOwnershipObservationChanged = errors.New("ownership after_svn_check: observation_changed")
+
 func (c *reservationProjectionCoordinator) ownership(ctx context.Context, repo config.Repo, svn client.Client, checkHead bool) (passport.OwnershipView, error) {
+	if c == nil {
+		return passport.OwnershipView{}, errcat.New(errcat.KeyPathOwnerUnavailable, nil, errors.New("ownership coordinator_unavailable"))
+	}
+	c.mu.RLock()
+	epoch := c.profileEpochs[repo.ServerID]
+	c.mu.RUnlock()
+	view, err := c.ownershipAtEpoch(ctx, repo, svn, checkHead, epoch)
+	if err == errOwnershipObservationChanged {
+		// At most one retry, entirely bound to the replacement observation.
+		// Neither SVN check can be reused or carried into another activation.
+		view, err = c.ownershipAtEpoch(ctx, repo, svn, checkHead, epoch)
+		if err == errOwnershipObservationChanged {
+			return passport.OwnershipView{}, errcat.New(errcat.KeyPathOwnerUnavailable, nil, err)
+		}
+	}
+	return view, err
+}
+
+func (c *reservationProjectionCoordinator) ownershipAtEpoch(ctx context.Context, repo config.Repo, svn client.Client, checkHead bool, epoch uint64) (passport.OwnershipView, error) {
 	unknown := func(reason string, cause error) (passport.OwnershipView, error) {
 		if cause != nil {
 			cause = fmt.Errorf("ownership %s: %w", reason, cause)
@@ -36,16 +58,19 @@ func (c *reservationProjectionCoordinator) ownership(ctx context.Context, repo c
 		}
 		return passport.OwnershipView{}, errcat.New(errcat.KeyPathOwnerUnavailable, nil, cause)
 	}
-	if c == nil {
-		return unknown("coordinator_unavailable", nil)
+	if err := ctx.Err(); err != nil {
+		return unknown("canceled", err)
 	}
 	key := reposupervisor.Key{ServerID: repo.ServerID, RepoID: repo.ID}
 	c.mu.RLock()
 	cache := c.results[key]
 	view, hasView := c.views[repo.ServerID]
 	paused := c.paused[repo.ServerID]
-	epoch := c.profileEpochs[repo.ServerID]
+	currentEpoch := c.profileEpochs[repo.ServerID]
 	c.mu.RUnlock()
+	if currentEpoch != epoch {
+		return unknown("activation_changed", nil)
+	}
 	r := cache.result
 	if reason := ownershipCacheReason(repo, cache, view, hasView, paused, epoch, time.Now()); reason != "" {
 		c.Poll(repo.ServerID)
@@ -91,10 +116,11 @@ func (c *reservationProjectionCoordinator) ownership(ctx context.Context, repo c
 	reason := ownershipCacheReason(repo, current, currentView, hasCurrentView, c.paused[repo.ServerID], c.profileEpochs[repo.ServerID], time.Now())
 	if c.profileEpochs[repo.ServerID] != epoch {
 		reason = "activation_changed"
-	} else if reason == "" && !current.receivedAt.Equal(cache.receivedAt) {
-		reason = "observation_changed"
 	} else if reason == "" && currentView.Generation > r.ViewGeneration {
 		reason = "view_changed"
+	} else if reason == "" && !current.receivedAt.Equal(cache.receivedAt) {
+		c.mu.RUnlock()
+		return passport.OwnershipView{}, errOwnershipObservationChanged
 	}
 	c.mu.RUnlock()
 	if reason != "" {

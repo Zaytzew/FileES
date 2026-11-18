@@ -207,6 +207,7 @@
     "shout.nothing_to_publish": "There is nothing to send — this folder already matches the server",
     "shout.publish_failed": "The announcement could not be saved on the server",
     "shout.read_only": "This repository is read-only",
+    "sync.case_collision": "Deletion blocked: repository names differ only in letter case and this filesystem cannot distinguish them. On a computer that distinguishes case, rename one in the repository to a clearly different name, preserving both files.",
     "sync.unknown": "Unexpected error",
     "sync.anchor_tree_waiting": "Waiting for an up-to-date folder map. FileES will retry automatically.",
     "sync.working_copy_busy": "The local copy is busy in another program on this computer",

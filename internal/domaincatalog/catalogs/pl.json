@@ -207,6 +207,7 @@
     "shout.nothing_to_publish": "Nie ma nic do wysłania — folder jest już zgodny z serwerem",
     "shout.publish_failed": "Nie udało się zapisać wydania na serwerze",
     "shout.read_only": "To repozytorium jest tylko do odczytu",
+    "sync.case_collision": "Usunięcie wstrzymane: repozytorium zawiera nazwy różniące się tylko wielkością liter, których ten system plików nie rozróżnia. Na komputerze rozróżniającym wielkość liter zmień jedną nazwę w repozytorium na jednoznacznie inną, zachowując oba pliki.",
     "sync.unknown": "Nieoczekiwany błąd",
     "sync.anchor_tree_waiting": "Oczekiwanie na aktualną mapę drzewa. FileES ponowi uzgadnianie automatycznie.",
     "sync.working_copy_busy": "Kopia robocza jest chwilowo zajęta przez inny lokalny proces",

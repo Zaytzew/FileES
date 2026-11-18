@@ -818,7 +818,13 @@ func (s *Service) recordCommitFailure(what string, err error) {
 	// immediate failure path still logs technically and updates connectivity,
 	// but must not bypass the 45-second UX grace window.
 	if !entry.IsNetwork() && s.publicationFailed(string(entry.Code)+"\x00"+err.Error()) {
-		s.ErrSink.Emit(entry)
+		ts := time.Now()
+		s.ErrSink.EmitAt(ts, entry)
+		var collision errcat.Fault
+		if entry.Key == "sync.case_collision" && errors.As(err, &collision) {
+			s.recordActivity(collision.Details["path"], watcher.Deleted, activity.Failed, 0,
+				ts.UTC().Format(time.RFC3339)+":"+string(entry.Code))
+		}
 	}
 	s.Logger.Warnf("%s [%s]: %v", what, entry.Code, err)
 }
@@ -1440,7 +1446,7 @@ func (s *Service) tryCommitMode(ctx context.Context, wc string, force bool) erro
 
 // Caller holds publication admission and wcOpMu. The shout comment cannot be
 // consumed by an automatic commit or replaced by a second publish request.
-func (s *Service) tryCommitLocked(ctx context.Context, wc string, force bool) error {
+func (s *Service) tryCommitLocked(ctx context.Context, wc string, force bool) (result error) {
 	if s.workingRecoveryRequired.Load() {
 		return ErrWorkingCopyRecoveryPending
 	}
@@ -1842,11 +1848,18 @@ func (s *Service) tryCommitLocked(ctx context.Context, wc string, force bool) er
 
 	// DELETE: rozróżnij systemowe usunięcia (missing) od już zestejdżowanych (deleted)
 	var toSvnDelete, alreadyStaged []string
+	var collision error
+	// Preserve the refusal as a user-visible fault, even when unrelated paths
+	// can publish. A filtered empty batch is not a successful recovery.
+	defer func() { result = errors.Join(result, collision) }()
 	for _, p := range delPaths {
 		switch st[p] {
 		case "missing", "normal", "modified":
 			if reason := s.absenceExplainedByPlatform(ctx, wc, p, st[p]); reason != "" {
-				s.Logger.Warnf("nie publikuję usunięcia %s: %s", p, reason)
+				if collision == nil {
+					collision = errcat.New("sync.case_collision", map[string]string{"path": p},
+						fmt.Errorf("%s: %s", p, reason))
+				}
 				continue
 			}
 			toSvnDelete = append(toSvnDelete, p)

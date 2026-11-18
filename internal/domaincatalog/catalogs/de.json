@@ -207,6 +207,7 @@
     "shout.nothing_to_publish": "Es gibt nichts zu senden. Dieser Ordner entspricht bereits dem Serverstand",
     "shout.publish_failed": "Die Mitteilung konnte nicht auf dem Server gespeichert werden",
     "shout.read_only": "Dieses Repository ist schreibgeschützt",
+    "sync.case_collision": "Löschen angehalten: Namen im Repository unterscheiden sich nur durch Groß- und Kleinschreibung, die dieses Dateisystem nicht unterscheidet. Benennen Sie einen davon auf einem Rechner mit Unterscheidung der Groß- und Kleinschreibung eindeutig um und behalten Sie beide Dateien.",
     "sync.unknown": "Unerwarteter Fehler",
     "sync.anchor_tree_waiting": "Warten auf eine aktuelle Ordnerübersicht. FileES versucht es automatisch erneut.",
     "sync.working_copy_busy": "Die lokale Kopie wird von einem anderen Programm auf diesem Computer verwendet",

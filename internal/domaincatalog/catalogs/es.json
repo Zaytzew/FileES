@@ -207,6 +207,7 @@
     "shout.nothing_to_publish": "No hay nada que enviar. Esta carpeta ya coincide con el servidor",
     "shout.publish_failed": "No se pudo guardar el anuncio en el servidor",
     "shout.read_only": "Este repositorio es de solo lectura",
+    "sync.case_collision": "Eliminación bloqueada: los nombres del repositorio solo difieren en mayúsculas y minúsculas, que este sistema de archivos no distingue. En un equipo que las distinga, cambie uno de los nombres del repositorio por otro claramente diferente, conservando ambos archivos.",
     "sync.unknown": "Error inesperado",
     "sync.anchor_tree_waiting": "Esperando un mapa actualizado de las carpetas. FileES lo reintentará automáticamente.",
     "sync.working_copy_busy": "Otro programa de este equipo está utilizando la copia local",

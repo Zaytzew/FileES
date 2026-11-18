@@ -207,6 +207,7 @@
     "shout.nothing_to_publish": "Il n’y a rien à envoyer. Ce dossier correspond déjà au serveur",
     "shout.publish_failed": "Impossible d’enregistrer l’annonce sur le serveur",
     "shout.read_only": "Ce dépôt est en lecture seule",
+    "sync.case_collision": "Suppression bloquée : des noms du dépôt ne diffèrent que par la casse, que ce système de fichiers ne distingue pas. Sur un ordinateur sensible à la casse, renommez un des fichiers dans le dépôt avec un nom distinct, en conservant les deux fichiers.",
     "sync.unknown": "Erreur inattendue",
     "sync.anchor_tree_waiting": "En attente d’une arborescence à jour. FileES réessaiera automatiquement.",
     "sync.working_copy_busy": "La copie locale est occupée par un autre programme sur cet ordinateur",

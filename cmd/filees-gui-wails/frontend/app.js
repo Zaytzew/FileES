@@ -1345,7 +1345,7 @@ function journalDetails(item) {
 
 function canReviewConflicts(snapshot, repo) {
   return Boolean(snapshot?.connected && !snapshot.stale && repo.attached && !repo.server_deleted && !repo.purpose &&
-    ["r", "rw"].includes(repo.access) && Number(repo.conflicts) > 0 &&
+    ["r", "rw"].includes(repo.access) && (Number(repo.conflicts) > 0 || (repo.access === "rw" && repo.case_rename_pending)) &&
     (snapshot.capabilities || []).includes("repo.conflicts.review.v1"));
 }
 

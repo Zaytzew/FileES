@@ -3,13 +3,35 @@ package contract
 const (
 	CmdRepoConflictReview = "repo.conflicts.review"
 	CapRepoConflictReview = "repo.conflicts.review.v1"
+	CmdRepoCaseRename     = "repo.conflicts.case_rename"
+	CapRepoCaseRename     = "repo.conflicts.case_rename.v1"
 )
 
 // ConflictReview is a fresh inventory, not a consent or a mutation plan.
 type ConflictReview struct {
-	RepoID    string                `json:"repo_id"`
-	Total     int                   `json:"total"`
-	Conflicts []WorkingCopyConflict `json:"conflicts"`
+	RepoID              string                `json:"repo_id"`
+	Total               int                   `json:"total"`
+	Conflicts           []WorkingCopyConflict `json:"conflicts"`
+	CaseRenameAvailable bool                  `json:"case_rename_available,omitempty"`
+	CaseRenamePending   bool                  `json:"case_rename_pending,omitempty"`
+}
+
+// CaseRenameRequest has disjoint plan/apply/resume variants. Only apply
+// carries a daemon-issued decision token; resume can never send a new move.
+type CaseRenameRequest struct {
+	Action  string `json:"action"`
+	Path    string `json:"path,omitempty"`
+	NewName string `json:"new_name,omitempty"`
+	PlanID  string `json:"plan_id,omitempty"`
+}
+
+type CaseRenameResult struct {
+	State        string `json:"state"` // planned | completed | pending
+	PlanID       string `json:"plan_id,omitempty"`
+	Source       string `json:"source,omitempty"`
+	Sibling      string `json:"sibling,omitempty"`
+	Destination  string `json:"destination,omitempty"`
+	BaseRevision int64  `json:"base_revision,omitempty"`
 }
 
 type WorkingCopyConflict struct {

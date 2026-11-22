@@ -76,6 +76,7 @@ type RepoViewModel struct {
 	ReconcileProgress      *contract.ReconcileProgress
 	WorkingCopyRecovery    *contract.WorkingCopyRecoveryStatus
 	Conflicts              int
+	CaseRenamePending      bool
 	UnportableNames        []contract.UnportableName
 	LastSyncAt             string
 	LastCommitAt           string

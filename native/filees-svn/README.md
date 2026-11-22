@@ -1,5 +1,20 @@
 # FileES native SVN client — explicit platform integration
 
+## Windows case-shadow conflicts
+
+`reconcile-case-shadow` is an offline, metadata-only primitive for a
+tree conflict where one incoming filename is hidden by another local
+spelling. Origin zero inspects the exact incoming add and the unoccupied
+destination; it does not remove anything. A nonzero original revision
+requires the WC to be at the receipted rename revision and both surviving
+files to have distinct local identities. Reconciliation only drops the
+old shadow metadata, which may already be gone after an interrupted reply.
+
+The helper does not execute, authorize, or verify a remote rename. Its
+caller must prove the remote receipt and apply the exact receipted
+revision before invoking the metadata removal. It is not a general-purpose
+resolve command, and has no path or byte fallback.
+
 ## Controlled automatic pull pause — 2026-10-27
 
 `pull_pause_v1` is required before a pause-aware `update`, `checkout` or

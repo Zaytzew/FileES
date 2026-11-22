@@ -3,10 +3,12 @@ package actions
 import (
 	"context"
 	"fmt"
+	"path"
 	"strings"
 	"time"
 
 	"filees/internal/gui/platform"
+	contract "filees/pkg/contract/v1"
 )
 
 type ConflictReviewer interface {
@@ -14,8 +16,13 @@ type ConflictReviewer interface {
 }
 
 type ConflictReview struct {
-	Total int
-	Rows  []ConflictReviewRow
+	Total                                  int
+	Rows                                   []ConflictReviewRow
+	CaseRenameAvailable, CaseRenamePending bool
+}
+
+type CaseRenameResolver interface {
+	CaseRename(context.Context, string, contract.CaseRenameRequest) (*contract.CaseRenameResult, error)
 }
 
 type ConflictReviewRow struct {
@@ -47,6 +54,20 @@ func (c *Controller) startConflictReview(ctx context.Context, serverID, repoID s
 			return
 		}
 		title := c.uiText("conflictReview.title", "Konflikty kopii roboczej") + " · " + firstNonBlank(repo.DisplayName, repo.ID)
+		resolver, canRename := c.cfg.ConflictReviewer.(CaseRenameResolver)
+		canRename = canRename && repo.Access == "rw" && result.CaseRenameAvailable && vm.HasCap(contract.CapRepoCaseRename)
+		if canRename && result.CaseRenamePending {
+			ok, err := c.cfg.Prompter.Confirm(ctx, platform.ConfirmRequest{
+				Title:       title,
+				Text:        c.uiText("caseRename.pending", "Decyzja została zapisana. Sprawdzenie wyniku nie wyśle zmiany nazwy ponownie."),
+				ConfirmText: c.uiText("caseRename.resume", "Sprawdź i dokończ"),
+				CancelText:  c.uiText("action.close", "Zamknij"),
+			})
+			if err == nil && ok {
+				c.finishCaseRename(ctx, resolver, repoID, key, title, contract.CaseRenameRequest{Action: "resume"})
+			}
+			return
+		}
 		if result.Total == 0 {
 			_ = c.cfg.Prompter.ShowInfo(ctx, platform.InfoRequest{Title: title, Text: c.uiText("conflictReview.none", "Nie ma już konfliktów w tej kopii.")})
 			return
@@ -65,6 +86,9 @@ func (c *Controller) startConflictReview(ctx context.Context, serverID, repoID s
 		}
 		lines = append(lines, c.uiText("conflictReview.readOnly", "Ten podgląd niczego nie zmienia."))
 		body := strings.Join(lines, "\n\n")
+		if canRename && c.offerCaseRename(ctx, resolver, repoID, key, title, body, result.Rows) {
+			return
+		}
 		if c.cfg.HistoryBrowser != nil && vm.CanBrowseHistory() && ownedHistoryRepository(vm, serverID, repoID) {
 			open, err := c.cfg.Prompter.Confirm(ctx, platform.ConfirmRequest{
 				Title: title, Text: body,
@@ -78,4 +102,78 @@ func (c *Controller) startConflictReview(ctx context.Context, serverID, repoID s
 		}
 		_ = c.cfg.Prompter.ShowInfo(ctx, platform.InfoRequest{Title: title, Text: body})
 	}()
+}
+
+func (c *Controller) offerCaseRename(ctx context.Context, resolver CaseRenameResolver, repoID, key, title, body string, rows []ConflictReviewRow) bool {
+	var options []platform.ChoiceOption
+	peers := make(map[string]string)
+	for _, r := range rows {
+		if r.Kind == "tree" && r.CaseSibling != "" {
+			options = append(options, platform.ChoiceOption{Value: r.Path, Label: r.Path + " ↔ " + r.CaseSibling})
+			peers[r.Path] = r.CaseSibling
+		}
+	}
+	if len(options) == 0 {
+		return false
+	}
+	var source string
+	if len(options) == 1 {
+		source = options[0].Value
+		ok, err := c.cfg.Prompter.Confirm(ctx, platform.ConfirmRequest{Title: title, Text: body,
+			ConfirmText: c.uiText("caseRename.offer", "Zachowaj oba pliki"), CancelText: c.uiText("action.close", "Zamknij")})
+		if err != nil || !ok {
+			return true
+		}
+	} else {
+		choice, ok := c.cfg.Prompter.(platform.ChoicePrompter)
+		if !ok {
+			return false
+		}
+		src, chosen, err := choice.ChooseOne(ctx, platform.ChoiceRequest{Title: title, Text: body, Options: options,
+			ConfirmText: c.uiText("caseRename.offer", "Zachowaj oba pliki"), CancelText: c.uiText("action.close", "Zamknij")})
+		if err != nil || !chosen || peers[src] == "" {
+			return true
+		}
+		source = src
+	}
+	name, err := c.cfg.Prompter.PromptText(ctx, platform.PromptTextRequest{Title: title, MaxLength: 255,
+		Text:  c.uiText("caseRename.prompt", "Wpisz inną nazwę dla pliku z serwera, z tym samym rozszerzeniem. FileES nie zmieni odwołań w projektach.") + "\n\n" + source,
+		Label: c.uiText("caseRename.name", "Nowa nazwa pliku")})
+	if err != nil || name.Cancelled || name.Value == "" {
+		return true
+	}
+	closeProgress := c.showProgress(ctx, c.uiText("caseRename.checking", "Sprawdzanie nazwy…"), source)
+	read, cancel := context.WithTimeout(ctx, 95*time.Second)
+	plan, err := resolver.CaseRename(read, repoID, contract.CaseRenameRequest{Action: "plan", Path: source, NewName: name.Value})
+	cancel()
+	closeProgress()
+	if err != nil || plan == nil || plan.State != "planned" || plan.PlanID == "" || plan.BaseRevision < 1 ||
+		plan.Source != source || plan.Sibling != peers[source] || plan.Destination != path.Join(path.Dir(source), name.Value) {
+		c.reportActionError(ctx, key, c.uiText("conflictReview.failed", "Nie można wykonać tej decyzji"), c.actionErrorBody(err))
+		return true
+	}
+	ok, err := c.cfg.Prompter.Confirm(ctx, platform.ConfirmRequest{Title: title,
+		Text:        fmt.Sprintf(c.uiText("caseRename.confirm", "FileES zmieni nazwę na serwerze:\n%s → %s\n\nPlik %s oraz jego lokalne zmiany zostaną zachowane. Zmiana będzie widoczna dla innych osób (stan r%d)."), plan.Source, plan.Destination, plan.Sibling, plan.BaseRevision),
+		ConfirmText: c.uiText("caseRename.publish", "Zmień nazwę na serwerze"), CancelText: c.uiText("action.close", "Zamknij")})
+	if err == nil && ok {
+		c.finishCaseRename(ctx, resolver, repoID, key, title, contract.CaseRenameRequest{Action: "apply", PlanID: plan.PlanID})
+	}
+	return true
+}
+
+func (c *Controller) finishCaseRename(ctx context.Context, resolver CaseRenameResolver, repoID, key, title string, req contract.CaseRenameRequest) {
+	closeProgress := c.showProgress(ctx, c.uiText("caseRename.working", "Rozliczanie zmiany nazwy…"), title)
+	op, cancel := context.WithTimeout(ctx, 95*time.Second)
+	result, err := resolver.CaseRename(op, repoID, req)
+	cancel()
+	closeProgress()
+	if err != nil || result == nil || (result.State != "completed" && result.State != "pending") {
+		c.reportActionError(ctx, key, c.uiText("caseRename.unconfirmed", "Nie potwierdzono wyniku zmiany nazwy"), c.actionErrorBody(err))
+		return
+	}
+	body := c.uiText("caseRename.complete", "Oba pliki są zachowane pod różnymi nazwami. Ten konflikt został rozliczony.")
+	if result.State == "pending" {
+		body = c.uiText("caseRename.pending", "Decyzja została zapisana. Sprawdzenie wyniku nie wyśle zmiany nazwy ponownie.")
+	}
+	_ = c.cfg.Prompter.ShowInfo(ctx, platform.InfoRequest{Title: title, Text: body})
 }

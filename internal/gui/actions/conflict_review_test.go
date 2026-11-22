@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"filees/internal/gui/actions"
 	"filees/internal/gui/platform"
@@ -16,6 +17,96 @@ type reviewOnlyConflictReader struct{}
 
 func (reviewOnlyConflictReader) ReviewConflicts(context.Context, string) (actions.ConflictReview, error) {
 	return actions.ConflictReview{Total: 1, Rows: []actions.ConflictReviewRow{{Path: "cmp_pzt.dwg", Kind: "tree", CaseSibling: "CMP_PZT.dwg"}}}, nil
+}
+
+type renameConflictReader struct {
+	pending bool
+	calls   chan contract.CaseRenameRequest
+}
+
+func (f renameConflictReader) ReviewConflicts(context.Context, string) (actions.ConflictReview, error) {
+	if f.pending {
+		return actions.ConflictReview{CaseRenameAvailable: true, CaseRenamePending: true}, nil
+	}
+	view, _ := (reviewOnlyConflictReader{}).ReviewConflicts(context.Background(), "")
+	view.CaseRenameAvailable = true
+	return view, nil
+}
+
+func (f renameConflictReader) CaseRename(_ context.Context, _ string, req contract.CaseRenameRequest) (*contract.CaseRenameResult, error) {
+	f.calls <- req
+	if req.Action == "plan" {
+		return &contract.CaseRenameResult{State: "planned", PlanID: "exact-plan", Source: req.Path,
+			Sibling: "CMP_PZT.dwg", Destination: req.NewName, BaseRevision: 2}, nil
+	}
+	return &contract.CaseRenameResult{State: "completed"}, nil
+}
+
+func TestCaseRenameConsentAndResume(t *testing.T) {
+	for _, mode := range []string{"agree", "cancel", "resume"} {
+		t.Run(mode, func(t *testing.T) {
+			pending := mode == "resume"
+			resolver := renameConflictReader{pending: pending, calls: make(chan contract.CaseRenameRequest, 3)}
+			view := lifecycleView(contract.CapRepoConflictReview, contract.CapRepoCaseRename)
+			view.Repos[0].Conflicts = 1
+			view.Repos[0].CaseRenamePending = pending
+			view.Servers[0].Repos[0] = view.Repos[0]
+			dialogs := make(chan platform.ConfirmRequest, 3)
+			done := make(chan platform.InfoRequest, 1)
+			fake := &platformtest.Fake{
+				ConfirmFunc: func(_ context.Context, req platform.ConfirmRequest) (bool, error) {
+					dialogs <- req
+					return mode != "cancel" || req.ConfirmText != "Zmień nazwę na serwerze", nil
+				},
+				PromptTextFunc: func(context.Context, platform.PromptTextRequest) (platform.PromptTextResult, error) {
+					return platform.PromptTextResult{Value: "cmp_pzt-import.dwg"}, nil
+				},
+				ShowInfoFunc: func(_ context.Context, req platform.InfoRequest) error { done <- req; return nil },
+			}
+			intents, cancel := setup(actions.Config{ViewModel: viewCopy(view), ConflictReviewer: resolver, Prompter: fake})
+			defer cancel()
+			send(t, intents, tray.Intent{Kind: tray.IntentReviewConflicts, ServerID: "office", RepoID: "repo-1"})
+			first := awaitCh(t, dialogs, "first confirmation")
+			if pending {
+				if first.ConfirmText != "Sprawdź i dokończ" {
+					t.Fatal(first)
+				}
+				got := awaitCh(t, resolver.calls, "resume request")
+				if got != (contract.CaseRenameRequest{Action: "resume"}) {
+					t.Fatal(got)
+				}
+			} else {
+				if first.ConfirmText != "Zachowaj oba pliki" {
+					t.Fatal(first)
+				}
+				req := awaitCh(t, resolver.calls, "read-only plan")
+				if req.Action != "plan" || req.Path != "cmp_pzt.dwg" || req.NewName != "cmp_pzt-import.dwg" {
+					t.Fatal(req)
+				}
+				last := awaitCh(t, dialogs, "server effect confirmation")
+				for _, exact := range []string{"cmp_pzt.dwg → cmp_pzt-import.dwg", "CMP_PZT.dwg", "r2"} {
+					if !strings.Contains(last.Text, exact) {
+						t.Fatal(last)
+					}
+				}
+				if mode == "cancel" {
+					select {
+					case p := <-resolver.calls:
+						t.Fatalf("cancel sent %+v", p)
+					case <-time.After(50 * time.Millisecond):
+					}
+					return
+				}
+				got := awaitCh(t, resolver.calls, "approved decision")
+				if got != (contract.CaseRenameRequest{Action: "apply", PlanID: "exact-plan"}) {
+					t.Fatal(got)
+				}
+			}
+			if result := awaitCh(t, done, "success dialog"); !strings.Contains(result.Text, "Oba pliki") {
+				t.Fatal(result)
+			}
+		})
+	}
 }
 
 func TestConflictReviewDisplaysBothSpellingsWithoutOfferingMutation(t *testing.T) {

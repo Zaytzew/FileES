@@ -133,6 +133,7 @@ type Service struct {
 	OnConflicts       func(int)
 	// An update without new conflicts may still have skipped an old one.
 	unresolvedConflicts atomic.Int64
+	caseRenamePlan      *caseRenameDecision // wcOpMu; live consent is never persisted as a reusable plan
 	OnUnportableNames   func([]UnportableName)
 	OnCurrentOperation  func(*string)
 	OnCycle             func(contract.CycleStatus)
@@ -1029,6 +1030,9 @@ func (s *Service) pollOnce(ctx context.Context, wc, headRevPath string) {
 	defer release()
 	s.wcOpMu.Lock()
 	defer s.wcOpMu.Unlock()
+	if HasPendingCaseRename(wc) {
+		return // Only the exact confirmed decision may advance this WC.
+	}
 	if s.workingRecoveryRequired.Load() || HasPendingWorkingCopyRecovery(wc) {
 		out, recoveryErr := s.recoverWorkingCopy(ctx, wc)
 		if recoveryErr != nil {

@@ -228,6 +228,8 @@ func (s *Server) dispatchAdmitted(req contract.Request) contract.Response {
 		return s.handleRepoIntent(req)
 	case contract.CmdRepoConflictReview:
 		return s.handleConflictReview(req)
+	case contract.CmdRepoCaseRename:
+		return s.handleCaseRename(req)
 	case contract.CmdRepoCommitRecoveryPlan, contract.CmdRepoCommitRecoveryApply:
 		return s.handleRepoCommitRecovery(req)
 	case contract.CmdNoticeList:

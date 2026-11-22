@@ -135,6 +135,13 @@ static svn_error_t *tree_begin(struct tree_edit *edit, svn_ra_session_t **sessio
     if (edit->kind != svn_node_file && edit->kind != svn_node_dir)
         return filees_refuse("remote tree source is absent");
     if (destination) {
+        /* This editor does not present lock tokens. Refuse a locked file
+         * before opening the editor (the server still enforces later races). */
+        if (edit->kind == svn_node_file) {
+            svn_lock_t *lock;
+            SVN_ERR(svn_ra_get_lock(*session, &lock, source, pool));
+            if (lock) return filees_refuse("remote tree source has an active repository lock");
+        }
         SVN_ERR(svn_ra_check_path(*session, destination, base, &kind, pool));
         if (kind != svn_node_none) return filees_refuse("remote tree destination already exists");
         SVN_ERR(svn_ra_check_path(*session, svn_relpath_dirname(destination, pool), base, &kind, pool));

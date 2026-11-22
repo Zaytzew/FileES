@@ -61,6 +61,15 @@ svn_error_t *filees_unschedule_move(const char *wc_arg, const char *old_rel,
 svn_error_t *filees_unschedule_plain_adds(const char *wc_arg, svn_boolean_t live,
     const char **rels, int n, apr_pool_t *pool);
 
+#ifdef _WIN32
+/* Inspect the exact incoming add; reconcile only after a verified rename
+ * receipt and a pinned update. Never acts on the physical pathname alias. */
+svn_error_t *filees_reconcile_case_shadow(const char *wc, svn_boolean_t live,
+    const char *url, const char *uuid, svn_revnum_t *origin, svn_revnum_t revision,
+    svn_boolean_t inspect,
+    const char *src, const char *peer, const char *dst, apr_pool_t *pool);
+#endif
+
 /* Unchanged received directory, or exact same-path incoming-delete conflict;
  * no resident descendants, local schedules or properties. Metadata-only.
  * Caller supplies bound remote absence and pins the physical directory. */

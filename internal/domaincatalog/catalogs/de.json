@@ -5,6 +5,7 @@
   "dictionary_version": "1",
   "messages": {
     "sync.conflict_review_unavailable": "Aktuelle Konflikte der Arbeitskopie konnten nicht gelesen werden",
+    "sync.case_rename_unavailable": "Der Konflikt konnte nicht gelöst werden: Dateien, Berechtigungen oder Revision wurden geändert, oder die Aktion ist für diesen Ordner nicht verfügbar.",
     "head.anchor_busy": "FileES schließt einen anderen lokalen Vorgang ab. Der virtuelle Ordner wurde noch nicht erstellt; das Warten ist sicher.",
     "head.anchor_wait_timeout": "Die Wartezeit endete ohne Bestätigung, dass die Erstellung des virtuellen Ordners begonnen hat. Prüfen Sie den Ordnerstatus und versuchen Sie es erneut.",
     "head.release_queue_full": "Die Warteschlange zur Speicherfreigabe ist voll. Prüfen Sie frühere Ergebnisse und versuchen Sie es später erneut.",

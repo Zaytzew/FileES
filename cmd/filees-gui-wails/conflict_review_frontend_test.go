@@ -33,6 +33,9 @@ assert.match($("#journal").html,/&lt;Job>/);
 for (const change of [{attached:false}, {conflicts:0}, {access:""}, {server_deleted:true}, {purpose:"upload_shelf"}]) {
   assert.equal(canReviewConflicts(snapshot, {...snapshot.repositories[0], ...change}),false);
 }
+const awaiting = {...snapshot.repositories[0], conflicts:0, case_rename_pending:true};
+assert.equal(canReviewConflicts(snapshot, awaiting),true);
+assert.equal(canReviewConflicts(snapshot, {...awaiting, access:"r"}),false);
 renderJournal({...snapshot, stale:true});
 assert.doesNotMatch($("#journal").html,/review_conflicts/);
 renderJournal({...snapshot, capabilities:[]});

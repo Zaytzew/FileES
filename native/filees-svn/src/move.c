@@ -6,6 +6,10 @@
 #include <svn_dirent_uri.h>
 #include <svn_props.h>
 #include <svn_path.h>
+#include <svn_pools.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 struct observation {
     const char *path;
@@ -78,11 +82,227 @@ static svn_error_t *empty_delete_status(void *baton, const char *path,
 }
 
 /* SVN 1.14 exposes metadata-only removal (destroy_wf=FALSE) through its public
- * compatibility API. Keep this exception local to the two reconciler functions;
- * the rest of the helper must still build with -Werror, including deprecations. */
+ * compatibility API. Keep this exception local to the reconcilers; the rest of
+ * the helper must still build with -Werror, including deprecations. */
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+
+#ifdef _WIN32
+static const WCHAR *case_wide(const char *p, apr_pool_t *pool)
+{
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, p, -1, NULL, 0);
+    WCHAR *w;
+    if (!n) return NULL;
+    w = apr_palloc(pool, (size_t)n * sizeof *w);
+    return MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, p, -1, w, n) ? w : NULL;
+}
+
+static apr_status_t case_close(void *baton)
+{
+    CloseHandle((HANDLE)baton);
+    return APR_SUCCESS;
+}
+
+/* Attributes only: never open a cloud stream or read either file body. Keep
+ * these handles over metadata removal so the selected files cannot be renamed. */
+static svn_error_t *case_file_id(BY_HANDLE_FILE_INFORMATION *info, const char *path,
+    apr_pool_t *pool)
+{
+    const WCHAR *w = case_wide(svn_dirent_local_style(path, pool), pool);
+    HANDLE h = w ? CreateFileW(w, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL) : INVALID_HANDLE_VALUE;
+    if (h == INVALID_HANDLE_VALUE) return filees_refuse("case conflict file is busy or unavailable");
+    apr_pool_cleanup_register(pool, h, case_close, apr_pool_cleanup_null);
+    if (!GetFileInformationByHandle(h, info) || !info->nNumberOfLinks ||
+        (info->dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT |
+            FILE_ATTRIBUTE_OFFLINE | 0x00040000 /* recall on open */ |
+            0x00400000 /* recall on data access */)))
+        return filees_refuse("case conflict requires ordinary local files");
+    return SVN_NO_ERROR;
+}
+
+static svn_boolean_t case_same_file(const BY_HANDLE_FILE_INFORMATION *a,
+    const BY_HANDLE_FILE_INFORMATION *b)
+{
+    return a->dwVolumeSerialNumber == b->dwVolumeSerialNumber &&
+        a->nFileIndexHigh == b->nFileIndexHigh && a->nFileIndexLow == b->nFileIndexLow;
+}
+
+static svn_error_t *case_exact_info(const svn_client_info2_t **info,
+    const char *wc, const char *target, const char *url, const char *uuid,
+    svn_client_ctx_t *ctx, apr_pool_t *pool)
+{
+    struct empty_delete b = {0};
+    b.pool = pool;
+    SVN_ERR(svn_client_info4(target, NULL, NULL, svn_depth_empty,
+        TRUE, TRUE, FALSE, NULL, empty_delete_info, &b, ctx, pool));
+    if (!b.info || !b.info->URL || strcmp(b.info->URL, url) ||
+        !b.info->repos_UUID || strcmp(b.info->repos_UUID, uuid) ||
+        !b.info->wc_info || !b.info->wc_info->wcroot_abspath ||
+        strcmp(b.info->wc_info->wcroot_abspath, wc) ||
+        b.info->wc_info->copyfrom_url || b.info->wc_info->moved_from_abspath ||
+        b.info->wc_info->moved_to_abspath)
+        return filees_refuse("case conflict metadata binding changed");
+    *info = b.info;
+    return SVN_NO_ERROR;
+}
+
+static svn_error_t *case_actual_names(const char *parent, const char *source,
+    const char *sibling, const char *destination, svn_boolean_t inspect, apr_pool_t *pool)
+{
+    apr_dir_t *dir;
+    apr_finfo_t entry;
+    apr_status_t rc;
+    svn_boolean_t found_sibling = FALSE, found_destination = FALSE, found_source = FALSE;
+    SVN_ERR(filees_plain_node(parent, APR_DIR, FALSE, pool));
+    rc = apr_dir_open(&dir, parent, pool);
+    if (rc) return svn_error_wrap_apr(rc, "case conflict parent");
+    while (!(rc = apr_dir_read(&entry, APR_FINFO_NAME, dir))) {
+        found_source |= !strcmp(entry.name, source);
+        found_sibling |= !strcmp(entry.name, sibling);
+        found_destination |= !strcmp(entry.name, destination);
+    }
+    apr_dir_close(dir);
+    if (!APR_STATUS_IS_ENOENT(rc) || found_source || !found_sibling || found_destination == inspect)
+        return filees_refuse("case conflict physical filename set changed");
+    return SVN_NO_ERROR;
+}
+
+/* Only after a coordinator has verified the remote move and applied that
+ * exact revision. The helper validates local evidence under an SVN lock;
+ * destination BASE alone is NOT independent proof of the remote receipt. */
+static svn_error_t *case_reconcile_locked(const char *wc, const char *url, const char *uuid,
+    svn_revnum_t *origin, svn_revnum_t revision, svn_boolean_t inspect, const char *src, const char *peer,
+    const char *dst, svn_client_ctx_t *ctx, svn_wc_adm_access_t *adm, apr_pool_t *pool)
+{
+    const char *source = svn_dirent_join(wc, src, pool), *sibling = svn_dirent_join(wc, peer, pool);
+    const char *destination = svn_dirent_join(wc, dst, pool);
+    const char *parent = svn_dirent_dirname(source, pool);
+    const char *source_url = svn_path_url_add_component2(url, src, pool);
+    const char *base = svn_dirent_basename(source, pool), *other = svn_dirent_basename(sibling, pool);
+    const char *new_name = svn_dirent_basename(destination, pool);
+    const WCHAR *a = case_wide(base, pool), *b = case_wide(other, pool), *d = case_wide(new_name, pool);
+    int distinct = a && d ? CompareStringOrdinal(a, -1, d, -1, TRUE) : 0;
+    const svn_client_info2_t *info;
+    svn_client_status_t *status;
+    svn_client_conflict_t *conflict;
+    svn_boolean_t text, tree;
+    apr_array_header_t *props;
+    const char *root_url, *root_uuid, *incoming;
+    svn_revnum_t incoming_rev;
+    svn_node_kind_t incoming_kind;
+    svn_wc_adm_access_t *parent_adm;
+    BY_HANDLE_FILE_INFORMATION src_id, peer_id, dst_id;
+    if (!a || !b || !d || !strcmp(base, other) ||
+        strcmp(parent, svn_dirent_dirname(sibling, pool)) ||
+        strcmp(parent, svn_dirent_dirname(destination, pool)) ||
+        CompareStringOrdinal(a, -1, b, -1, TRUE) != CSTR_EQUAL ||
+        (distinct != CSTR_LESS_THAN && distinct != CSTR_GREATER_THAN))
+        return filees_refuse("case conflict requires two spellings and a distinct sibling destination");
+    SVN_ERR(case_exact_info(&info, wc, wc, url, uuid, ctx, pool));
+    if (info->kind != svn_node_dir || info->rev != revision ||
+        info->wc_info->schedule != svn_wc_schedule_normal)
+        return filees_refuse("case conflict WC is not at the receipted revision");
+    SVN_ERR(case_actual_names(parent, base, other, new_name, inspect, pool));
+    SVN_ERR(case_file_id(&src_id, source, pool));
+    SVN_ERR(case_file_id(&peer_id, sibling, pool));
+    if (!case_same_file(&src_id, &peer_id))
+        return filees_refuse("case conflict physical identities changed");
+    SVN_ERR(case_exact_info(&info, wc, sibling, svn_path_url_add_component2(url, peer, pool), uuid, ctx, pool));
+    if (info->kind != svn_node_file || info->rev != revision ||
+        info->wc_info->schedule != svn_wc_schedule_normal)
+        return filees_refuse("case conflict sibling is not a retained versioned file");
+    SVN_ERR(read_status(&status, sibling, ctx, pool));
+    if (!status->versioned || status->conflicted || status->switched || status->file_external ||
+        (status->node_status != svn_wc_status_normal && status->node_status != svn_wc_status_modified))
+        return filees_refuse("case conflict sibling has unrelated local metadata");
+    if (inspect) {
+        SVN_ERR(filees_plain_node(destination, APR_REG, TRUE, pool));
+        SVN_ERR(read_status(&status, destination, ctx, pool));
+        if (status->versioned || status->conflicted ||
+            (status->node_status != svn_wc_status_none && status->node_status != svn_wc_status_unversioned))
+            return filees_refuse("case conflict destination already has local metadata");
+    } else {
+        SVN_ERR(case_file_id(&dst_id, destination, pool));
+        if (case_same_file(&peer_id, &dst_id))
+            return filees_refuse("case conflict destination aliases the sibling");
+        SVN_ERR(case_exact_info(&info, wc, destination, svn_path_url_add_component2(url, dst, pool), uuid, ctx, pool));
+        if (info->kind != svn_node_file || info->rev != revision ||
+            info->wc_info->schedule != svn_wc_schedule_normal)
+            return filees_refuse("case conflict destination is not a received file");
+        SVN_ERR(read_status(&status, destination, ctx, pool));
+        if (!status->versioned || status->conflicted || status->switched || status->file_external ||
+            status->node_status != svn_wc_status_normal)
+            return filees_refuse("case conflict destination was independently changed");
+    }
+    SVN_ERR(read_status(&status, source, ctx, pool));
+    if (!inspect && !status->versioned && !status->conflicted &&
+        (status->node_status == svn_wc_status_none || status->node_status == svn_wc_status_unversioned))
+        return SVN_NO_ERROR; /* already applied after a lost local ACK */
+    if (!status->versioned || !status->conflicted || status->switched || status->file_external ||
+        status->node_status != svn_wc_status_deleted)
+        return filees_refuse("case conflict source is not the exact shadow node");
+    SVN_ERR(case_exact_info(&info, wc, source, source_url, uuid, ctx, pool));
+    if (info->kind != svn_node_file || info->rev < 1 ||
+        info->wc_info->schedule != svn_wc_schedule_delete)
+        return filees_refuse("case conflict source metadata changed");
+    SVN_ERR(svn_client_conflict_get(&conflict, source, ctx, pool, pool));
+    SVN_ERR(svn_client_conflict_get_conflicted(&text, &props, &tree, conflict, pool, pool));
+    if (!tree || text || (props && props->nelts) ||
+        svn_client_conflict_get_operation(conflict) != svn_wc_operation_update ||
+        svn_client_conflict_get_incoming_change(conflict) != svn_wc_conflict_action_add ||
+        svn_client_conflict_get_local_change(conflict) != svn_wc_conflict_reason_unversioned)
+        return filees_refuse("not an incoming file add against a case alias");
+    SVN_ERR(svn_client_conflict_get_repos_info(&root_url, &root_uuid, conflict, pool, pool));
+    SVN_ERR(svn_client_conflict_get_incoming_new_repos_location(&incoming, &incoming_rev, &incoming_kind,
+        conflict, pool, pool));
+    if (!root_url || !root_uuid || strcmp(root_uuid, uuid) || !incoming ||
+        incoming_rev != info->rev || incoming_kind != svn_node_file ||
+        strcmp(svn_path_url_add_component2(root_url, incoming, pool), source_url))
+        return filees_refuse("case conflict original path or revision changed");
+    if (inspect) {
+        if (incoming_rev > revision)
+            return filees_refuse("case conflict revision is newer than the working copy");
+        *origin = incoming_rev;
+        return SVN_NO_ERROR;
+    }
+    if (incoming_rev != *origin)
+        return filees_refuse("case conflict original revision differs from the plan");
+    SVN_ERR(svn_wc_adm_retrieve(&parent_adm, adm, parent, pool));
+    /* No working-file destruction, plain resolve, revert, or server calls. */
+    SVN_ERR(svn_wc_remove_from_revision_control(parent_adm, base, FALSE, TRUE,
+        ctx->cancel_func, ctx->cancel_baton, pool));
+    SVN_ERR(read_status(&status, source, ctx, pool));
+    if (status->versioned || status->conflicted ||
+        (status->node_status != svn_wc_status_none && status->node_status != svn_wc_status_unversioned))
+        return filees_refuse("case conflict old metadata is still present");
+    return SVN_NO_ERROR;
+}
+
+svn_error_t *filees_reconcile_case_shadow(const char *wc_arg, svn_boolean_t live,
+    const char *url, const char *uuid, svn_revnum_t *origin, svn_revnum_t revision,
+    svn_boolean_t inspect,
+    const char *src, const char *peer, const char *dst, apr_pool_t *pool)
+{
+    const char *wc;
+    svn_client_ctx_t *ctx;
+    svn_wc_adm_access_t *adm;
+    svn_error_t *err;
+    apr_pool_t *scratch;
+    if (!filees_safe_relative(src) || !filees_safe_relative(peer) || !filees_safe_relative(dst) ||
+        revision < 1 || !origin || (inspect ? *origin != 0 : (*origin < 1 || *origin >= revision)) ||
+        !url || !*url || !uuid || !*uuid)
+        return filees_refuse("invalid case conflict receipt binding");
+    SVN_ERR(filees_require_wc(&wc, &ctx, wc_arg, live, pool));
+    SVN_ERR(filees_writer_guard(wc, pool));
+    SVN_ERR(svn_wc_adm_open3(&adm, NULL, wc, TRUE, -1, NULL, NULL, pool));
+    scratch = svn_pool_create(pool);
+    err = case_reconcile_locked(wc, url, uuid, origin, revision, inspect, src, peer, dst, ctx, adm, scratch);
+    apr_pool_destroy(scratch);
+    return svn_error_compose_create(err, svn_wc_adm_close2(adm, pool));
+}
 #endif
 
 /* The caller has an owned SVN write lock while every metadata check and the

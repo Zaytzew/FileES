@@ -33,10 +33,13 @@ func HasPendingLocalMutation(wc string) bool {
 
 // Existing receipted local transactions precede replay of SVN's work queue.
 func HasPendingLocalTransaction(wc string) bool {
-	return HasPendingFileRelease(wc) || HasPendingRemoteTree(wc) || HasPendingRemoteFileDelete(wc)
+	return HasPendingFileRelease(wc) || HasPendingRemoteTree(wc) || HasPendingRemoteFileDelete(wc) || HasPendingCaseRename(wc)
 }
 
 func LocalMutationPendingError(wc string) error {
+	if HasPendingCaseRename(wc) {
+		return errCaseRenamePending
+	}
 	if HasPendingRemoteFileDelete(wc) {
 		return ErrRemoteFileDeletePending
 	}
@@ -50,7 +53,7 @@ func LocalMutationPendingError(wc string) error {
 }
 
 func IsLocalMutationPending(err error) bool {
-	return errors.Is(err, ErrWorkingCopyRecoveryPending) || errors.Is(err, ErrFileReleasePending) || errors.Is(err, ErrRemoteTreePending) || errors.Is(err, ErrRemoteFileDeletePending)
+	return errors.Is(err, ErrWorkingCopyRecoveryPending) || errors.Is(err, ErrFileReleasePending) || errors.Is(err, ErrRemoteTreePending) || errors.Is(err, ErrRemoteFileDeletePending) || errors.Is(err, errCaseRenamePending)
 }
 
 // Internal only. The callback must hold the scanner/local-object guards, prove
@@ -79,7 +82,7 @@ func (s *Service) WithRemoteTreeMutation(ctx context.Context, wc string, recover
 	if s.wc != wc || s.Cli == nil || s.commitWriterBlocked || HasUnresolvedCommit(wc) {
 		return ErrLocalStatusBusy
 	}
-	if HasPendingRemoteFileDelete(wc) || HasPendingFileRelease(wc) || HasPendingRemoteTree(wc) != recovery {
+	if HasPendingCaseRename(wc) || HasPendingRemoteFileDelete(wc) || HasPendingFileRelease(wc) || HasPendingRemoteTree(wc) != recovery {
 		return LocalMutationPendingError(wc)
 	}
 	if !recovery {
@@ -118,7 +121,7 @@ func (s *Service) WithRemoteFileDeleteMutation(ctx context.Context, wc string, r
 	if s.wc != wc || s.Cli == nil || s.commitWriterBlocked || HasUnresolvedCommit(wc) {
 		return ErrLocalStatusBusy
 	}
-	if HasPendingFileRelease(wc) || HasPendingRemoteTree(wc) {
+	if HasPendingCaseRename(wc) || HasPendingFileRelease(wc) || HasPendingRemoteTree(wc) {
 		return LocalMutationPendingError(wc)
 	}
 	if HasPendingRemoteFileDelete(wc) != recovery {

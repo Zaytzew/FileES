@@ -196,6 +196,7 @@ type RepoProjection struct {
 	LastCommitAt             string                              `json:"last_commit_at,omitempty"`
 	CanFoldInactive          bool                                `json:"can_fold_inactive"`
 	Conflicts                int                                 `json:"conflicts"`
+	CaseRenamePending        bool                                `json:"case_rename_pending,omitempty"`
 	UnportableNames          []UnportableNameProjection          `json:"unportable_names,omitempty"`
 	CurrentOperation         string                              `json:"current_operation,omitempty"`
 	ChangeStorm              *contract.ChangeStormStatus         `json:"change_storm,omitempty"`
@@ -882,7 +883,7 @@ func translateAction(vm guiapp.ViewModel, request ActionRequest) (tray.Intent, b
 	case string(tray.IntentReviewConflicts):
 		repo, ok := projectedRepo(vm, request.RepoID)
 		allowed := ok && repo.ServerID == request.ServerID && repo.Purpose == "" && repo.Attached &&
-			!repo.ServerDeleted && repo.Conflicts > 0 && (repo.Access == "r" || repo.Access == "rw") &&
+			!repo.ServerDeleted && (repo.Conflicts > 0 || repo.CaseRenamePending) && (repo.Access == "r" || repo.Access == "rw") &&
 			vm.Connected && !vm.Stale && vm.CanReviewConflicts()
 		return tray.Intent{Kind: tray.IntentReviewConflicts, ServerID: repo.ServerID, RepoID: repo.ID}, allowed
 	case string(tray.IntentResolveIntents), string(tray.IntentResolveCommitRecovery):
@@ -1215,7 +1216,7 @@ func projectViewModelAt(vm guiapp.ViewModel, now time.Time, texts journal.Texts)
 			LocalRevision: repo.LocalRev, HeadRevision: repo.HeadRev,
 			WorkingCopyBytes: repo.WorkingCopyBytes, WorkingCopySizeKnown: repo.WorkingCopySizeKnown,
 			PendingFiles: repo.Pending.Added + repo.Pending.Modified + repo.Pending.Deleted + repo.Pending.Renamed + repo.Pending.RenameUncertain,
-			PendingBytes: repo.Pending.TotalBytes, Conflicts: repo.Conflicts,
+			PendingBytes: repo.Pending.TotalBytes, Conflicts: repo.Conflicts, CaseRenamePending: repo.CaseRenamePending,
 			PublishFilesDone: publishField(repo.PublishProgress, "files_done"), PublishFilesTotal: publishField(repo.PublishProgress, "files_total"),
 			ReconcileProgress:   currentReconcileProgress(repo.ReconcileProgress, vm.Connected && !vm.Stale),
 			WorkingCopyRecovery: currentWorkingCopyRecovery(repo.WorkingCopyRecovery, vm.Connected && !vm.Stale),

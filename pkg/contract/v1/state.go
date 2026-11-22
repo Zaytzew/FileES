@@ -96,6 +96,7 @@ type RepoStatus struct {
 	WorkingCopySizeKnown bool         `json:"working_copy_size_known,omitempty"`
 	Pending              PendingStats `json:"pending"`
 	Conflicts            int          `json:"conflicts"`
+	CaseRenamePending    bool         `json:"case_rename_pending,omitempty"`
 	// UnportableNames lists objects FileES declines to take under control
 	// because their names cannot exist unchanged on every platform this
 	// repository is used from. It is derived from the working copy on each

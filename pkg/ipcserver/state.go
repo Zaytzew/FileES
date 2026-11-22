@@ -97,6 +97,7 @@ type RepoState struct {
 	intentPlanFn             func(context.Context) (*contract.IntentPlan, error)
 	intentApplyFn            func(context.Context, string, string) (*contract.IntentApplyResult, error)
 	conflictReviewFn         func(context.Context) (*contract.ConflictReview, error)
+	caseRenameFn             func(context.Context, contract.CaseRenameRequest, func() bool) (*contract.CaseRenameResult, error)
 	commitRecoveryRequiredFn func() bool
 	commitRecoveryPlanFn     func(context.Context) (*contract.CommitRecoveryPlan, error)
 	commitRecoveryApplyFn    func(context.Context, string, string) (*contract.CommitRecoveryApplyResult, error)
@@ -798,6 +799,7 @@ func (rs *RepoState) Snapshot() contract.RepoStatus {
 	parentRepoID := rs.parentRepoID
 	headRev := rs.headRev
 	conflicts := rs.conflicts
+	caseRenameSupported := rs.caseRenameFn != nil
 	unportable := append([]contract.UnportableName(nil), rs.unportable...)
 	lastSync := rs.lastSyncAt
 	cycle := rs.cycle
@@ -897,6 +899,7 @@ func (rs *RepoState) Snapshot() contract.RepoStatus {
 		WorkingCopySizeKnown:   workingCopySizeKnown,
 		Pending:                pending,
 		Conflicts:              conflicts,
+		CaseRenamePending:      attached && caseRenameSupported && commit.HasPendingCaseRename(wc),
 		UnportableNames:        unportable,
 		CurrentOperation:       currentOp,
 		Cycle:                  cycle,

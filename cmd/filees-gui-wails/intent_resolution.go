@@ -58,11 +58,21 @@ func (a intentResolverAdapter) ReviewConflicts(ctx context.Context, repoID strin
 	if reply == nil || reply.RepoID != repoID || reply.Total < len(reply.Conflicts) || len(reply.Conflicts) > 16 {
 		return actions.ConflictReview{}, errors.New("invalid conflict review")
 	}
-	result := actions.ConflictReview{Total: reply.Total}
+	result := actions.ConflictReview{Total: reply.Total, CaseRenameAvailable: reply.CaseRenameAvailable, CaseRenamePending: reply.CaseRenamePending}
 	for _, row := range reply.Conflicts {
 		result.Rows = append(result.Rows, actions.ConflictReviewRow{Path: row.Path, Kind: row.Kind, CaseSibling: row.CaseSibling})
 	}
 	return result, nil
+}
+
+func (a intentResolverAdapter) CaseRename(ctx context.Context, repoID string, req contract.CaseRenameRequest) (*contract.CaseRenameResult, error) {
+	c, ok := a.client.(interface {
+		RepoCaseRename(context.Context, string, contract.CaseRenameRequest) (*contract.CaseRenameResult, error)
+	})
+	if !ok {
+		return nil, errors.ErrUnsupported
+	}
+	return c.RepoCaseRename(ctx, repoID, req)
 }
 
 func (a intentResolverAdapter) PlanIntents(ctx context.Context, repoID string) (*actions.IntentResolutionPlan, error) {

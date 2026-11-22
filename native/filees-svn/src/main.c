@@ -19,6 +19,9 @@
 #endif
 
 static const char *const k_verbs[] = {
+#ifdef _WIN32
+    "reconcile-case-shadow",
+#endif
     "record-move", "unschedule-move", "unschedule-add", "reconcile-empty-incoming-delete", "checkout", "update", "commit", "lock", "unlock", "cat",
     "log", "status", "info", "add", "delete", "propget", "propset",
     "propdel", "cleanup", "revert", "resolve", "recover-commit", "writer-release", "writer-inspect", "list",
@@ -43,6 +46,9 @@ static void print_ok_version(void)
     printf(",\"local_file_delete_metadata_bound_v1\"");
     printf(",\"unschedule_plain_add_v1\"");
     printf(",\"reconcile_empty_incoming_delete_v1\"");
+#ifdef _WIN32
+    printf(",\"reconcile_case_shadow_v1\"");
+#endif
     printf(",\"sparse_adopt_batch_v1\"");
     printf(",\"pull_pause_v1\"");
     printf(",\"unlock_token_receipt_v1\"");
@@ -597,6 +603,31 @@ static svn_error_t *run_verb(int argc, const char **argv, apr_pool_t *pool)
     }
 
     if (!strcmp(verb, "commit")) return run_commit(argc, argv, pool);
+#ifdef _WIN32
+    if (!strcmp(verb, "reconcile-case-shadow")) {
+        svn_revnum_t origin, received;
+        svn_boolean_t inspect_shadow;
+        const char *end;
+        char number[32];
+        if (argc != 16 || (strcmp(argv[2], "--wc") && strcmp(argv[2], "--disposable-wc")) ||
+            strcmp(argv[4], "--url") || strcmp(argv[6], "--uuid") ||
+            strcmp(argv[8], "--origin") || strcmp(argv[10], "--revision") || strcmp(argv[12], "--"))
+            return filees_refuse("case conflict requires WC, URL, UUID, origin, revision and three relative paths");
+        SVN_ERR(svn_revnum_parse(&origin, argv[9], &end));
+        apr_snprintf(number, sizeof number, "%ld", (long)origin);
+        if (*end || strcmp(number, argv[9])) return filees_refuse("invalid case conflict origin");
+        SVN_ERR(svn_revnum_parse(&received, argv[11], &end));
+        apr_snprintf(number, sizeof number, "%ld", (long)received);
+        if (*end || strcmp(number, argv[11])) return filees_refuse("invalid case conflict revision");
+        /* Origin zero requests inspection; it cannot remove anything. */
+        inspect_shadow = origin == 0;
+        SVN_ERR(filees_reconcile_case_shadow(argv[3], !strcmp(argv[2], "--wc"),
+            argv[5], argv[7], &origin, received, inspect_shadow, argv[13], argv[14], argv[15], pool));
+        printf("{\"schema\":\"" FILEES_SVN_SCHEMA "\",\"ok\":true,\"state\":\"%s\",\"origin\":%ld}\n",
+            inspect_shadow ? "inspected" : "reconciled", (long)origin);
+        return SVN_NO_ERROR;
+    }
+#endif
     if (!strcmp(verb, "reconcile-empty-incoming-delete")) {
         svn_revnum_t revision;
         const char *end;

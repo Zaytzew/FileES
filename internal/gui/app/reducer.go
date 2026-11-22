@@ -312,6 +312,7 @@ func (s appState) viewModel() ViewModel {
 			WorkingCopyRecovery:    snap.WorkingCopyRecovery,
 			CommitRecoveryRequired: snap.CommitRecoveryRequired,
 			Conflicts:              snap.Conflicts,
+			CaseRenamePending:      snap.CaseRenamePending,
 			UnportableNames:        snap.UnportableNames,
 			LastSyncAt:             snap.LastSyncAt,
 			LastCommitAt:           snap.LastCommitAt,

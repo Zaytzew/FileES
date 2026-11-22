@@ -449,6 +449,7 @@ type Config struct {
 	RepositoryDetacher   RepositoryDetacher
 	RepositoryRepairer   RepositoryLifecycleRepairer
 	IntentResolver       IntentResolver
+	ConflictReviewer     ConflictReviewer
 	RepositoryDumpLoader RepositoryDumpLoader
 	ServerDetacher       ServerDetacher
 	RealmRemover         RealmRemover
@@ -601,6 +602,8 @@ func (c *Controller) dispatch(ctx context.Context, intent tray.Intent) {
 		c.startServerInfo(ctx, intent.ServerID)
 	case tray.IntentResolveIntents:
 		c.startResolveIntents(ctx, intent.ServerID, intent.RepoID)
+	case tray.IntentReviewConflicts:
+		c.startConflictReview(ctx, intent.ServerID, intent.RepoID)
 	case tray.IntentResolveCommitRecovery:
 		c.startResolveCommitRecovery(ctx, intent.ServerID, intent.RepoID)
 	case tray.IntentSettings:

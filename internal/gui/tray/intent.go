@@ -19,6 +19,7 @@ const (
 	IntentServerInfo            IntentKind = "server_info"
 	IntentSettings              IntentKind = "settings"
 	IntentResolveIntents        IntentKind = "resolve_intents"
+	IntentReviewConflicts       IntentKind = "review_conflicts"
 	IntentResolveCommitRecovery IntentKind = "resolve_commit_recovery"
 	IntentRecoveries            IntentKind = "recoveries"
 	IntentDownloadRecovery      IntentKind = "download_recovery"

@@ -44,6 +44,27 @@ func (a intentResolverAdapter) ApplyCommitRecovery(ctx context.Context, repoID, 
 
 type intentResolverAdapter struct{ client intentResolutionClient }
 
+func (a intentResolverAdapter) ReviewConflicts(ctx context.Context, repoID string) (actions.ConflictReview, error) {
+	reader, ok := a.client.(interface {
+		RepoConflictReview(context.Context, string) (*contract.ConflictReview, error)
+	})
+	if !ok {
+		return actions.ConflictReview{}, errors.ErrUnsupported
+	}
+	reply, err := reader.RepoConflictReview(ctx, repoID)
+	if err != nil {
+		return actions.ConflictReview{}, err
+	}
+	if reply == nil || reply.RepoID != repoID || reply.Total < len(reply.Conflicts) || len(reply.Conflicts) > 16 {
+		return actions.ConflictReview{}, errors.New("invalid conflict review")
+	}
+	result := actions.ConflictReview{Total: reply.Total}
+	for _, row := range reply.Conflicts {
+		result.Rows = append(result.Rows, actions.ConflictReviewRow{Path: row.Path, Kind: row.Kind, CaseSibling: row.CaseSibling})
+	}
+	return result, nil
+}
+
 func (a intentResolverAdapter) PlanIntents(ctx context.Context, repoID string) (*actions.IntentResolutionPlan, error) {
 	plan, err := a.client.RepoIntentPlan(ctx, repoID)
 	if err != nil {

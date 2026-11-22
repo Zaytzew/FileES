@@ -127,13 +127,15 @@ type Service struct {
 	OnConnectivity func(string)
 	// Status callbacks keep the public daemon snapshot current without exposing
 	// commit internals to the IPC package.
-	OnHeadRevision     func(int64)
-	OnHeadObservation  func(int64) // successful remote read, not a local display fallback
-	OnLastSync         func(time.Time)
-	OnConflicts        func(int)
-	OnUnportableNames  func([]UnportableName)
-	OnCurrentOperation func(*string)
-	OnCycle            func(contract.CycleStatus)
+	OnHeadRevision    func(int64)
+	OnHeadObservation func(int64) // successful remote read, not a local display fallback
+	OnLastSync        func(time.Time)
+	OnConflicts       func(int)
+	// An update without new conflicts may still have skipped an old one.
+	unresolvedConflicts atomic.Int64
+	OnUnportableNames   func([]UnportableName)
+	OnCurrentOperation  func(*string)
+	OnCycle             func(contract.CycleStatus)
 	// OnPublishProgress reports the publication running now (nil when it
 	// ends); see publish_progress.go.
 	OnPublishProgress     func(*contract.PublishProgress)

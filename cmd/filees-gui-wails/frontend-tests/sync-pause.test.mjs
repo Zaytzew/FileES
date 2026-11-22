@@ -44,7 +44,9 @@ test("folder row switches pause/resume and distinguishes draining from paused", 
   repoAction:(kind,label)=>`<button data-action="${kind}">${label}</button>`,repoIcons:{},
   reconcileProgressLine:()=>"",queuedChangesLine:()=>"",queuePreparing:()=>false,
   repoProblemLine:()=>"",repoSection:()=>"owned",readRepoView:()=>({}),drawerPicker:()=>"",renderUnportable:()=>""};
- runInNewContext(render,ctx);
+ const review=source.slice(source.indexOf("function canReviewConflicts("),source.indexOf("function renderJournal("));
+ ctx.currentSnapshot=null;
+ runInNewContext(review+"\n"+render,ctx);
  const repo={id:"a",can_pause:true,attached:true,display_state:"active",connectivity:"online"};
  assert.match(ctx.renderRepo(repo),/data-action="pause_repository"/);
  let html=ctx.renderRepo({...repo,sync_pause:{paused:true,draining:true}});

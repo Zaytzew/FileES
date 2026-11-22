@@ -36,6 +36,7 @@ func configureActions(service *GUIService, locker actions.LockUnlocker, reservat
 	intents := make(chan tray.Intent, 32)
 	shortcut, _ := repositoryRelocator.(actions.ExplorerShortcutManager)
 	converter, _ := repositoryRelocator.(actions.RepositoryConverter)
+	conflicts, _ := intentsResolver.(actions.ConflictReviewer)
 	service.attachActions(intents)
 	return actions.New(actions.Config{
 		Text:                 service.localizeText,
@@ -50,6 +51,7 @@ func configureActions(service *GUIService, locker actions.LockUnlocker, reservat
 		Prompter:             prompter,
 		Progress:             service.progressPresenter(),
 		IntentResolver:       intentsResolver,
+		ConflictReviewer:     conflicts,
 		Notifier:             actionNotifier{service: service},
 		Updater:              updater,
 		Activator:            activator,

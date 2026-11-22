@@ -19,3 +19,12 @@ func TestCaseCollisionPublicationNativeSVN(t *testing.T) {
 	testCaseCollisionPublication(t, client.New(client.Options{NativeSVNPath: helper,
 		SvnPath: filepath.Join(t.TempDir(), "absent-cli"), Timeout: 10 * time.Second}))
 }
+
+func TestReviewCaseFoldedStandingConflictNativeSVN(t *testing.T) {
+	helper := os.Getenv("FILEES_SVN_PROBE")
+	if helper == "" {
+		t.Fatal("FILEES_SVN_PROBE required")
+	}
+	testReviewCaseFoldedStandingConflict(t, client.New(client.Options{NativeSVNPath: helper,
+		SvnPath: filepath.Join(t.TempDir(), "absent-cli"), Timeout: 10 * time.Second}))
+}

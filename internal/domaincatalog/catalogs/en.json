@@ -4,6 +4,7 @@
   "name": "English",
   "dictionary_version": "1",
   "messages": {
+    "sync.conflict_review_unavailable": "Could not read the current working copy conflicts",
     "head.anchor_busy": "FileES is completing another local operation. The virtual folder has not been created yet; waiting is safe.",
     "head.anchor_wait_timeout": "The wait ended without confirmation that virtual folder creation started. Check the folder status and try again.",
     "head.release_queue_full": "The space-release queue is full. Check earlier outcomes and try again later.",

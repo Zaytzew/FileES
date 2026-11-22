@@ -258,6 +258,7 @@ var AllCapabilities = []string{
 	CapShoutDraft,
 	CapRepoCommitRecovery,
 	CapRepoIntentResolution,
+	CapRepoConflictReview,
 	CapNoticeList,
 	CapNoticeAck,
 	CapMessagesCatalog,

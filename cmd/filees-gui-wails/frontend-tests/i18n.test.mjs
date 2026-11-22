@@ -357,10 +357,11 @@ test("main repository row retains capabilities, identity and raw diagnostics acr
   };
   let locale = "en";
   const escapeHTML = value => String(value ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll('"', "&quot;");
-  const render = runInNewContext(`${extract("repoAction")}\n${extract("repoProblemLine")}\n${extract("renderRepo")}\n${extract("serverHealthPresentation")}\n({renderRepo,serverHealthPresentation})`, {
+  const render = runInNewContext(["repoAction", "repoProblemLine", "renderRepo", "serverHealthPresentation", "canReviewConflicts", "conflictReviewAction"].map(extract).join("\n") + "\n({renderRepo,serverHealthPresentation})", {
     retainedRecovery, queuePreparing, queuedChangesLine, anchorRuntimeMarkup, dateTime:String, t: (key, args) => translate(catalogues, locale, key, args), escapeHTML,
     repoSection: () => "active", readRepoView: () => ({}), drawerPicker: () => "",
     repoIcons: {}, localizedStates: new Set(["active"]), bytes: String, renderUnportable: () => "", importProgressLine, reconcileProgressLine,
+    currentSnapshot: {connected:true, capabilities:["repo.conflicts.review.v1"]},
   });
   const repo = { id: 'id"<raw>', display_name: "Projekt <DWG>", local_path: "E:/Żółć", display_state: "active", can_lock: true };
   for (locale of ["pl", "en"]) {
@@ -373,6 +374,9 @@ test("main repository row retains capabilities, identity and raw diagnostics acr
     const decisions = render.renderRepo({...repo, intent_resolution_required:true, commit_recovery_required:true});
     assert.ok(decisions.includes('data-action="resolve_intents"'));
     assert.ok(decisions.includes('data-action="resolve_commit_recovery"'));
+    const conflicts = render.renderRepo({...repo, attached: true, access: "rw", conflicts: 1});
+    assert.ok(conflicts.includes('data-action="review_conflicts"'));
+    assert.ok(conflicts.includes(catalogues[locale]["conflictReview.action"]));
     assert.ok(render.renderRepo({...repo, server_deleted: true, cleanup_error: "Błąd <raw>"}).includes("Błąd &lt;raw>"));
     // A12: a stalled deletion resumes from its row; a live row keeps the retry
     // in its folder window.

@@ -4,6 +4,7 @@
   "name": "Français",
   "dictionary_version": "1",
   "messages": {
+    "sync.conflict_review_unavailable": "Impossible de lire les conflits actuels de la copie de travail",
     "head.anchor_busy": "FileES termine une autre opération locale. Le dossier virtuel n’a pas encore été créé ; l’attente est sûre.",
     "head.anchor_wait_timeout": "L’attente s’est terminée sans confirmation du début de création du dossier virtuel. Vérifiez son état et réessayez.",
     "head.release_queue_full": "La file de libération d’espace est pleine. Vérifiez les résultats précédents et réessayez plus tard.",

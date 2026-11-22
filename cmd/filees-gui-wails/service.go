@@ -879,6 +879,12 @@ func translateAction(vm guiapp.ViewModel, request ActionRequest) (tray.Intent, b
 		}
 		repo, ok := projectedRepo(vm, request.RepoID)
 		return intent, ok && repo.ServerID == request.ServerID
+	case string(tray.IntentReviewConflicts):
+		repo, ok := projectedRepo(vm, request.RepoID)
+		allowed := ok && repo.ServerID == request.ServerID && repo.Purpose == "" && repo.Attached &&
+			!repo.ServerDeleted && repo.Conflicts > 0 && (repo.Access == "r" || repo.Access == "rw") &&
+			vm.Connected && !vm.Stale && vm.CanReviewConflicts()
+		return tray.Intent{Kind: tray.IntentReviewConflicts, ServerID: repo.ServerID, RepoID: repo.ID}, allowed
 	case string(tray.IntentResolveIntents), string(tray.IntentResolveCommitRecovery):
 		repo, ok := projectedRepo(vm, request.RepoID)
 		allowed := ok && repo.ServerID == request.ServerID && repo.Purpose == "" && repo.Attached && !repo.ServerDeleted && repo.Access == "rw" && vm.Connected && !vm.Stale

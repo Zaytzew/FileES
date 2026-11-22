@@ -96,6 +96,7 @@ type RepoState struct {
 	sparse                   bool
 	intentPlanFn             func(context.Context) (*contract.IntentPlan, error)
 	intentApplyFn            func(context.Context, string, string) (*contract.IntentApplyResult, error)
+	conflictReviewFn         func(context.Context) (*contract.ConflictReview, error)
 	commitRecoveryRequiredFn func() bool
 	commitRecoveryPlanFn     func(context.Context) (*contract.CommitRecoveryPlan, error)
 	commitRecoveryApplyFn    func(context.Context, string, string) (*contract.CommitRecoveryApplyResult, error)

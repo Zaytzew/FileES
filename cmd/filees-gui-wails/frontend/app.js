@@ -702,6 +702,7 @@ function renderRepo(repo) {
     <div class="repo-tools">${settings}${actions}</div>
     <div class="repo-meta repo-size"><small>${escapeHTML(t("repo.size"))}</small><span>${escapeHTML(size)}</span></div>
     ${renderUnportable(repo)}
+    ${canReviewConflicts(currentSnapshot, repo) ? conflictReviewAction(repo) : ""}
     ${retainedRecovery(repo, t, escapeHTML, repo.access === "rw" && (currentSnapshot.capabilities || []).includes("repo.recovery_preserve"))}
     ${repo.intent_resolution_required ? `<div class="intent-folder-warning"><strong>${escapeHTML(t("intent.required"))}</strong><button type="button" data-action="resolve_intents">${escapeHTML(t("intent.resolve"))}</button></div>` : ""}
     ${recoveryRequired ? `<div class="intent-folder-warning"><div><strong>${escapeHTML(t("commitRecovery.required"))}</strong><p>${escapeHTML(t("commitRecovery.help"))}</p></div><button type="button" data-action="resolve_commit_recovery">${escapeHTML(t("commitRecovery.resolve"))}</button></div>` : ""}
@@ -1342,6 +1343,17 @@ function journalDetails(item) {
   return messages.length ? messages.map(message => t(message.key, message.args || {})).join(" ") : (item.details || "");
 }
 
+function canReviewConflicts(snapshot, repo) {
+  return Boolean(snapshot?.connected && !snapshot.stale && repo.attached && !repo.server_deleted && !repo.purpose &&
+    ["r", "rw"].includes(repo.access) && Number(repo.conflicts) > 0 &&
+    (snapshot.capabilities || []).includes("repo.conflicts.review.v1"));
+}
+
+function conflictReviewAction(repo, includeScope = false) {
+  const scope = includeScope ? ` data-repo-id="${escapeHTML(repo.id)}" data-server-id="${escapeHTML(repo.server_id)}"` : "";
+  return `<div class="intent-folder-warning"${scope}><strong>${escapeHTML(repo.display_name || repo.id)}</strong><button type="button" data-action="review_conflicts">${escapeHTML(t("conflictReview.action"))}</button></div>`;
+}
+
 function renderJournal(snapshot) {
   const entries = snapshot.journal || [];
   const root = $("#activity");
@@ -1355,11 +1367,12 @@ function renderJournal(snapshot) {
   }
 
   const full = $("#journal");
-  replaceHTMLIfChanged(full, entries.length ? entries.map((item) => `<article class="journal-row ${item.emphasized ? "is-error" : ""}">
+  const activeConflicts = (snapshot.repositories || []).filter(repo => canReviewConflicts(snapshot, repo)).map(repo => conflictReviewAction(repo, true)).join("");
+  replaceHTMLIfChanged(full, activeConflicts + (entries.length ? entries.map((item) => `<article class="journal-row ${item.emphasized ? "is-error" : ""}">
     <time>${escapeHTML(item.exact_time)}</time>
     <span class="journal-repo">${escapeHTML(item.repository || "FileES")}</span>
     <div class="journal-copy"><strong>${escapeHTML(journalSummary(item))}</strong>${journalDetails(item) ? `<p>${escapeHTML(journalDetails(item))}</p>` : ""}${item.diagnostics ? `<pre class="journal-diagnostics">${escapeHTML(item.diagnostics)}</pre>` : ""}</div>
-  </article>`).join("") : `<p class="muted">${escapeHTML(t("journal.noEntries"))}</p>`);
+  </article>`).join("") : `<p class="muted">${escapeHTML(t("journal.noEntries"))}</p>`));
 }
 
 // The countdown moves without a new snapshot; refresh only the server cards,
@@ -1795,6 +1808,10 @@ $("#repositories").addEventListener("keydown", (event) => {
 });
 $("#intent-alerts").addEventListener("click", (event) => {
   const button = event.target.closest("[data-action]");
+  if (button) triggerAction(button);
+});
+$("#journal").addEventListener("click", (event) => {
+  const button = event.target.closest('[data-action="review_conflicts"]');
   if (button) triggerAction(button);
 });
 $("#repositories").addEventListener("toggle", event => {

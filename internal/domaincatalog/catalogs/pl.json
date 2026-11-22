@@ -4,6 +4,7 @@
   "name": "Polski",
   "dictionary_version": "1",
   "messages": {
+    "sync.conflict_review_unavailable": "Nie można odczytać aktualnych konfliktów kopii roboczej",
     "head.anchor_busy": "FileES kończy inną operację lokalną. Punkt zaczepienia jeszcze nie został utworzony; oczekiwanie jest bezpieczne.",
     "head.anchor_wait_timeout": "Nie udało się potwierdzić rozpoczęcia tworzenia punktu w czasie oczekiwania. Sprawdź stan folderu i spróbuj ponownie.",
     "head.release_queue_full": "Kolejka zwolnień miejsca jest pełna. Sprawdź wyniki wcześniejszych działań i spróbuj później.",

@@ -584,6 +584,7 @@ func startReadWrite(ctx context.Context, runtimeRepo repoRuntime, svn client.Cli
 	})
 	runtimeRepo.state.SetNoticeFuncs(service.RecentNotices, service.AckNotice)
 	runtimeRepo.state.SetIntentFuncs(service.PlanIntents, service.ApplyIntents)
+	runtimeRepo.state.SetConflictReview(service.ReviewConflicts)
 	var canonicalPlan *canonicalRecoveryJob
 	if deps.canonicalRebuild != nil {
 		service.PlanCanonicalRecovery = func(ctx context.Context, transaction string, head int64) (*contract.CommitRecoveryPlan, error) {

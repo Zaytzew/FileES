@@ -61,21 +61,26 @@ func parseConflicts(out string) []string {
 // periodic updates so crash recovery cannot bypass the reconciliation policy.
 func (s *Service) ReconcileUpdateConflicts(ctx context.Context, wc, updateOutput string) {
 	conflicts := parseConflicts(updateOutput)
-	if len(conflicts) == 0 {
-		if s.OnConflicts != nil {
-			s.OnConflicts(0)
-		}
-		return
+	if len(conflicts) != 0 {
+		s.Logger.Warnf("update: %d conflict(s) detected — reconciling", len(conflicts))
 	}
-	s.Logger.Warnf("update: %d conflict(s) detected — reconciling", len(conflicts))
-	s.reconcile(ctx, wc, conflicts)
+	remaining := s.reconcile(ctx, wc, conflicts)
+	if prior := int(s.unresolvedConflicts.Load()); prior > 0 {
+		// A skipped conflict is not necessarily among the new notifications.
+		// Only a successful WC inventory can clear the old pending decision.
+		remaining = max(prior, remaining)
+		if rows, err := s.Cli.Status(ctx, wc, nil); err == nil {
+			remaining = len(workingCopyConflictPaths(rows))
+		}
+	}
+	s.publishConflictCount(remaining)
 }
 
 // reconcile saves local copies of conflicted files to !kolizje/ and resolves in favour of the
 // server (HEAD rules). Each conflict gets a .meta JSON file describing the saved copy.
-func (s *Service) reconcile(ctx context.Context, wc string, conflicted []string) {
+func (s *Service) reconcile(ctx context.Context, wc string, conflicted []string) int {
 	if len(conflicted) == 0 {
-		return
+		return 0
 	}
 
 	ts := time.Now().Format("2006.01.02@15.04")
@@ -97,6 +102,10 @@ func (s *Service) reconcile(ctx context.Context, wc string, conflicted []string)
 			continue
 		}
 		sourceRel := rel
+		if details[0].Type == "tree" && conflictCaseAlias(wc, rel) != "" {
+			s.Logger.Warnf("reconcile: %s is a case alias of a different file; leaving conflict for review", rel)
+			continue
+		}
 		if details[0].Type == "text" && details[0].Mine != "" {
 			sourceRel = details[0].Mine
 		}
@@ -152,8 +161,13 @@ func (s *Service) reconcile(ctx context.Context, wc string, conflicted []string)
 				resolved, kolizjeDir),
 		})
 	}
+	return len(conflicted) - resolved - identical
+}
+
+func (s *Service) publishConflictCount(count int) {
+	s.unresolvedConflicts.Store(int64(count))
 	if s.OnConflicts != nil {
-		s.OnConflicts(len(conflicted) - resolved - identical)
+		s.OnConflicts(count)
 	}
 }
 
@@ -169,21 +183,21 @@ func (s *Service) ReconcileStandingConflicts(ctx context.Context, wc string) {
 		s.Logger.Warnf("reconcile: status for standing conflicts: %v", err)
 		return
 	}
-	var conflicted []string
-	for _, entry := range entries {
-		if !entry.Conflicted {
+	all := workingCopyConflictPaths(entries)
+	var candidates []string
+	for _, rel := range all {
+		if !safeIntentPath(rel) {
 			continue
 		}
-		if info, err := os.Stat(filepath.Join(wc, entry.Path)); err != nil || !info.Mode().IsRegular() {
+		if info, err := os.Stat(filepath.Join(wc, filepath.FromSlash(rel))); err != nil || !info.Mode().IsRegular() {
 			continue // a directory or missing node is not ours to settle here
 		}
-		conflicted = append(conflicted, filepath.ToSlash(entry.Path))
+		candidates = append(candidates, rel)
 	}
-	if len(conflicted) == 0 {
-		return
+	if len(candidates) != 0 {
+		s.Logger.Warnf("reconcile: %d standing conflict candidate(s) — reconciling", len(candidates))
 	}
-	s.Logger.Warnf("reconcile: %d standing conflict(s) in the working copy — reconciling", len(conflicted))
-	s.reconcile(ctx, wc, conflicted)
+	s.publishConflictCount(len(all) - len(candidates) + s.reconcile(ctx, wc, candidates))
 }
 
 type pathReverter interface {

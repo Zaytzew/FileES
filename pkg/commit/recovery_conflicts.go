@@ -170,9 +170,7 @@ func (s *Service) applyRecoveryConflicts(ctx context.Context, plan *commitRecove
 	if len(after) != 0 {
 		return errors.New("SVN still reports conflicts; HOLD retained")
 	}
-	if s.OnConflicts != nil {
-		s.OnConflicts(0)
-	}
+	s.publishConflictCount(0)
 	return nil
 }
 

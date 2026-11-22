@@ -11,7 +11,9 @@ test("known copies never look remote during startup or server outage",()=>{
  const source=readFileSync(new URL("../frontend/app.js",import.meta.url),"utf8");
  const start=source.indexOf("function renderRepo("),end=source.indexOf("\nconst expandedIdleGroups",start);
  const ctx={retainedRecovery,queuePreparing,queuedChangesLine,reconcileProgressLine,t:key=>key,escapeHTML:String,bytes:String,localizedStates:new Set(["initializing","offline","active"]),repoAction:()=>"",repoIcons:{},repoProblemLine:()=>"",repoSection:()=>"active",readRepoView:()=>({}),drawerPicker:()=>"",renderUnportable:()=>"",dateTime:String};
- runInNewContext(source.slice(start,end),ctx);
+ const review=source.slice(source.indexOf("function canReviewConflicts("),source.indexOf("function renderJournal("));
+ ctx.currentSnapshot=null;
+ runInNewContext(review+"\n"+source.slice(start,end),ctx);
  const row={id:"repo",display_name:"Project",local_path:"/local/project",local_copy_presence:"present",local_copy_kind:"virtual",can_open:true};
  for(const state of ["initializing","unattached","offline"]){
   const html=ctx.renderRepo({...row,display_state:state,connectivity:"offline"});

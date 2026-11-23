@@ -26,6 +26,13 @@ import (
 
 const Schema = "filees.server-toolchain/v2"
 
+// GalleryFile admits one operator-selected realm in a preview build only.
+type GalleryFile struct {
+	Enabled bool   `json:"enabled"`
+	RealmID string `json:"realm_id"`
+	MaxCut  string `json:"max_cut"`
+}
+
 type File struct {
 	Schema               string               `json:"schema"`
 	DisplayName          string               `json:"display_name"`
@@ -42,6 +49,7 @@ type File struct {
 	Invitation           InvitationFile       `json:"invitation,omitempty"`
 	SMTP                 SMTPFile             `json:"smtp"`
 	PublicShares         PublicSharesFile     `json:"public_shares,omitempty"`
+	Gallery              *GalleryFile         `json:"gallery,omitempty"`
 	Upload               UploadFile           `json:"upload,omitempty"`
 	Mobile               MobileFile           `json:"mobile,omitempty"`
 	OperatorBranding     OperatorBrandingFile `json:"operator_branding,omitempty"`
@@ -331,6 +339,7 @@ type Config struct {
 	Repositories         RepositoryFile
 	Invitation           InvitationFile
 	PublicShares         PublicSharesFile
+	Gallery              *GalleryFile
 	PublicShareFrostKey  []byte
 	Upload               UploadFile
 	Mobile               MobileFile
@@ -580,6 +589,7 @@ func load(path string, secrets Secrets) (Config, error) {
 		WorkerPublicKeyFile: file.WorkerPublicKeyFile, WorkerPublicKey: workerPublicKey,
 		Invitation:   file.Invitation,
 		PublicShares: file.PublicShares, PublicShareFrostKey: publicShareFrostKey,
+		Gallery:          file.Gallery,
 		Upload:           file.Upload,
 		Mobile:           file.Mobile,
 		OperatorBranding: operatorBranding,

@@ -121,6 +121,10 @@ func RunClientWhaleSessionChild(args []string, stderr io.Writer) int {
 }
 
 func passSessionGate(nonce string) error {
+	return passSessionGateFD(nonce, 3)
+}
+
+func passSessionGateFD(nonce string, fd uintptr) error {
 	if len(nonce) != 64 {
 		return errors.New("invalid session nonce")
 	}
@@ -128,7 +132,7 @@ func passSessionGate(nonce string) error {
 	if err != nil || len(decoded) != 32 {
 		return errors.New("invalid session nonce")
 	}
-	gate := os.NewFile(uintptr(3), "filees-session-gate")
+	gate := os.NewFile(fd, "filees-session-gate")
 	if gate == nil {
 		return errors.New("session gate is unavailable")
 	}

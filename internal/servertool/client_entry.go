@@ -44,13 +44,20 @@ func repositoryLoadSpoolPaths(r serverconfig.RepositoryFile) []obsandbox.Path {
 // infrastructure error in the one-shot supervisor.
 type clientSessionSupervisor func(serverconfig.Config, string, *activation.Manager, *activation.SessionLease, io.Reader, io.Writer, io.Writer) (int, error)
 
+// Deliberately nil in an ordinary distribution until native acceptance.
+var previewGalleryEntry func(serverconfig.Config, *activation.Manager, string, string, io.Reader, io.Writer, io.Writer) (int, error)
+
 func runClientEntry(configPath string, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string, superviseSVN, superviseWhale clientSessionSupervisor) int {
 	originalCommand := getenv("SSH_ORIGINAL_COMMAND")
-	if len(args) != 2 || (originalCommand != ClientSVNCommand && originalCommand != deploy.ServiceProofCommand && originalCommand != ClientControlCommand && originalCommand != ClientWhaleCommand && originalCommand != ClientReservationCommand) {
+	gallery := originalCommand == "filees gallery-read-v1" && previewGalleryEntry != nil
+	if len(args) != 2 || (!gallery && originalCommand != ClientSVNCommand && originalCommand != deploy.ServiceProofCommand && originalCommand != ClientControlCommand && originalCommand != ClientWhaleCommand && originalCommand != ClientReservationCommand) {
 		fmt.Fprintln(stderr, "filees-client-entry: rejected command")
 		return ExitUnavailable
 	}
 	entryPromises := clientEntryPromises
+	if gallery {
+		entryPromises = clientSVNEntryPromises + " unix"
+	}
 	if originalCommand == ClientSVNCommand || originalCommand == ClientWhaleCommand {
 		entryPromises = clientSVNEntryPromises
 	}
@@ -73,6 +80,9 @@ func runClientEntry(configPath string, args []string, stdin io.Reader, stdout, s
 	// unveil is locked, but keep a mail-only failure non-fatal to the durable
 	// control operation below.
 	var mailConfig serverconfig.Config
+	if gallery && (config.Gallery == nil || !config.Gallery.Enabled) {
+		return ExitUnavailable
+	}
 	var mailConfigErr error
 	if originalCommand == ClientControlCommand {
 		mailConfig, mailConfigErr = serverconfig.LoadFor(configPath, serverconfig.SecretSMTP)
@@ -204,6 +214,13 @@ func runClientEntry(configPath string, args []string, stdin io.Reader, stdout, s
 	if err := demoClientExpired(config.Demo, manager, args[0], args[1], time.Now()); err != nil {
 		report(stderr, "filees-client-entry demo", err)
 		return ExitUnavailable
+	}
+	if gallery {
+		code, e := previewGalleryEntry(config, manager, args[0], args[1], stdin, stdout, stderr)
+		if e != nil {
+			report(stderr, "filees-client-entry Gallery", e)
+		}
+		return code
 	}
 	if originalCommand == ClientSVNCommand || originalCommand == ClientWhaleCommand {
 		lease, err := manager.ClaimSession(args[0], args[1])

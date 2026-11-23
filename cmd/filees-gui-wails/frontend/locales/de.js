@@ -1,5 +1,6 @@
 // GUI presentation catalogue. Keep keys and named arguments aligned across languages.
 export default {
+  "folderAlerts.label": "Ordner mit Handlungsbedarf",
   "conflictReview.loading": "Konflikte werden geprüft…",
   "conflictReview.action": "Konflikte prüfen",
   "caseRename.offer": "Beide Dateien behalten",

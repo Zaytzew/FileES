@@ -19,6 +19,7 @@ import { filterRepositories, searchText } from "./repository-search.js";
 import { queuePreparing, queuedChangesLine, queueSummary } from "./queue-state.js";
 import { anchorRuntimeMarkup } from "./anchor-runtime.js";
 import { createSnapshotReceiver } from "./snapshot-delivery.js";
+import { folderAlertBadges } from "./folder-alerts.js";
 
 initializeTheme();
 initializeLanguage();
@@ -1399,6 +1400,10 @@ function render(snapshot) {
   const pairable = (snapshot.servers || []).some((server) => !server.demo_expires_at);
   pairButton.disabled = !snapshot.connected || snapshot.stale || !pairable || !capabilities.has("mobile_pairing.begin");
   renderConnection(snapshot);
+  const folderAlerts = $("#folder-alerts");
+  const badges = folderAlertBadges(snapshot, canReviewConflicts, t, escapeHTML);
+  folderAlerts.hidden = !badges;
+  replaceHTMLIfChanged(folderAlerts, badges);
   renderSyncPause(snapshot);
   const memory = snapshot.memory_safety;
   const memoryBanner = $("#memory-safety");
@@ -1805,6 +1810,13 @@ $("#repositories").addEventListener("keydown", (event) => {
   if (expandedServers.has(serverID)) expandedServers.delete(serverID);
   else expandedServers.add(serverID);
   if (renderRepositories(currentSnapshot)) scheduleWindowFit();
+});
+$("#folder-alerts").addEventListener("click", event => {
+  const button = event.target.closest("button[data-action]");
+  if (!button) return;
+  if (button.dataset.action === "copy-info") openDeletedCopyInfo(button);
+  else if (button.dataset.action === "journal") openJournal();
+  else triggerAction(button);
 });
 $("#intent-alerts").addEventListener("click", (event) => {
   const button = event.target.closest("[data-action]");

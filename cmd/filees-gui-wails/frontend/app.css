@@ -37,6 +37,10 @@ button:focus-visible,a:focus-visible { outline:3px solid color-mix(in srgb,var(-
 .notification-dock { max-height:28vh; overflow:auto; scrollbar-width:thin; scrollbar-color:var(--muted) transparent; }
 .notification-dock>.announcement-banner,.notification-dock .intent-alerts>.announcement-banner { margin:8px 0; padding:10px 14px; }
 .notification-dock .progress-parking,.notification-dock .action-status { margin:8px 0; }
+.folder-alerts:not([hidden]) { display:flex; align-items:center; flex-wrap:wrap; gap:6px 10px; margin:8px 0; font-size:13px; }
+.folder-alerts button { max-width:100%; overflow-wrap:anywhere; text-align:start; padding:5px 10px; border:1px solid var(--red); border-radius:12px; color:var(--text); background:var(--panel); cursor:pointer; }
+.folder-alerts button small { color:var(--muted); }
+.folder-alerts button:hover strong { text-decoration:underline; }
 .dashboard-content { grid-row:2; min-height:0; min-width:0; overflow-y:auto; overflow-x:hidden; padding:0 2px 30px; scroll-behavior:smooth; scrollbar-width:thin; scrollbar-color:var(--muted) transparent; }
 .dashboard-content:focus-visible { outline:2px solid var(--focus); outline-offset:-2px; }
 

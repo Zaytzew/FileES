@@ -5,6 +5,11 @@
   "dictionary_version": "1",
   "messages": {
     "sync.conflict_review_unavailable": "Could not read the current working copy conflicts",
+    "sync.conflict_review_busy": "FileES is still using this working copy. Open conflict review again in a moment.",
+    "sync.conflict_review_local_recovery": "A previous local operation needs to finish before conflicts can be reviewed.",
+    "sync.conflict_review_writer_unconfirmed": "FileES could not confirm the state of the SVN writer. Review is blocked until it can check again.",
+    "sync.conflict_review_not_ready": "The working copy is not ready to read. Check that the folder is accessible and still attached.",
+    "sync.conflict_review_read_interrupted": "The conflict read was interrupted or did not finish in time. Try again.",
     "sync.case_rename_unavailable": "Could not resolve the conflict: files, permissions or revision changed, or the action is unavailable for this folder.",
     "head.anchor_busy": "FileES is completing another local operation. The virtual folder has not been created yet; waiting is safe.",
     "head.anchor_wait_timeout": "The wait ended without confirmation that virtual folder creation started. Check the folder status and try again.",

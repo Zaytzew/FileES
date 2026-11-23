@@ -7,10 +7,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"filees/internal/svnurl"
 	"filees/pkg/client"
+	"filees/pkg/errcat"
 )
 
 func TestReviewCaseFoldedStandingConflictRealSVN(t *testing.T) {
@@ -108,5 +110,102 @@ func TestConflictCountRequiresSuccessfulInventoryToClear(t *testing.T) {
 	s.ReconcileUpdateConflicts(t.Context(), wc, "no new conflicts")
 	if count != 0 {
 		t.Fatal("confirmed absence did not clear the warning", count)
+	}
+}
+
+func TestConflictReviewWaitsForWriterBeforeInventory(t *testing.T) {
+	wc := t.TempDir()
+	synctest.Test(t, func(t *testing.T) {
+		cli := &conflictInventoryClient{entries: []client.StatusEntry{{Path: "one.dwg", Conflicted: true}}}
+		s := &Service{Cli: cli, wc: wc, repoID: "fixture"}
+		s.wcOpMu.Lock()
+		done := make(chan error, 1)
+		go func() {
+			review, err := s.ReviewConflicts(t.Context())
+			if err == nil && (review.Total != 1 || len(review.Conflicts) != 1 || review.Conflicts[0].Path != "one.dwg") {
+				err = errors.New("expected the fresh conflict after releasing the writer")
+			}
+			done <- err
+		}()
+		synctest.Wait()
+		select {
+		case err := <-done:
+			t.Fatalf("review did not wait for the writer: %v", err)
+		default:
+		}
+		s.wcOpMu.Unlock()
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	})
+}
+
+func TestConflictReviewStopsWaitingWithoutReadingOrClearingCount(t *testing.T) {
+	wc := t.TempDir()
+	for _, cancelEarly := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			c := &conflictInventoryClient{err: errors.New("must not reach the SVN status call")}
+			s := &Service{Cli: c, wc: wc, repoID: "fixture"}
+			s.unresolvedConflicts.Store(1)
+			s.wcOpMu.Lock()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			start := time.Now()
+			go func() {
+				_, err := s.ReviewConflicts(ctx)
+				done <- err
+			}()
+			synctest.Wait()
+			want, target := errcat.KeyConflictReviewBusy, ErrLocalStatusBusy
+			if cancelEarly {
+				cancel()
+				want, target = errcat.KeyConflictReviewReadInterrupted, context.Canceled
+			}
+			err := <-done
+			var fault errcat.Fault
+			if !errors.Is(err, target) || !errors.As(err, &fault) || fault.Key != want {
+				t.Fatalf("got %v; expected %v / %v", err, target, want)
+			}
+			if !cancelEarly && time.Since(start) != conflictReviewWriterWait {
+				t.Fatalf("wait was not bounded to %v; elapsed %v", conflictReviewWriterWait, time.Since(start))
+			}
+			s.wcOpMu.Unlock()
+			synctest.Wait()
+			if s.unresolvedConflicts.Load() != 1 || !s.wcOpMu.TryLock() {
+				t.Fatal("failed/cancelled review changed the count or left a writer")
+			}
+			s.wcOpMu.Unlock()
+		})
+	}
+}
+
+func TestConflictReviewReportsLocalGatesBeforeStatus(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		key     errcat.Key
+		arrange func(*testing.T, *Service)
+	}{
+		{"unconfirmed writer", errcat.KeyConflictReviewWriterUnconfirmed, func(_ *testing.T, s *Service) { s.commitWriterBlocked = true }},
+		{"unbound copy", errcat.KeyConflictReviewNotReady, func(_ *testing.T, s *Service) { s.wc = "" }},
+		{"recovery in memory", errcat.KeyConflictReviewLocalRecovery, func(_ *testing.T, s *Service) { s.workingRecoveryRequired.Store(true) }},
+		{"durable rename decision", errcat.KeyConflictReviewLocalRecovery, func(t *testing.T, s *Service) {
+			if err := os.MkdirAll(caseRenameStateDir(s.wc), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(caseRenameIntentPath(s.wc), []byte("fixture"), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := &Service{Cli: &conflictInventoryClient{err: errors.New("must not read SVN")}, wc: t.TempDir(), repoID: "fixture"}
+			tc.arrange(t, s)
+			review, err := s.ReviewConflicts(t.Context())
+			var fault errcat.Fault
+			if review != nil || !errors.As(err, &fault) || fault.Key != tc.key {
+				t.Fatalf("got %+v, %v; expected %s", review, err, tc.key)
+			}
+		})
 	}
 }

@@ -2,10 +2,16 @@ package ipcserver
 
 import (
 	"context"
+	"errors"
+	"strconv"
+	"strings"
 	"time"
 
+	"filees/pkg/client"
 	"filees/pkg/commit"
 	contract "filees/pkg/contract/v1"
+	"filees/pkg/errcat"
+	"filees/pkg/talk"
 )
 
 func (rs *RepoState) SetConflictReview(fn func(context.Context) (*contract.ConflictReview, error)) {
@@ -38,11 +44,49 @@ func (s *Server) handleConflictReview(req contract.Request) contract.Response {
 	ctx, cancel := context.WithTimeout(context.Background(), 35*time.Second)
 	defer cancel()
 	result, err := review(ctx)
-	if err != nil {
-		return contract.ErrResponse(req.RequestID, "SYNC-2029", "WARN", "RETRY_LOCAL", "sync.conflict_review_unavailable", nil)
+	// Grant or attachment can change during a foreground wait. Do not
+	// disclose rows from the former copy or keep its old write affordance.
+	rs.mu.RLock()
+	allowed = rs.localPath == wc && rs.url == url && rs.attached && !rs.serverDeleted && rs.purpose == "" &&
+		(rs.access == contract.AccessReadOnly || rs.access == contract.AccessReadWrite)
+	rs.mu.RUnlock()
+	if !allowed || s.repoByID(req.RepoID) != rs {
+		return protoErr(req.RequestID, "proto.repo_not_found", nil)
 	}
-	result.CaseRenameAvailable = canRename
+	if err != nil {
+		var fault errcat.Fault
+		if errors.As(err, &fault) {
+			switch fault.Key {
+			case errcat.KeyConflictReviewBusy, errcat.KeyConflictReviewWriterUnconfirmed,
+				errcat.KeyConflictReviewLocalRecovery, errcat.KeyConflictReviewNotReady, errcat.KeyConflictReviewReadInterrupted:
+				return contract.ErrResponseFrom(req.RequestID, fault)
+			}
+		}
+		talk.With("conflict-review").Warnf("repo %s: local SVN status failed: %v", req.RepoID, err)
+		return contract.ErrResponseFrom(req.RequestID, errcat.New(errcat.KeyConflictReviewUnavailable, conflictReviewSVNCodes(err), err))
+	}
+	if result == nil || result.RepoID != req.RepoID {
+		return contract.ErrResponseFrom(req.RequestID, errcat.New(errcat.KeyConflictReviewUnavailable, nil, nil))
+	}
+	result.CaseRenameAvailable = s.canCaseRename(rs, wc, url)
 	return contract.OKResponse(req.RequestID, result)
+}
+
+func conflictReviewSVNCodes(err error) map[string]string {
+	var failure *client.NativeFailure
+	if !errors.As(err, &failure) {
+		return nil
+	}
+	codes := make([]string, 0, min(5, len(failure.Entries)))
+	for _, entry := range failure.Entries[:min(5, len(failure.Entries))] {
+		if entry.Code > 0 {
+			codes = append(codes, "E"+strconv.Itoa(entry.Code))
+		}
+	}
+	if len(codes) == 0 {
+		return nil
+	}
+	return map[string]string{"detail": "SVN: " + strings.Join(codes, ", ")}
 }
 
 func (rs *RepoState) SetCaseRename(fn func(context.Context, contract.CaseRenameRequest, func() bool) (*contract.CaseRenameResult, error)) {

@@ -5,6 +5,11 @@
   "dictionary_version": "1",
   "messages": {
     "sync.conflict_review_unavailable": "Impossible de lire les conflits actuels de la copie de travail",
+    "sync.conflict_review_busy": "FileES utilise encore cette copie de travail. Rouvrez la liste des conflits dans un instant.",
+    "sync.conflict_review_local_recovery": "Une opération locale précédente doit se terminer avant l’affichage des conflits.",
+    "sync.conflict_review_writer_unconfirmed": "FileES n’a pas pu confirmer l’état du mécanisme d’écriture SVN. La liste reste bloquée jusqu’à la prochaine vérification.",
+    "sync.conflict_review_not_ready": "La copie de travail n’est pas prête à être lue. Vérifiez que le dossier est accessible et toujours rattaché.",
+    "sync.conflict_review_read_interrupted": "La lecture des conflits a été interrompue ou a pris trop de temps. Réessayez.",
     "sync.case_rename_unavailable": "Impossible de résoudre le conflit : les fichiers, les droits ou la révision ont changé, ou l’action n’est pas disponible pour ce dossier.",
     "head.anchor_busy": "FileES termine une autre opération locale. Le dossier virtuel n’a pas encore été créé ; l’attente est sûre.",
     "head.anchor_wait_timeout": "L’attente s’est terminée sans confirmation du début de création du dossier virtuel. Vérifiez son état et réessayez.",

@@ -5,6 +5,11 @@
   "dictionary_version": "1",
   "messages": {
     "sync.conflict_review_unavailable": "Nie można odczytać aktualnych konfliktów kopii roboczej",
+    "sync.conflict_review_busy": "FileES nadal pracuje na tej kopii roboczej. Otwórz podgląd ponownie za chwilę.",
+    "sync.conflict_review_local_recovery": "Ta kopia czeka na dokończenie wcześniejszej operacji lokalnej. Podgląd pozostaje zablokowany do jej rozliczenia.",
+    "sync.conflict_review_writer_unconfirmed": "FileES nie potwierdził stanu mechanizmu zapisu SVN. Podgląd pozostaje zablokowany do ponownego sprawdzenia.",
+    "sync.conflict_review_not_ready": "Ta kopia robocza nie jest gotowa do odczytu. Sprawdź, czy folder jest dostępny i nadal podpięty.",
+    "sync.conflict_review_read_interrupted": "Odczyt konfliktów został przerwany lub nie zakończył się na czas. Spróbuj ponownie.",
     "sync.case_rename_unavailable": "Nie można rozstrzygnąć konfliktu: zmieniły się pliki, uprawnienia lub rewizja albo działanie jest niedostępne dla tego folderu.",
     "head.anchor_busy": "FileES kończy inną operację lokalną. Punkt zaczepienia jeszcze nie został utworzony; oczekiwanie jest bezpieczne.",
     "head.anchor_wait_timeout": "Nie udało się potwierdzić rozpoczęcia tworzenia punktu w czasie oczekiwania. Sprawdź stan folderu i spróbuj ponownie.",

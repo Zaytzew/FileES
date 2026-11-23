@@ -2,62 +2,120 @@ package commit
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path"
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"filees/pkg/client"
 	contract "filees/pkg/contract/v1"
+	"filees/pkg/errcat"
 )
 
 const conflictReviewLimit = 16
+const conflictReviewWriterWait = 3 * time.Second
 
 // ReviewConflicts reads current SVN metadata under the WC observer guard.
 // It does not resolve, reclassify the queue, or open files for comparison.
 func (s *Service) ReviewConflicts(ctx context.Context) (*contract.ConflictReview, error) {
-	review := &contract.ConflictReview{RepoID: s.repoID, Conflicts: []contract.WorkingCopyConflict{}}
-	err := s.withLocalStatus(ctx, s.wc, func() ([]client.StatusEntry, error) {
-		return s.Cli.Status(ctx, s.wc, nil)
-	}, func(rows []client.StatusEntry) error {
-		paths := workingCopyConflictPaths(rows)
-		review.Total = len(paths)
-		reader, _ := s.Cli.(client.ConflictReader)
-		for _, rel := range paths {
-			if err := ctx.Err(); err != nil {
-				return err
+	if err := s.lockConflictReview(ctx, conflictReviewWriterWait); err != nil {
+		if errors.Is(err, ErrLocalStatusBusy) {
+			return nil, errcat.New(errcat.KeyConflictReviewBusy, nil, err)
+		}
+		return nil, errcat.New(errcat.KeyConflictReviewReadInterrupted, nil, err)
+	}
+	defer s.wcOpMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, errcat.New(errcat.KeyConflictReviewReadInterrupted, nil, err)
+	}
+	wc, repoID := s.wc, s.repoID
+	if wc == "" || repoID == "" || s.Cli == nil || !s.workingCopyAvailable(wc) {
+		return nil, errcat.New(errcat.KeyConflictReviewNotReady, nil, nil)
+	}
+	if s.workingRecoveryRequired.Load() {
+		return nil, errcat.New(errcat.KeyConflictReviewLocalRecovery, nil, ErrWorkingCopyRecoveryPending)
+	}
+	if HasPendingLocalMutation(wc) {
+		return nil, errcat.New(errcat.KeyConflictReviewLocalRecovery, nil, LocalMutationPendingError(wc))
+	}
+	if s.commitWriterBlocked {
+		return nil, errcat.New(errcat.KeyConflictReviewWriterUnconfirmed, nil, nil)
+	}
+	rows, err := s.Cli.Status(ctx, wc, nil)
+	if err != nil {
+		if ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, errcat.New(errcat.KeyConflictReviewReadInterrupted, nil, err)
+		}
+		// Preserve SVN's typed cause for diagnostics. The server only exposes
+		// numeric codes, not arbitrary subprocess output or file names.
+		return nil, err
+	}
+	paths := workingCopyConflictPaths(rows)
+	review := &contract.ConflictReview{RepoID: repoID, Total: len(paths), Conflicts: []contract.WorkingCopyConflict{}}
+	reader, _ := s.Cli.(client.ConflictReader)
+	for _, rel := range paths {
+		if err := ctx.Err(); err != nil {
+			return nil, errcat.New(errcat.KeyConflictReviewReadInterrupted, nil, err)
+		}
+		if !safeIntentPath(rel) {
+			continue
+		}
+		result := contract.WorkingCopyConflict{Path: rel, Kind: "unknown"}
+		if reader != nil {
+			details, err := reader.ConflictDetails(ctx, wc, rel)
+			if err == nil && len(details) == 1 {
+				result.Kind = details[0].Type
+			} else if err == nil && len(details) > 1 {
+				result.Kind = "mixed"
 			}
-			if !safeIntentPath(rel) {
-				continue
-			}
-			result := contract.WorkingCopyConflict{Path: rel, Kind: "unknown"}
-			if reader != nil {
-				details, err := reader.ConflictDetails(ctx, s.wc, rel)
-				if err == nil && len(details) == 1 {
-					result.Kind = details[0].Type
-				} else if err == nil && len(details) > 1 {
-					result.Kind = "mixed"
-				}
-			}
-			if result.Kind == "tree" {
-				result.CaseSibling = s.conflictedCaseSibling(ctx, s.wc, rel)
-			}
-			review.Conflicts = append(review.Conflicts, result)
-			if len(review.Conflicts) == conflictReviewLimit {
-				break
-			}
+		}
+		if result.Kind == "tree" {
+			result.CaseSibling = s.conflictedCaseSibling(ctx, wc, rel)
+		}
+		review.Conflicts = append(review.Conflicts, result)
+		if len(review.Conflicts) == conflictReviewLimit {
+			break
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, errcat.New(errcat.KeyConflictReviewReadInterrupted, nil, err)
+	}
+	s.publishConflictCount(review.Total)
+	return review, nil
+}
+
+// Only the explicit foreground review may wait. Background observers keep
+// their nonblocking contract. Never enqueue a goroutine that would acquire
+// the WC after its caller has timed out or cancelled.
+func (s *Service) lockConflictReview(ctx context.Context, wait time.Duration) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if s.wcOpMu.TryLock() {
+		return nil
+	}
+	stillWaiting, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	ticks := time.NewTicker(50 * time.Millisecond)
+	defer ticks.Stop()
+	for {
+		select {
+		case <-stillWaiting.Done():
+		case <-ticks.C:
 		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		s.publishConflictCount(review.Total)
-		return nil
-	})
-	if err != nil {
-		return nil, err
+		if stillWaiting.Err() != nil {
+			return ErrLocalStatusBusy
+		}
+		if s.wcOpMu.TryLock() {
+			return nil
+		}
 	}
-	return review, nil
 }
 
 func workingCopyConflictPaths(rows []client.StatusEntry) []string {

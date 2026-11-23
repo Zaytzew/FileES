@@ -40,6 +40,12 @@ const (
 	KeyReconConflict                        Key = "recon.conflict"
 	KeyPolicyDeferred                       Key = "policy.deferred"
 	KeyWorkingCopyBusy                      Key = "sync.working_copy_busy"
+	KeyConflictReviewUnavailable            Key = "sync.conflict_review_unavailable"
+	KeyConflictReviewBusy                   Key = "sync.conflict_review_busy"
+	KeyConflictReviewLocalRecovery          Key = "sync.conflict_review_local_recovery"
+	KeyConflictReviewWriterUnconfirmed      Key = "sync.conflict_review_writer_unconfirmed"
+	KeyConflictReviewNotReady               Key = "sync.conflict_review_not_ready"
+	KeyConflictReviewReadInterrupted        Key = "sync.conflict_review_read_interrupted"
 	KeyMobileOpNotOnServer                  Key = "mobile.op.not_on_server"
 	KeyMobileTreeNotIngested                Key = "mobile.tree.not_ingested"
 	KeyMobileTreeNotAPack                   Key = "mobile.tree.not_a_pack"
@@ -153,8 +159,13 @@ var specs = []Spec{
 	{"SYNC-2026", "sync.download_integrity_pending", SevInfo, HintRetryBackoff, []Field{{"path", ParamPath}}, "Waiting for download verification; close the file if open. FileES will retry automatically; local changes are preserved"},
 	{"SYNC-2027", KeyAnchorTreeWaiting, SevInfo, HintRetryBackoff, nil, "Waiting for an up-to-date folder map. FileES will retry automatically"},
 	{"SYNC-2028", "sync.case_collision", SevError, HintRequireAction, []Field{{"path", ParamPath}}, "Deletion blocked: repository names differ only in letter case and this filesystem cannot distinguish them. Rename one in the repository using a system that distinguishes case, preserving both files"},
-	{"SYNC-2029", "sync.conflict_review_unavailable", SevWarn, HintRetryLocal, nil, "Could not read the current working copy conflicts"},
+	{"SYNC-2029", KeyConflictReviewUnavailable, SevWarn, HintRetryLocal, detailOnly(), "Could not read the current working copy conflicts"},
 	{"SYNC-2030", "sync.case_rename_unavailable", SevWarn, HintRetryLocal, nil, "The filename decision is not available for this working copy or the files, permissions or revision changed"},
+	{"SYNC-2031", KeyConflictReviewBusy, SevWarn, HintRetryLocal, nil, "Another FileES operation is still using this working copy"},
+	{"SYNC-2032", KeyConflictReviewLocalRecovery, SevWarn, HintRetryLocal, nil, "A previous local operation is awaiting recovery before conflict review"},
+	{"SYNC-2033", KeyConflictReviewWriterUnconfirmed, SevWarn, HintRetryLocal, nil, "The native SVN writer status has not been confirmed"},
+	{"SYNC-2034", KeyConflictReviewNotReady, SevWarn, HintRetryLocal, nil, "The attached local working copy is not ready for conflict review"},
+	{"SYNC-2035", KeyConflictReviewReadInterrupted, SevWarn, HintRetryLocal, nil, "The conflict metadata read was interrupted or timed out"},
 	{"FILE-3001", "repo.file_delete_failed", SevWarn, HintRequireAction, detailOnly(), "File deletion could not be completed"},
 	{CodeUnknown, KeyUnknown, SevError, HintRetryLocal, nil, "Unexpected error"},
 

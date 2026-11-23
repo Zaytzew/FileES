@@ -5,6 +5,11 @@
   "dictionary_version": "1",
   "messages": {
     "sync.conflict_review_unavailable": "No se pudieron leer los conflictos actuales de la copia de trabajo",
+    "sync.conflict_review_busy": "FileES aún está usando esta copia de trabajo. Vuelve a abrir la revisión de conflictos en un momento.",
+    "sync.conflict_review_local_recovery": "Debe terminar una operación local anterior antes de poder revisar los conflictos.",
+    "sync.conflict_review_writer_unconfirmed": "FileES no pudo confirmar el estado del mecanismo de escritura de SVN. La revisión queda bloqueada hasta que pueda comprobarlo de nuevo.",
+    "sync.conflict_review_not_ready": "La copia de trabajo aún no está lista para leerse. Comprueba que la carpeta sea accesible y siga vinculada.",
+    "sync.conflict_review_read_interrupted": "La lectura de los conflictos se interrumpió o no terminó a tiempo. Inténtalo de nuevo.",
     "sync.case_rename_unavailable": "No se pudo resolver el conflicto: cambiaron los archivos, los permisos o la revisión, o la acción no está disponible para esta carpeta.",
     "head.anchor_busy": "FileES está terminando otra operación local. La carpeta virtual todavía no se ha creado; esperar es seguro.",
     "head.anchor_wait_timeout": "La espera terminó sin confirmar el inicio de la creación de la carpeta virtual. Comprueba su estado e inténtalo de nuevo.",

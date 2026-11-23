@@ -29,7 +29,7 @@ func golden(t *testing.T, file string, got []byte) {
 		t.Fatalf("%s mismatch: %s", file, got)
 	}
 }
-func TestPinnedOwnerProjection(t *testing.T) {
+func nativeFixture(t *testing.T) (Source, string) {
 	tool, e := exec.LookPath("svnlook")
 	if e != nil {
 		t.Skip("requires native SVN")
@@ -69,8 +69,13 @@ func TestPinnedOwnerProjection(t *testing.T) {
 	run("svnadmin", "create", db)
 	u := url.URL{Scheme: "file", Path: "/" + strings.TrimLeft(filepath.ToSlash(db), "/")}
 	run("svn", "import", "-q", "-m", "fixture", tree, u.String())
-	run("svn", "delete", "-q", "-m", "remove declarations", u.String()+"/admin/gallery")
-	s := Source{tool, db, "/var/filees/repos"}
+	return Source{tool, db, "/var/filees/repos"}, u.String()
+}
+func TestPinnedOwnerProjection(t *testing.T) {
+	s, u := nativeFixture(t)
+	if b, err := exec.Command("svn", "delete", "-q", "-m", "remove declarations", u+"/admin/gallery").CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, b)
+	}
 	now := time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC)
 	build := func(owner string, rev int64) ([]byte, error) {
 		return s.Build(context.Background(), owner, rev, 42, now)

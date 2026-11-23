@@ -18,5 +18,6 @@ wcięcia ani końce linii. Dane są syntetyczne, bez aktywacji i kluczy.
 
 Ten etap weryfikuje producenta bajtów na rzeczywistym, izolowanym SVN.
 Nie instaluje producenta, nie przyznaje dostępu i nie testuje procesu czytnika.
-Przed podłączeniem do serwera potrzebne są m.in. trwały licznik epok,
-zapis pending przed commitem, serializacja publikacji oraz obsługa awarii.
+Trwała publikacja ma osobne testy w publisher_unix_test.go. Przed podłączeniem
+do serwera potrzebny jest właścicielski bilet i rzeczywiste potwierdzenie
+zakończenia wcześniejszych zapisów, także dzieci osieroconego workera.

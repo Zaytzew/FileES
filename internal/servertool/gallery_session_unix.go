@@ -59,7 +59,9 @@ func execGalleryReader(binary, config string, args []string) error {
 	if err := sandboxPledgeForExec("stdio proc exec", "stdio rpath wpath cpath fattr flock proc exec prot_exec unveil"); err != nil {
 		return err
 	}
-	return syscall.Exec(binary, []string{filepath.Base(binary), "read-v1", "-config", config, args[0], args[1]}, []string{"LC_CTYPE=C.UTF-8"})
+	// OpenBSD os.Executable resolves argv[0]. With no PATH, the Gallery
+	// reader needs its trusted absolute name to launch its own ffjail.
+	return syscall.Exec(binary, []string{binary, "read-v1", "-config", config, args[0], args[1]}, []string{"LC_CTYPE=C.UTF-8"})
 }
 
 // Owns the bidirectional transport for this session. Close must unblock both

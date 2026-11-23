@@ -43,7 +43,7 @@ func (f renameConflictReader) CaseRename(_ context.Context, _ string, req contra
 }
 
 func TestCaseRenameConsentAndResume(t *testing.T) {
-	for _, mode := range []string{"agree", "cancel", "resume"} {
+	for _, mode := range []string{"agree", "inherit", "wrong-extension", "cancel", "resume"} {
 		t.Run(mode, func(t *testing.T) {
 			pending := mode == "resume"
 			resolver := renameConflictReader{pending: pending, calls: make(chan contract.CaseRenameRequest, 3)}
@@ -59,6 +59,12 @@ func TestCaseRenameConsentAndResume(t *testing.T) {
 					return mode != "cancel" || req.ConfirmText != "Zmień nazwę na serwerze", nil
 				},
 				PromptTextFunc: func(context.Context, platform.PromptTextRequest) (platform.PromptTextResult, error) {
+					switch mode {
+					case "inherit", "cancel":
+						return platform.PromptTextResult{Value: "cmp_pzt-import"}, nil
+					case "wrong-extension":
+						return platform.PromptTextResult{Value: "cmp_pzt-import.pdf"}, nil
+					}
 					return platform.PromptTextResult{Value: "cmp_pzt-import.dwg"}, nil
 				},
 				ShowInfoFunc: func(_ context.Context, req platform.InfoRequest) error { done <- req; return nil },
@@ -78,6 +84,13 @@ func TestCaseRenameConsentAndResume(t *testing.T) {
 			} else {
 				if first.ConfirmText != "Zachowaj oba pliki" {
 					t.Fatal(first)
+				}
+				if mode == "wrong-extension" {
+					msg := awaitCh(t, done, "invalid extension")
+					if !strings.Contains(msg.Text, "nie możesz go zmienić") || len(resolver.calls) != 0 || len(dialogs) != 0 {
+						t.Fatalf("unexpected response to explicit type change: %+v", msg)
+					}
+					return
 				}
 				req := awaitCh(t, resolver.calls, "read-only plan")
 				if req.Action != "plan" || req.Path != "cmp_pzt.dwg" || req.NewName != "cmp_pzt-import.dwg" {

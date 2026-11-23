@@ -9,6 +9,7 @@ import (
 
 	"filees/internal/gui/platform"
 	contract "filees/pkg/contract/v1"
+	"filees/pkg/portablepath"
 )
 
 type ConflictReviewer interface {
@@ -137,18 +138,28 @@ func (c *Controller) offerCaseRename(ctx context.Context, resolver CaseRenameRes
 		source = src
 	}
 	name, err := c.cfg.Prompter.PromptText(ctx, platform.PromptTextRequest{Title: title, MaxLength: 255,
-		Text:  c.uiText("caseRename.prompt", "Wpisz inną nazwę dla pliku z serwera, z tym samym rozszerzeniem. FileES nie zmieni odwołań w projektach.") + "\n\n" + source,
+		Text:  c.uiText("caseRename.prompt", "Wpisz nową nazwę. Jeśli pominiesz rozszerzenie, FileES zachowa dotychczasowe. Odwołania w projektach nie zostaną zmienione.") + "\n\n" + source,
 		Label: c.uiText("caseRename.name", "Nowa nazwa pliku")})
 	if err != nil || name.Cancelled || name.Value == "" {
 		return true
 	}
+	ext := path.Ext(source)
+	target := name.Value
+	if path.Ext(target) == "" {
+		target += ext
+	}
+	if portablepath.SegmentProblem(name.Value) != nil || len(target) > 255 ||
+		portablepath.SegmentProblem(target) != nil || !strings.EqualFold(path.Ext(target), ext) {
+		_ = c.cfg.Prompter.ShowInfo(ctx, platform.InfoRequest{Title: title, Text: c.uiText("caseRename.invalidName", "Podaj poprawną nazwę pliku. Rozszerzenie możesz pominąć, ale nie możesz go zmienić.")})
+		return true
+	}
 	closeProgress := c.showProgress(ctx, c.uiText("caseRename.checking", "Sprawdzanie nazwy…"), source)
 	read, cancel := context.WithTimeout(ctx, 95*time.Second)
-	plan, err := resolver.CaseRename(read, repoID, contract.CaseRenameRequest{Action: "plan", Path: source, NewName: name.Value})
+	plan, err := resolver.CaseRename(read, repoID, contract.CaseRenameRequest{Action: "plan", Path: source, NewName: target})
 	cancel()
 	closeProgress()
 	if err != nil || plan == nil || plan.State != "planned" || plan.PlanID == "" || plan.BaseRevision < 1 ||
-		plan.Source != source || plan.Sibling != peers[source] || plan.Destination != path.Join(path.Dir(source), name.Value) {
+		plan.Source != source || plan.Sibling != peers[source] || plan.Destination != path.Join(path.Dir(source), target) {
 		c.reportActionError(ctx, key, c.uiText("conflictReview.failed", "Nie można wykonać tej decyzji"), c.actionErrorBody(err))
 		return true
 	}

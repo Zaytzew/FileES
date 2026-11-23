@@ -10,6 +10,7 @@ import (
 	"io"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 // Explicit byte counts are required deletion evidence. The older file-state
@@ -58,14 +59,25 @@ func inspectAnchorDeleteFileState(ctx context.Context, helper, root, rel string)
 	if _, ok := cleanAnchorIdentity(rel); !ok || strings.ContainsAny(rel, "\x00\r\n\t") {
 		return anchorDeleteFileState{}, errors.New("invalid deletion metadata path")
 	}
-	command := exec.CommandContext(ctx, helper, "file-states", "--root", root)
-	command.Stdin = strings.NewReader(rel + "\n")
-	output, err := command.StdoutPipe()
+	raw, err := shortAnchorProbes.run(ctx, root, "file-states", func(ctx context.Context) ([]byte, error) {
+		return readAnchorDeleteProbe(ctx, helper, root, rel)
+	})
 	if err != nil {
 		return anchorDeleteFileState{}, err
 	}
+	return decodeAnchorDeleteFileState(raw)
+}
+
+func readAnchorDeleteProbe(ctx context.Context, helper, root, rel string) ([]byte, error) {
+	command := exec.CommandContext(ctx, helper, "file-states", "--root", root)
+	command.WaitDelay = time.Second
+	command.Stdin = strings.NewReader(rel + "\n")
+	output, err := command.StdoutPipe()
+	if err != nil {
+		return nil, err
+	}
 	if err = command.Start(); err != nil {
-		return anchorDeleteFileState{}, err
+		return nil, err
 	}
 	raw, readErr := io.ReadAll(io.LimitReader(output, 16*1024+1))
 	if readErr != nil || len(raw) > 16*1024 {
@@ -73,7 +85,7 @@ func inspectAnchorDeleteFileState(ctx context.Context, helper, root, rel string)
 	}
 	waitErr := command.Wait()
 	if readErr != nil || waitErr != nil {
-		return anchorDeleteFileState{}, errors.Join(readErr, waitErr)
+		return nil, errors.Join(readErr, waitErr)
 	}
-	return decodeAnchorDeleteFileState(raw)
+	return raw, nil
 }

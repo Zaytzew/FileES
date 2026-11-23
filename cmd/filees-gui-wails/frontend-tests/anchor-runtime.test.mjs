@@ -5,6 +5,11 @@ import {languages} from "../frontend/i18n.js";
 
 const escape = v => String(v).replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 const t = (key, args={}) => key + JSON.stringify(args);
+test("provider metadata waiting is not a failure", () => {
+  const html = anchorRuntimeMarkup({attached:true, anchor_runtime:{phase:"connecting",detail:"waiting for Windows provider metadata: tree-states"}}, t, escape, String);
+  assert.match(html, /anchorRuntime\.probeWait/);
+  assert.doesNotMatch(html, /anchorRuntime\.failed/);
+});
 const repo = phase => ({attached: true, anchor_runtime: {phase, since: "2026-10-20T11:00:00Z", detail: "<script>error</script>"}});
 test("provider preparation and failure remain visible, without invented percentages", () => {
   for (const phase of ["preparing", "connecting", "refreshing", "failed", "future"]) {

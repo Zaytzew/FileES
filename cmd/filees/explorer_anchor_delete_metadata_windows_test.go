@@ -3,10 +3,41 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestAnchorDeleteProbeSharesObserverSlot(t *testing.T) {
+	root := t.TempDir()
+	started, unblock, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	go func() {
+		defer close(done)
+		_, _ = shortAnchorProbes.run(t.Context(), root, "tree-states", func(context.Context) ([]byte, error) {
+			close(started)
+			<-unblock
+			return nil, nil
+		})
+	}()
+	<-started
+	defer func() { close(unblock); <-done }()
+	for _, operation := range []string{"info", "file-state", "file-states", "tree-states", "delete proof"} {
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+		var err error
+		if operation == "delete proof" {
+			_, err = inspectAnchorDeleteFileState(ctx, "absent-helper", root, "example.bin")
+		} else {
+			_, err = (&anchorManager{helper: "absent-helper"}).call(ctx, "", operation, "--root", root)
+		}
+		cancel()
+		if !errors.Is(err, errAnchorProbeWaiting) {
+			t.Fatalf("%s bypassed occupied slot: %v", operation, err)
+		}
+	}
+}
 
 func TestAnchorDeleteMetadataRequiresExplicitByteCounts(t *testing.T) {
 	identity, _ := anchorRemoteIdentity("remote.bin", 19, 4)

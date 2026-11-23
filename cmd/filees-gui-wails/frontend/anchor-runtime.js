@@ -4,7 +4,8 @@ export function anchorRuntimeMarkup(repo, t, escape, dateTime) {
   const {phase, since, detail} = repo.anchor_runtime;
   if (phase === "ready") return "";
   const known = ["preparing", "connecting", "refreshing", "failed"].includes(phase);
-  const label = known ? phase : "unknown";
+  const waiting = phase === "connecting" && (detail === "waiting for Windows provider metadata" || detail?.startsWith("waiting for Windows provider metadata: "));
+  const label = waiting ? "probeWait" : known ? phase : "unknown";
   const timestamp = since && Number.isFinite(Date.parse(since))
     ? ` ${escape(t("anchorRuntime.since", {time: dateTime(since)}))}` : "";
   const diagnostic = ["failed", "refreshing"].includes(phase) && detail

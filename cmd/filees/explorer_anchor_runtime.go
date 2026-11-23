@@ -119,7 +119,15 @@ func (m *anchorManager) publishRuntime(record localrepo.Record) {
 	}
 	if repo := m.repos(record.ServerID, record.RepoID); repo != nil {
 		key := anchorKey(record)
-		repo.SetAnchorRuntimeSource(func() *contract.AnchorRuntimeStatus { return m.runtimeOf(key) })
+		repo.SetAnchorRuntimeSource(func() *contract.AnchorRuntimeStatus {
+			state := m.runtimeOf(key)
+			if state != nil && state.Phase != "failed" {
+				if slot, waiting := shortAnchorProbes.waiting(record.LocalPath); waiting {
+					return &contract.AnchorRuntimeStatus{Phase: "connecting", Detail: errAnchorProbeWaiting.Error() + ": " + slot.verb, Since: slot.start.UTC().Format(time.RFC3339Nano)}
+				}
+			}
+			return state
+		})
 	}
 }
 

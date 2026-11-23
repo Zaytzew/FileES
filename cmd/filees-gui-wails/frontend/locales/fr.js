@@ -4,6 +4,7 @@ export default {
   "conflictReview.action": "Examiner les conflits",
   "caseRename.offer": "Conserver les deux fichiers",
   "caseRename.prompt": "Saisissez un nouveau nom. Si vous omettez l’extension, FileES conserve celle d’origine. Les références dans les projets ne seront pas modifiées.",
+  "anchorRuntime.probeWait": "En attente du fournisseur de fichiers Windows…",
   "caseRename.invalidName": "Saisissez un nom de fichier valide. Vous pouvez omettre l’extension, mais pas la modifier.",
   "caseRename.name": "Nouveau nom de fichier",
   "caseRename.checking": "Vérification du nom…",

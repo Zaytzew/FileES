@@ -213,20 +213,122 @@ type cfapiAnswer struct {
 }
 
 func (m *anchorManager) call(ctx context.Context, stdin string, args ...string) (cfapiAnswer, error) {
-	command := exec.CommandContext(ctx, m.helper, args...)
-	m.registrationTrace(command, args)
-	if stdin != "" {
-		command.Stdin = strings.NewReader(stdin)
+	probe := len(args) >= 3 && args[1] == "--root" &&
+		(args[0] == "info" || args[0] == "tree-states" || args[0] == "file-states" || args[0] == "file-state")
+	run := func(ctx context.Context) ([]byte, error) {
+		command := exec.CommandContext(ctx, m.helper, args...)
+		if probe {
+			command.WaitDelay = time.Second
+		}
+		m.registrationTrace(command, args)
+		if stdin != "" {
+			command.Stdin = strings.NewReader(stdin)
+		}
+		return command.Output()
 	}
-	raw, runErr := command.Output()
+	var raw []byte
+	var runErr error
+	if probe {
+		raw, runErr = shortAnchorProbes.run(ctx, args[2], args[0], run)
+	} else {
+		raw, runErr = run(ctx)
+	}
 	var answer cfapiAnswer
 	if err := json.Unmarshal([]byte(strings.TrimSpace(string(raw))), &answer); err != nil {
 		if runErr != nil {
-			return answer, fmt.Errorf("filees-cfapi %s: %v", args[0], runErr)
+			return answer, fmt.Errorf("filees-cfapi %s: %w", args[0], runErr)
 		}
 		return answer, fmt.Errorf("filees-cfapi %s: unreadable answer: %v", args[0], err)
 	}
 	return answer, nil
+}
+
+// Only short metadata readers share these slots. A cancelled caller is not
+// evidence that Windows released its child or the inherited pipe handles.
+var shortAnchorProbes anchorProbeGate
+var errAnchorProbeWaiting = errors.New("waiting for Windows provider metadata")
+
+const anchorProbeLimit = 4
+
+type anchorProbeSlot struct {
+	start time.Time
+	verb  string
+	done  <-chan struct{}
+}
+
+type anchorProbeGate struct {
+	mu     sync.Mutex
+	active map[string]anchorProbeSlot
+	change chan struct{}
+}
+
+func anchorProbeKey(root string) string {
+	return strings.ToLower(filepath.Clean(root))
+}
+
+func (g *anchorProbeGate) waiting(root string) (anchorProbeSlot, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	slot, ok := g.active[anchorProbeKey(root)]
+	if ok {
+		select {
+		case <-slot.done:
+			return slot, true
+		default:
+		}
+	}
+	return anchorProbeSlot{}, false
+}
+
+func (g *anchorProbeGate) run(parent context.Context, root, verb string, fn func(context.Context) ([]byte, error)) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(parent, 30*time.Second)
+	defer cancel()
+	key := anchorProbeKey(root)
+	for {
+		g.mu.Lock()
+		if ctx.Err() != nil {
+			g.mu.Unlock()
+			return nil, errors.Join(errAnchorProbeWaiting, ctx.Err())
+		}
+		if g.change == nil {
+			g.change = make(chan struct{})
+			g.active = make(map[string]anchorProbeSlot)
+		}
+		if _, busy := g.active[key]; !busy && len(g.active) < anchorProbeLimit {
+			g.active[key] = anchorProbeSlot{time.Now(), verb, ctx.Done()}
+			g.mu.Unlock()
+			break
+		}
+		changed := g.change
+		g.mu.Unlock()
+		select {
+		case <-ctx.Done():
+			return nil, errors.Join(errAnchorProbeWaiting, ctx.Err())
+		case <-changed:
+		}
+	}
+	type result struct {
+		data []byte
+		err  error
+	}
+	out := make(chan result, 1)
+	go func() {
+		data, err := fn(ctx)
+		g.mu.Lock()
+		delete(g.active, key)
+		close(g.change)
+		g.change = make(chan struct{})
+		g.mu.Unlock()
+		out <- result{data, err}
+	}()
+	select {
+	case r := <-out:
+		if ctx.Err() == nil {
+			return r.data, r.err
+		}
+	case <-ctx.Done():
+	}
+	return nil, errors.Join(errAnchorProbeWaiting, ctx.Err())
 }
 
 // precheck is what ipcserver calls before any lifecycle state exists. Windows
@@ -448,9 +550,13 @@ func (m *anchorManager) keep(ctx context.Context, record localrepo.Record) {
 		}
 		blocked = false
 		if err := m.prepare(ctx, record); err != nil {
-			m.setRuntime(record, "failed", err.Error())
-			log.Warnf("prepare %s: %v", record.LocalPath, err)
-			blocked = m.inspectDamage(record) > 0
+			if errors.Is(err, errAnchorProbeWaiting) {
+				m.setRuntime(record, "connecting", errAnchorProbeWaiting.Error())
+			} else {
+				m.setRuntime(record, "failed", err.Error())
+				log.Warnf("prepare %s: %v", record.LocalPath, err)
+				blocked = m.inspectDamage(record) > 0
+			}
 		} else {
 			streams, providerFinished, err := m.startRegisteredAnchorHelper(ctx, record)
 			if err != nil {

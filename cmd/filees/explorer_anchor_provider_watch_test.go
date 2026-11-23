@@ -7,8 +7,84 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
+
+func TestAnchorProbeSlotsSurviveCallerTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var gate anchorProbeGate
+		var starts atomic.Int32
+		unblock := make(chan struct{})
+		work := func(context.Context) ([]byte, error) {
+			starts.Add(1)
+			<-unblock // the OS has not actually returned from Wait
+			return []byte("stale"), nil
+		}
+		results := make(chan error, anchorProbeLimit+2)
+		probe := func(root string) {
+			go func() {
+				data, err := gate.run(t.Context(), root, "info", work)
+				if len(data) != 0 {
+					t.Error("returned stale metadata")
+				}
+				results <- err
+			}()
+		}
+		for _, root := range []string{"A", "B", "C", "D"} {
+			probe(root)
+		}
+		synctest.Wait()
+		probe("a")
+		probe("E")
+		for range anchorProbeLimit + 2 {
+			if err := <-results; !errors.Is(err, errAnchorProbeWaiting) {
+				t.Fatal(err)
+			}
+		}
+		if starts.Load() != anchorProbeLimit {
+			t.Fatal("slot limit lost", starts.Load())
+		}
+		if _, ok := gate.waiting("A"); !ok {
+			t.Fatal("missing provider wait")
+		}
+		doNotRun := func(context.Context) ([]byte, error) { t.Error("spawned while full"); return nil, nil }
+		if _, err := gate.run(t.Context(), "E", "file-states", doNotRun); !errors.Is(err, errAnchorProbeWaiting) {
+			t.Fatal(err)
+		}
+		close(unblock)
+		synctest.Wait()
+		if _, ok := gate.waiting("a"); ok {
+			t.Fatal("retained completed probe")
+		}
+		n, err := gate.run(t.Context(), "A", "tree-states", func(context.Context) ([]byte, error) { return []byte("fresh"), nil })
+		if err != nil || string(n) != "fresh" {
+			t.Fatal(n, err)
+		}
+	})
+}
+
+func TestAnchorProbeSingleRootWhileOtherSlotsFree(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var gate anchorProbeGate
+		ctx, cancel := context.WithCancel(t.Context())
+		done, release := make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(done)
+			_, _ = gate.run(ctx, "A", "info", func(context.Context) ([]byte, error) { <-release; return nil, nil })
+		}()
+		synctest.Wait()
+		cancel()
+		<-done
+		defer close(release)
+		if _, err := gate.run(t.Context(), "a", "file-states", func(context.Context) ([]byte, error) { t.Error("duplicate"); return nil, nil }); !errors.Is(err, errAnchorProbeWaiting) {
+			t.Fatal(err)
+		}
+		if _, err := gate.run(t.Context(), "B", "tree-states", func(context.Context) ([]byte, error) { return nil, nil }); err != nil {
+			t.Fatal(err)
+		}
+	})
+}
 
 func TestAnchorProviderDisconnectedOnlyKnownStates(t *testing.T) {
 	for _, status := range []int{0, 0xc0000001, 1, 2, 4, 8, 0x10, 0x20, 0x40, 3, 0x80000000, 0xc0000002, -1, 0xffffffff, 0xc0000000} {

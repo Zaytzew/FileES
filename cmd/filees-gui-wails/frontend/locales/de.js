@@ -4,6 +4,7 @@ export default {
   "conflictReview.action": "Konflikte prüfen",
   "caseRename.offer": "Beide Dateien behalten",
   "caseRename.prompt": "Geben Sie einen neuen Namen ein. Ohne Erweiterung übernimmt FileES die ursprüngliche. Projektverweise werden nicht geändert.",
+  "anchorRuntime.probeWait": "Warten auf den Windows-Dateianbieter…",
   "caseRename.invalidName": "Geben Sie einen gültigen Dateinamen ein. Sie können die Erweiterung weglassen, aber nicht ändern.",
   "caseRename.name": "Neuer Dateiname",
   "caseRename.checking": "Dateiname wird geprüft…",

@@ -128,6 +128,16 @@ func (g Gate) WithWriter(ctx context.Context, run func() error) error {
 	if run == nil {
 		return errors.New("write gate requires an operation")
 	}
+	return g.WithSupervisedWriter(ctx, func() (bool, error) { return true, run() })
+}
+
+// WithSupervisedWriter keeps the durable receipt unresolved if the supervisor
+// cannot prove that all effects ended. Failure and completion are independent:
+// a failed operation with confirmed cleanup is a finished writer.
+func (g Gate) WithSupervisedWriter(ctx context.Context, run func() (finished bool, err error)) error {
+	if run == nil {
+		return errors.New("write gate requires a supervisor")
+	}
 	if err := g.CheckInstallationAdmission(); err != nil {
 		return err
 	}
@@ -154,7 +164,10 @@ func (g Gate) WithWriter(ctx context.Context, run func() error) error {
 		// Deliberately not deferred: panic/exit/SIGKILL must leave the durable
 		// marker. The parent fd alone does not fence an orphan SVN child.
 		defer writer.file.Close() // close only; never acknowledge in a defer
-		result := run()
+		finished, result := run()
+		if !finished {
+			return errors.Join(ErrUnfinishedWriter, result)
+		}
 		return errors.Join(result, g.finishWriter(writer))
 	})
 }

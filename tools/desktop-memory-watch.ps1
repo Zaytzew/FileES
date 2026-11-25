@@ -46,9 +46,12 @@ if ($Action -eq 'Sample') {
             throw 'Unexpected sampler schema.'
         }
         $sampleReady = $true
-        # A GUI process identity is the series boundary. Short-lived filees
-        # command processes are retained in samples but never called a daemon.
-        foreach ($gui in @($sample.processes | Where-Object name -eq 'filees-gui-wails')) {
+        # A process identity (PID and start time) is the series boundary. The
+        # image hash ties a GUI or filees series to its build; the daemon is
+        # sometimes deployed alone, so it is not inferred from the GUI.
+        # Short-lived filees command processes get a record too and are never
+        # called a daemon here; analysis separates them by lifetime.
+        foreach ($gui in @($sample.processes | Where-Object { $_.name -in 'filees-gui-wails', 'filees' })) {
             $started = ([DateTime]$gui.started_utc).ToUniversalTime()
             $name = '{0}_{1}.start.json' -f $started.ToString('yyyyMMddTHHmmssfffffffZ'), $gui.pid
             $path = Join-Path $startRoot $name
@@ -61,7 +64,7 @@ if ($Action -eq 'Sample') {
             $event = [ordered]@{
                 schema = 'filees.desktop-memory-start/v1'
                 observed_utc = ([DateTime]$sample.sampled_utc).ToUniversalTime().ToString('o')
-                process_name = 'filees-gui-wails'
+                process_name = $gui.name
                 pid = [int]$gui.pid
                 started_utc = $started.ToString('o')
                 image_version = $gui.image_version

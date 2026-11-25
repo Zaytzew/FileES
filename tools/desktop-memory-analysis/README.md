@@ -8,7 +8,16 @@ node tools/desktop-memory-analysis/collect.cjs tmp/desktop-memory-watch <plik.js
 node tools/desktop-memory-analysis/series.cjs <plik.json> 6     # trend każdej sesji ≥ 6 h
 node tools/desktop-memory-analysis/webview.cjs <plik.json>      # suma WebView2 na sesję GUI
 node tools/desktop-memory-analysis/shape.cjs <plik.json> <PID GUI> ...  # przebieg co 2 h
+
+sh tools/desktop-memory-analysis/release-hashes.sh r2130 > <mapa.txt>   # hash → wydanie z FILEES-BIN
+node tools/desktop-memory-analysis/builds.cjs <plik.json> <mapa.txt> 6  # porównanie wydań
 ```
+
+`builds.cjs` grupuje sesje GUI i demona według hasha obrazu ze `starts/`.
+Hash spoza mapy to build deweloperski (`dev <hash>`). Demon ma hash od
+2026-11-25; starsze sesje demona są `unknown`. Każde nowe wydanie dostaje
+w tabeli swój wiersz. Po kilku sesjach 6 h widać, czy tempo wycieku,
+procesor albo przepływ się zmieniły.
 
 Seria to PID i czas startu; pierwsze 30 minut pomijane; nachylenie Theila–Sena
 z median godzinowych. Wyniki z 2026-11-25:

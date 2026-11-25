@@ -22,13 +22,16 @@ zadania o tej samej nazwie. Zadanie wskazuje na skrypty w tej kopii roboczej;
 jej przeniesienie wymaga ponownej konfiguracji.
 
 Próbki v2 trafiają do `tmp/desktop-memory-watch/samples/YYYY-MM-DD/` według
-daty UTC. Każde nowo zaobserwowane uruchomienie GUI dostaje niezmienny
+daty UTC. Każde nowo zaobserwowane uruchomienie GUI albo procesu `filees`
+(od 2026-11-25; wcześniej tylko GUI) dostaje niezmienny
 znacznik w `tmp/desktop-memory-watch/starts/`, z PID, UTC startu, opcjonalną
 wersją pliku i SHA-256 pliku obrazu odczytanego przy pierwszej obserwacji.
 Hash jest identyfikatorem pliku na dysku w chwili odczytu, a nie dowodem
 zawartości załadowanego obrazu procesu. Gdy odczyt pliku się nie uda, seria
 PID/czas startu pozostaje poprawna bez hasha. Krótkotrwałe procesy `filees`
-są zachowane w próbkach, lecz nie są automatycznie uznawane za demona.
+są zachowane w próbkach i znacznikach, lecz nie są automatycznie uznawane za
+demona; analiza odróżnia je po czasie życia. Hash pozwala przypisać demona do
+wydania także wtedy, gdy wdrożono go bez GUI.
 
 Obserwator wykrywa procesy obecne przy próbkowaniu. Wersja, która uruchomi
 się i zakończy całkowicie między dwiema próbkami, może nie zostać zauważona.

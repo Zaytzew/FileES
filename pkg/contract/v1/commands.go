@@ -260,6 +260,7 @@ var AllCapabilities = []string{
 	CapRepoIntentResolution,
 	CapRepoConflictReview,
 	CapRepoCaseRename,
+	CapRepoReceivedCaseRename,
 	CapNoticeList,
 	CapNoticeAck,
 	CapMessagesCatalog,

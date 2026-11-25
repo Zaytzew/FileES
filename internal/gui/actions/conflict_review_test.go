@@ -20,8 +20,9 @@ func (reviewOnlyConflictReader) ReviewConflicts(context.Context, string) (action
 }
 
 type renameConflictReader struct {
-	pending bool
-	calls   chan contract.CaseRenameRequest
+	pending  bool
+	received bool
+	calls    chan contract.CaseRenameRequest
 }
 
 func (f renameConflictReader) ReviewConflicts(context.Context, string) (actions.ConflictReview, error) {
@@ -35,6 +36,10 @@ func (f renameConflictReader) ReviewConflicts(context.Context, string) (actions.
 
 func (f renameConflictReader) CaseRename(_ context.Context, _ string, req contract.CaseRenameRequest) (*contract.CaseRenameResult, error) {
 	f.calls <- req
+	if req.Action == "discover" && f.received {
+		return &contract.CaseRenameResult{State: "received", PlanID: "received-plan", Source: req.Path,
+			Sibling: "CMP_PZT.dwg", Destination: "already-renamed.dwg", BaseRevision: 3}, nil
+	}
 	if req.Action == "plan" {
 		return &contract.CaseRenameResult{State: "planned", PlanID: "exact-plan", Source: req.Path,
 			Sibling: "CMP_PZT.dwg", Destination: req.NewName, BaseRevision: 2}, nil
@@ -43,11 +48,16 @@ func (f renameConflictReader) CaseRename(_ context.Context, _ string, req contra
 }
 
 func TestCaseRenameConsentAndResume(t *testing.T) {
-	for _, mode := range []string{"agree", "inherit", "wrong-extension", "cancel", "resume"} {
+	for _, mode := range []string{"agree", "inherit", "wrong-extension", "cancel", "resume", "received", "decline-received"} {
 		t.Run(mode, func(t *testing.T) {
 			pending := mode == "resume"
-			resolver := renameConflictReader{pending: pending, calls: make(chan contract.CaseRenameRequest, 3)}
-			view := lifecycleView(contract.CapRepoConflictReview, contract.CapRepoCaseRename)
+			received := mode == "received" || mode == "decline-received"
+			resolver := renameConflictReader{pending: pending, received: received, calls: make(chan contract.CaseRenameRequest, 3)}
+			caps := []string{contract.CapRepoConflictReview, contract.CapRepoCaseRename}
+			if received {
+				caps = append(caps, contract.CapRepoReceivedCaseRename)
+			}
+			view := lifecycleView(caps...)
 			view.Repos[0].Conflicts = 1
 			view.Repos[0].CaseRenamePending = pending
 			view.Servers[0].Repos[0] = view.Repos[0]
@@ -56,7 +66,8 @@ func TestCaseRenameConsentAndResume(t *testing.T) {
 			fake := &platformtest.Fake{
 				ConfirmFunc: func(_ context.Context, req platform.ConfirmRequest) (bool, error) {
 					dialogs <- req
-					return mode != "cancel" || req.ConfirmText != "Zmień nazwę na serwerze", nil
+					return (mode != "cancel" || req.ConfirmText != "Zmień nazwę na serwerze") &&
+						(mode != "decline-received" || req.ConfirmText != "Sprawdź i dokończ"), nil
 				},
 				PromptTextFunc: func(context.Context, platform.PromptTextRequest) (platform.PromptTextResult, error) {
 					switch mode {
@@ -80,6 +91,25 @@ func TestCaseRenameConsentAndResume(t *testing.T) {
 				got := awaitCh(t, resolver.calls, "resume request")
 				if got != (contract.CaseRenameRequest{Action: "resume"}) {
 					t.Fatal(got)
+				}
+			} else if received {
+				if r := awaitCh(t, resolver.calls, "discover received name"); r.Action != "discover" || r.Path != "cmp_pzt.dwg" {
+					t.Fatal(r)
+				}
+				local := awaitCh(t, dialogs, "confirm local reconciliation")
+				if !strings.Contains(local.Text, "cmp_pzt.dwg → already-renamed.dwg") || !strings.Contains(local.Text, "r3") {
+					t.Fatal(local)
+				}
+				if mode == "decline-received" {
+					select {
+					case r := <-resolver.calls:
+						t.Fatalf("declined reconciliation sent %+v", r)
+					case <-time.After(50 * time.Millisecond):
+					}
+					return
+				}
+				if r := awaitCh(t, resolver.calls, "settle received move"); r != (contract.CaseRenameRequest{Action: "settle_received", PlanID: "received-plan"}) {
+					t.Fatal(r)
 				}
 			} else {
 				if first.ConfirmText != "Zachowaj oba pliki" {

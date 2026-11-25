@@ -114,7 +114,8 @@ func (s *Server) canCaseRename(rs *RepoState, wc, url string) bool {
 func (s *Server) handleCaseRename(req contract.Request) contract.Response {
 	var payload contract.CaseRenameRequest
 	if len(req.Payload) > 16000 || contract.DecodePayload(req.Payload, &payload) != nil ||
-		(payload.Action != "plan" && payload.Action != "apply" && payload.Action != "resume") {
+		(payload.Action != "plan" && payload.Action != "apply" && payload.Action != "resume" &&
+			payload.Action != "discover" && payload.Action != "settle_received") {
 		return protoErr(req.RequestID, "proto.invalid_payload", nil)
 	}
 	rs := s.repoByID(req.RepoID)
@@ -131,6 +132,9 @@ func (s *Server) handleCaseRename(req contract.Request) contract.Response {
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
 	result, err := run(ctx, payload, admit)
+	if err != nil {
+		talk.With("conflict-review").Warnf("repo %s: case rename %s: %v", req.RepoID, payload.Action, err)
+	}
 	if err != nil || result == nil {
 		return contract.ErrResponse(req.RequestID, "SYNC-2030", "WARN", "RETRY_LOCAL", "sync.case_rename_unavailable", nil)
 	}

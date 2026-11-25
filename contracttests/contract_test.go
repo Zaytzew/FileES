@@ -225,6 +225,7 @@ func TestAdvertisedCapabilitiesMatchImplementedV1Subset(t *testing.T) {
 		contract.CapRepoIntentResolution:    true,
 		contract.CapRepoConflictReview:      true,
 		contract.CapRepoCaseRename:          true,
+		contract.CapRepoReceivedCaseRename:  true,
 		contract.CapRepoCommitRecovery:      true,
 		contract.CapNoticeList:              true,
 		contract.CapNoticeAck:               true,

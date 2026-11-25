@@ -87,7 +87,7 @@ func (c *Controller) startConflictReview(ctx context.Context, serverID, repoID s
 		}
 		lines = append(lines, c.uiText("conflictReview.readOnly", "Ten podgląd niczego nie zmienia."))
 		body := strings.Join(lines, "\n\n")
-		if canRename && c.offerCaseRename(ctx, resolver, repoID, key, title, body, result.Rows) {
+		if canRename && c.offerCaseRename(ctx, resolver, repoID, key, title, body, result.Rows, vm.HasCap(contract.CapRepoReceivedCaseRename)) {
 			return
 		}
 		if c.cfg.HistoryBrowser != nil && vm.CanBrowseHistory() && ownedHistoryRepository(vm, serverID, repoID) {
@@ -105,7 +105,7 @@ func (c *Controller) startConflictReview(ctx context.Context, serverID, repoID s
 	}()
 }
 
-func (c *Controller) offerCaseRename(ctx context.Context, resolver CaseRenameResolver, repoID, key, title, body string, rows []ConflictReviewRow) bool {
+func (c *Controller) offerCaseRename(ctx context.Context, resolver CaseRenameResolver, repoID, key, title, body string, rows []ConflictReviewRow, discover bool) bool {
 	var options []platform.ChoiceOption
 	peers := make(map[string]string)
 	for _, r := range rows {
@@ -136,6 +136,29 @@ func (c *Controller) offerCaseRename(ctx context.Context, resolver CaseRenameRes
 			return true
 		}
 		source = src
+	}
+	if discover {
+		closeProgress := c.showProgress(ctx, c.uiText("caseRename.checking", "Sprawdzanie nazwy…"), source)
+		read, cancel := context.WithTimeout(ctx, 95*time.Second)
+		plan, err := resolver.CaseRename(read, repoID, contract.CaseRenameRequest{Action: "discover", Path: source})
+		cancel()
+		closeProgress()
+		if err != nil || plan == nil || plan.Source != source ||
+			(plan.State != "needs_name" && (plan.State != "received" || plan.PlanID == "" || plan.Sibling != peers[source] ||
+				plan.BaseRevision < 1 || path.Dir(plan.Destination) != path.Dir(source) ||
+				portablepath.SegmentProblem(path.Base(plan.Destination)) != nil || strings.EqualFold(plan.Destination, source))) {
+			c.reportActionError(ctx, key, c.uiText("conflictReview.failed", "Nie można sprawdzić konfliktów"), c.actionErrorBody(err))
+			return true
+		}
+		if plan.State == "received" {
+			ok, err := c.cfg.Prompter.Confirm(ctx, platform.ConfirmRequest{Title: title,
+				Text:        fmt.Sprintf(c.uiText("caseRename.received", "W historii serwera potwierdzono zmianę %s → %s. Rozliczyć stary konflikt w tej kopii (r%d)?"), source, plan.Destination, plan.BaseRevision),
+				ConfirmText: c.uiText("caseRename.resume", "Sprawdź i dokończ"), CancelText: c.uiText("action.close", "Zamknij")})
+			if err == nil && ok {
+				c.finishCaseRename(ctx, resolver, repoID, key, title, contract.CaseRenameRequest{Action: "settle_received", PlanID: plan.PlanID})
+			}
+			return true
+		}
 	}
 	name, err := c.cfg.Prompter.PromptText(ctx, platform.PromptTextRequest{Title: title, MaxLength: 255,
 		Text:  c.uiText("caseRename.prompt", "Wpisz nową nazwę. Jeśli pominiesz rozszerzenie, FileES zachowa dotychczasowe. Odwołania w projektach nie zostaną zmienione.") + "\n\n" + source,

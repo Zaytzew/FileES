@@ -1,5 +1,6 @@
 // GUI presentation catalogue. Keep keys and named arguments aligned across languages.
 export default {
+  "caseRename.received": "El historial del servidor confirma el cambio de nombre %s → %s. ¿Resolver el conflicto anterior en esta copia de trabajo (r%d)?",
   "folderAlerts.label": "Carpetas que requieren atención",
   "conflictReview.loading": "Comprobando conflictos…",
   "conflictReview.action": "Revisar conflictos",

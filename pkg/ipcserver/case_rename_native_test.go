@@ -20,6 +20,8 @@ import (
 
 type caseRenameNative interface {
 	client.RemoteTreeMover
+	ReceivedCaseShadow(context.Context, string, client.CaseShadowSelection) (string, int64, error)
+	SettleReceivedCaseShadow(context.Context, string, client.CaseShadowSelection, int64, func() bool) error
 	PlanCaseShadow(context.Context, string, client.CaseShadowSelection) (int64, error)
 	FinishCaseShadow(context.Context, string, client.CaseShadowSelection, int64) error
 	HistoryRepositoryUUID(context.Context, string) (string, error)
@@ -77,8 +79,11 @@ func TestCaseRenameIPCWithNativeSVNDecisionAndRestart(t *testing.T) {
 	u := svnurl.File(repo)
 	run("svnmucc", "-m", "first", "put", first, u+"/CMP_PZT.dwg")
 	run("svn", "checkout", u, wc, "--non-interactive")
+	receiverWC := filepath.Join(root, "receiver")
+	run("svn", "checkout", u, receiverWC, "--non-interactive")
 	run("svnmucc", "-m", "second", "put", second, u+"/cmp_pzt.dwg")
 	run("svn", "update", wc, "--non-interactive")
+	run("svn", "update", receiverWC, "--non-interactive", "--accept", "postpone")
 	must(os.MkdirAll(filepath.Join(wc, ".filees", "state"), 0700))
 	must(os.WriteFile(filepath.Join(wc, "CMP_PZT.dwg"), []byte("first model locally edited"), 0600))
 	cli := client.New(client.Options{NativeSVNPath: helper, SvnPath: filepath.Join(root, "not-installed.exe")})
@@ -123,6 +128,11 @@ func TestCaseRenameIPCWithNativeSVNDecisionAndRestart(t *testing.T) {
 	if !review.CaseRenameAvailable || review.Total != 1 || review.CaseRenamePending {
 		t.Fatalf("wrong review: %+v", review)
 	}
+	var initial contract.CaseRenameResult
+	requireOK(call(contract.CmdRepoCaseRename, contract.CaseRenameRequest{Action: "discover", Path: planReq.Path}), &initial)
+	if initial.State != "needs_name" || initial.Source != planReq.Path || initial.PlanID != "" {
+		t.Fatalf("ordinary collision diverted into local reconciliation: %+v", initial)
+	}
 	plan := newPlan()
 	if commit.HasPendingCaseRename(wc) || fault.sends != 0 {
 		t.Fatal("preview changed data")
@@ -150,6 +160,47 @@ func TestCaseRenameIPCWithNativeSVNDecisionAndRestart(t *testing.T) {
 	if result.State != "pending" || !projected.Snapshot().CaseRenamePending || fault.sends != 1 {
 		t.Fatalf("lost result was not retained: %+v sends=%d", result, fault.sends)
 	}
+	// A different installation only receives the move. It has no sender
+	// journal and must never need the sender's operation ID or a new commit.
+	senderWC := wc
+	wc = receiverWC
+	must(os.MkdirAll(filepath.Join(wc, ".filees", "state"), 0700))
+	must(os.WriteFile(filepath.Join(wc, "CMP_PZT.dwg"), []byte("receiver edit"), 0600))
+	run("svn", "update", "--non-interactive", "--accept", "postpone", "-r", "3", wc)
+	daemon, _, _ = newDaemon(cli)
+	lookup := contract.CaseRenameRequest{Action: "discover", Path: "cmp_pzt.dwg"}
+	var received contract.CaseRenameResult
+	requireOK(call(contract.CmdRepoCaseRename, lookup), &received)
+	if received.State != "received" || received.Source != lookup.Path || received.Destination != planReq.NewName ||
+		received.Sibling != "CMP_PZT.dwg" || received.BaseRevision != 3 || received.PlanID == "" || commit.HasPendingCaseRename(wc) {
+		t.Fatalf("wrong received plan: %+v", received)
+	}
+	if r := call(contract.CmdRepoCaseRename, contract.CaseRenameRequest{Action: "apply", PlanID: received.PlanID}); r.Status == contract.StatusOK {
+		t.Fatal("local plan authorized a server operation")
+	}
+	settle := contract.CaseRenameRequest{Action: "settle_received", PlanID: received.PlanID}
+	dest := filepath.Join(wc, planReq.NewName)
+	must(os.WriteFile(dest, []byte("new local edit"), 0600))
+	if r := call(contract.CmdRepoCaseRename, settle); r.Status == contract.StatusOK {
+		t.Fatal("edited destination accepted")
+	}
+	must(os.WriteFile(dest, []byte("second model"), 0600))
+	requireOK(call(contract.CmdRepoCaseRename, lookup), &received)
+	settle.PlanID = received.PlanID
+	requireOK(call(contract.CmdRepoCaseRename, settle), &result)
+	review = contract.ConflictReview{}
+	requireOK(call(contract.CmdRepoConflictReview, nil), &review)
+	if result.State != "completed" || review.Total != 0 || commit.HasPendingCaseRename(wc) ||
+		run("svnlook", "youngest", repo) != "3" {
+		t.Fatalf("unexpected receiver outcome: %+v %+v", result, review)
+	}
+	for name, want := range map[string]string{"CMP_PZT.dwg": "receiver edit", planReq.NewName: "second model"} {
+		got, err := os.ReadFile(filepath.Join(wc, name))
+		if err != nil || string(got) != want {
+			t.Fatalf("receiver changed %s: %q %v", name, got, err)
+		}
+	}
+	wc = senderWC
 	// New daemon, empty RAM: it can inspect the retained decision but never
 	// replay Apply. The native engine verifies the actual commit via history.
 	daemon, projected, _ = newDaemon(cli)

@@ -34,6 +34,147 @@ func (s CaseShadowSelection) validate() error {
 	return nil
 }
 
+// ReceivedCaseShadow identifies a move made by another working copy. An empty
+// destination means that the two original names still exist at this HEAD.
+func (c *execClient) ReceivedCaseShadow(ctx context.Context, wc string, s CaseShadowSelection) (string, int64, error) {
+	m := s.Move
+	if !remoteTreePath(m.Source) || !remoteTreePath(s.Sibling) || m.Source == s.Sibling ||
+		path.Dir(m.Source) != path.Dir(s.Sibling) || !strings.EqualFold(m.Source, s.Sibling) {
+		return "", 0, errors.New("invalid case conflict paths")
+	}
+	server, err := c.nativeTargetInfo(ctx, m.RootURL)
+	if err != nil {
+		return "", 0, err
+	}
+	if server.Revision != m.BaseRevision || server.URL != m.RootURL || server.ReposRootURL != m.RootURL || server.ReposUUID != m.UUID {
+		return "", 0, errors.New("case conflict repository or HEAD changed")
+	}
+	entries, err := c.caseParentEntries(ctx, m)
+	if err != nil {
+		return "", 0, err
+	}
+	var source, sibling bool
+	for _, entry := range entries {
+		switch entry.Name {
+		case path.Base(m.Source):
+			source = entry.Kind == "file"
+		case path.Base(s.Sibling):
+			sibling = entry.Kind == "file"
+		default:
+			if strings.EqualFold(entry.Name, path.Base(m.Source)) {
+				return "", 0, errors.New("additional case alias on server")
+			}
+		}
+	}
+	if !sibling {
+		return "", 0, errors.New("case conflict sibling missing from server")
+	}
+	if source {
+		return "", 0, nil
+	}
+	local, err := c.nativeInfo(ctx, wc, "")
+	if err != nil {
+		return "", 0, err
+	}
+	if local.URL != server.URL || local.ReposUUID != server.ReposUUID || local.Revision != server.Revision {
+		return "", 0, errors.New("case move not yet received in this working copy")
+	}
+	victim, err := c.nativeInfo(ctx, wc, m.Source)
+	if err != nil {
+		return "", 0, err
+	}
+	origin := victim.Revision
+	if victim.ReposUUID != m.UUID || origin < 1 || origin >= server.Revision || server.Revision-origin > 4096 {
+		return "", 0, errors.New("case conflict origin outside verifiable history")
+	}
+	history, err := c.HistoryLog(ctx, m.RootURL, server.Revision, origin+1, int(server.Revision-origin))
+	if err != nil {
+		return "", 0, err
+	}
+	dest, moved, err := receivedCaseDestination(history, m.Source, origin, server.Revision)
+	if err != nil {
+		return "", 0, err
+	}
+	s.Move.Destination = dest
+	if err := s.validate(); err != nil {
+		return "", 0, err
+	}
+	var found bool
+	for _, entry := range entries {
+		if strings.EqualFold(entry.Name, path.Base(dest)) {
+			if entry.Name != path.Base(dest) || entry.Kind != "file" || entry.LastChangedRevision != moved {
+				return "", 0, errors.New("received case destination changed")
+			}
+			found = true
+		}
+	}
+	if !found {
+		return "", 0, errors.New("received case destination missing")
+	}
+	return dest, origin, nil
+}
+
+// Require one uninterrupted lineage from the incoming conflict. A replacement
+// of its parent or a second successor makes the local metadata ambiguous.
+func receivedCaseDestination(history []HistoryCommit, source string, origin, head int64) (string, int64, error) {
+	var dest string
+	var moved int64
+	if int64(len(history)) != head-origin {
+		return "", 0, errors.New("incomplete case conflict history")
+	}
+	for i, entry := range history {
+		if entry.Revision != head-int64(i) || len(entry.Changes) == 0 {
+			return "", 0, errors.New("incomplete case conflict revision")
+		}
+		var deleted bool
+		var copied string
+		for _, change := range entry.Changes {
+			if change.Path == "" || strings.HasPrefix(source, change.Path+"/") {
+				return "", 0, errors.New("case conflict parent changed")
+			}
+			if change.Path == source {
+				if change.Action != "D" || change.Kind != "file" {
+					return "", 0, errors.New("case conflict source changed")
+				}
+				deleted = true
+			}
+			if change.CopyFromPath == source {
+				if copied != "" || change.Action != "A" || change.Kind != "file" || change.CopyFromRevision != entry.Revision-1 {
+					return "", 0, errors.New("ambiguous case conflict copy")
+				}
+				copied = change.Path
+			}
+		}
+		if deleted || copied != "" {
+			if moved != 0 || !deleted || copied == "" || len(entry.Changes) != 2 {
+				return "", 0, errors.New("case conflict history does not prove a unique move")
+			}
+			dest, moved = copied, entry.Revision
+		}
+	}
+	if moved == 0 {
+		return "", 0, errors.New("no received case move")
+	}
+	return dest, moved, nil
+}
+
+// SettleReceivedCaseShadow rechecks the server evidence before allowing the
+// existing native WC writer to verify both files and retire the old metadata.
+func (c *execClient) SettleReceivedCaseShadow(ctx context.Context, wc string, s CaseShadowSelection, origin int64, admit func() bool) error {
+	dest, got, err := c.ReceivedCaseShadow(ctx, wc, s)
+	if err != nil {
+		return err
+	}
+	if origin <= 0 || got != origin || dest != s.Move.Destination {
+		return errors.New("received case move no longer matches the decision")
+	}
+	if admit == nil || !admit() || ctx.Err() != nil {
+		return errors.ErrUnsupported
+	}
+	_, err = c.caseShadow(ctx, wc, s, origin, s.Move.BaseRevision)
+	return err
+}
+
 // PlanCaseShadow proves both spellings and the free destination against one
 // explicit HEAD and the matching local WC. It is read-only and does not
 // supply publication permission or the person's consent.
@@ -55,16 +196,7 @@ func (c *execClient) PlanCaseShadow(ctx context.Context, wc string, s CaseShadow
 		info.ReposUUID != m.UUID || info.Revision != m.BaseRevision {
 		return 0, errors.New("case conflict: server HEAD or repository binding changed")
 	}
-	parentURL := m.RootURL
-	if dir := path.Dir(m.Source); dir != "." {
-		u, err := url.Parse(m.RootURL)
-		if err != nil {
-			return 0, err
-		}
-		u.Path, u.RawPath = strings.TrimSuffix(u.Path, "/")+"/"+dir, ""
-		parentURL = u.String()
-	}
-	entries, err := c.HistoryList(ctx, parentURL, m.BaseRevision)
+	entries, err := c.caseParentEntries(ctx, m)
 	if err != nil {
 		return 0, err
 	}
@@ -84,6 +216,17 @@ func (c *execClient) PlanCaseShadow(ctx context.Context, wc string, s CaseShadow
 		return 0, errors.New("case conflict: both exact file names are not present at the planned HEAD")
 	}
 	return origin, nil
+}
+
+func (c *execClient) caseParentEntries(ctx context.Context, m RemoteTreeMove) ([]HistoryEntry, error) {
+	parent, err := url.Parse(m.RootURL)
+	if err != nil {
+		return nil, err
+	}
+	if dir := path.Dir(m.Source); dir != "." {
+		parent.Path, parent.RawPath = strings.TrimSuffix(parent.Path, "/")+"/"+dir, ""
+	}
+	return c.HistoryList(ctx, parent.String(), m.BaseRevision)
 }
 
 func (c *execClient) inspectCaseShadow(ctx context.Context, wc string, s CaseShadowSelection) (int64, error) {

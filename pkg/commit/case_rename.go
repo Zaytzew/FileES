@@ -27,6 +27,8 @@ var errCaseRenamePending = errors.New("a confirmed filename decision is awaiting
 
 type caseRenameClient interface {
 	client.RemoteTreeMover
+	ReceivedCaseShadow(context.Context, string, client.CaseShadowSelection) (string, int64, error)
+	SettleReceivedCaseShadow(context.Context, string, client.CaseShadowSelection, int64, func() bool) error
 	HistoryRepositoryUUID(context.Context, string) (string, error)
 	PlanCaseShadow(context.Context, string, client.CaseShadowSelection) (int64, error)
 	FinishCaseShadow(context.Context, string, client.CaseShadowSelection, int64) error
@@ -36,6 +38,7 @@ type caseRenameDecision struct {
 	Schema, RepoID, ClientUUID, WC, RootID, StateID string
 	Selection                                       client.CaseShadowSelection
 	Origin                                          int64
+	received                                        bool      // local-only plan; never journaled or sent to the editor
 	expires                                         time.Time // intentionally not journaled: persisted state never authorizes a send
 }
 
@@ -119,11 +122,12 @@ func (s *Service) CaseRename(ctx context.Context, req contract.CaseRenameRequest
 	c := s.Cli.(caseRenameClient)
 	var decision *caseRenameDecision
 	switch req.Action {
-	case "plan":
+	case "plan", "discover":
 		s.caseRenamePlan = nil
-		if req.PlanID != "" || len(req.Path) > 4096 || !safeIntentPath(req.Path) ||
-			len(req.NewName) > 255 || portablepath.SegmentProblem(req.NewName) != nil ||
-			!strings.EqualFold(path.Ext(req.Path), path.Ext(req.NewName)) {
+		discover := req.Action == "discover"
+		if req.PlanID != "" || len(req.Path) > 4096 || !safeIntentPath(req.Path) || (discover && req.NewName != "") ||
+			(!discover && (len(req.NewName) > 255 || portablepath.SegmentProblem(req.NewName) != nil ||
+				!strings.EqualFold(path.Ext(req.Path), path.Ext(req.NewName)))) {
 			return nil, errors.New("invalid or incompatible filename")
 		}
 		peer := conflictCaseAlias(wc, req.Path)
@@ -147,7 +151,17 @@ func (s *Service) CaseRename(ctx context.Context, req contract.CaseRenameRequest
 			Source: req.Path, Destination: path.Join(path.Dir(req.Path), req.NewName),
 			Message: "FileES: preserve both files with distinct names",
 		}, Sibling: peer}
-		origin, err := c.PlanCaseShadow(ctx, wc, sel)
+		var origin int64
+		state := "planned"
+		if discover {
+			sel.Move.Destination, origin, err = c.ReceivedCaseShadow(ctx, wc, sel)
+			if err == nil && sel.Move.Destination == "" && admit() {
+				return &contract.CaseRenameResult{State: "needs_name", Source: req.Path}, nil
+			}
+			state = "received"
+		} else {
+			origin, err = c.PlanCaseShadow(ctx, wc, sel)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -155,14 +169,15 @@ func (s *Service) CaseRename(ctx context.Context, req contract.CaseRenameRequest
 			return nil, errors.ErrUnsupported
 		}
 		decision = &caseRenameDecision{Schema: caseRenameSchema, RepoID: s.repoID, ClientUUID: s.UUID,
-			WC: wc, RootID: rootID, StateID: stateID, Selection: sel, Origin: origin, expires: time.Now().Add(5 * time.Minute)}
+			WC: wc, RootID: rootID, StateID: stateID, Selection: sel, Origin: origin, received: discover, expires: time.Now().Add(5 * time.Minute)}
 		s.caseRenamePlan = decision
 		m := sel.Move
-		return &contract.CaseRenameResult{State: "planned", PlanID: m.OperationID, Source: m.Source,
+		return &contract.CaseRenameResult{State: state, PlanID: m.OperationID, Source: m.Source,
 			Sibling: peer, Destination: m.Destination, BaseRevision: head}, nil
-	case "apply":
+	case "apply", "settle_received":
 		decision = s.caseRenamePlan
-		if req.Path != "" || req.NewName != "" || decision == nil || req.PlanID != decision.Selection.Move.OperationID ||
+		if req.Path != "" || req.NewName != "" || decision == nil || decision.received != (req.Action == "settle_received") ||
+			req.PlanID != decision.Selection.Move.OperationID ||
 			!time.Now().Before(decision.expires) {
 			return nil, errors.New("filename decision is no longer current")
 		}
@@ -190,6 +205,21 @@ func (s *Service) CaseRename(ctx context.Context, req contract.CaseRenameRequest
 		done := s.setOperation("sync")
 		defer done()
 		m := decision.Selection.Move
+		if req.Action == "settle_received" {
+			if !admit() || ctx.Err() != nil {
+				return errors.ErrUnsupported
+			}
+			if err := c.SettleReceivedCaseShadow(ctx, wc, decision.Selection, decision.Origin, admit); err != nil {
+				return err
+			}
+			rows, err := s.Cli.Status(ctx, wc, nil)
+			if err != nil {
+				return err
+			}
+			s.publishConflictCount(len(workingCopyConflictPaths(rows)))
+			result.State = "completed"
+			return nil
+		}
 		if req.Action == "apply" {
 			// Check every predicate again after the user confirms. A saved
 			// journal is evidence of a possibly sent operation, not a retry queue.

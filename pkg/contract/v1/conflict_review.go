@@ -1,10 +1,11 @@
 package contract
 
 const (
-	CmdRepoConflictReview = "repo.conflicts.review"
-	CapRepoConflictReview = "repo.conflicts.review.v1"
-	CmdRepoCaseRename     = "repo.conflicts.case_rename"
-	CapRepoCaseRename     = "repo.conflicts.case_rename.v1"
+	CmdRepoConflictReview     = "repo.conflicts.review"
+	CapRepoConflictReview     = "repo.conflicts.review.v1"
+	CmdRepoCaseRename         = "repo.conflicts.case_rename"
+	CapRepoCaseRename         = "repo.conflicts.case_rename.v1"
+	CapRepoReceivedCaseRename = "repo.conflicts.received_case_rename.v1"
 )
 
 // ConflictReview is a fresh inventory, not a consent or a mutation plan.
@@ -16,8 +17,8 @@ type ConflictReview struct {
 	CaseRenamePending   bool                  `json:"case_rename_pending,omitempty"`
 }
 
-// CaseRenameRequest has disjoint plan/apply/resume variants. Only apply
-// carries a daemon-issued decision token; resume can never send a new move.
+// A plan token authorizes only its matching apply or settle_received action.
+// Discovery reads history; resume only inspects a previously recorded decision.
 type CaseRenameRequest struct {
 	Action  string `json:"action"`
 	Path    string `json:"path,omitempty"`
@@ -26,7 +27,7 @@ type CaseRenameRequest struct {
 }
 
 type CaseRenameResult struct {
-	State        string `json:"state"` // planned | completed | pending
+	State        string `json:"state"` // needs_name | received | planned | completed | pending
 	PlanID       string `json:"plan_id,omitempty"`
 	Source       string `json:"source,omitempty"`
 	Sibling      string `json:"sibling,omitempty"`

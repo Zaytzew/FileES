@@ -13,6 +13,35 @@ import (
 	"github.com/google/uuid"
 )
 
+func TestReceivedCaseDestinationRequiresUnbrokenHistory(t *testing.T) {
+	const source, dest = "design/model.dwg", "design/second.dwg"
+	move := HistoryCommit{Revision: 3, Changes: []HistoryChange{
+		{Action: "D", Kind: "file", Path: source},
+		{Action: "A", Kind: "file", Path: dest, CopyFromPath: source, CopyFromRevision: 2},
+	}}
+	for _, tc := range []struct {
+		name  string
+		later HistoryChange
+		ok    bool
+	}{
+		{"unrelated", HistoryChange{Action: "M", Path: "other"}, true},
+		{"source reused", HistoryChange{Action: "A", Path: source}, false},
+		{"different parent lineage", HistoryChange{Action: "R", Path: "design"}, false},
+		{"second successor", HistoryChange{Action: "A", Path: "another", CopyFromPath: source, CopyFromRevision: 2}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			log := []HistoryCommit{{Revision: 4, Changes: []HistoryChange{tc.later}}, move}
+			got, rev, err := receivedCaseDestination(log, source, 2, 4)
+			if (err == nil) != tc.ok || tc.ok && (got != dest || rev != 3) {
+				t.Fatal(got, rev, err)
+			}
+		})
+	}
+	if _, _, err := receivedCaseDestination([]HistoryCommit{move}, source, 2, 4); err == nil {
+		t.Fatal("incomplete history accepted")
+	}
+}
+
 func TestNativeCaseShadowPreservesBothAndRecoversLostReceipt(t *testing.T) {
 	for _, scenario := range []string{"normal_completion", "interrupted_after_pinned_update"} {
 		t.Run(scenario, func(t *testing.T) { testNativeCaseShadow(t, scenario == "interrupted_after_pinned_update") })

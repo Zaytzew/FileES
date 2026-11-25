@@ -1095,7 +1095,12 @@ func (s *Service) pollOnce(ctx context.Context, wc, headRevPath string) {
 		s.Logger.Warnf("poll: svn status before update failed: %v — update deferred", err)
 		return
 	}
-	if BlocksUpdate(wc, status) {
+	blocked, err := s.blocksIncomingUpdate(ctx, wc, status)
+	if err != nil {
+		s.Logger.Warnf("poll: checking previously moved file: %v", err)
+		return
+	}
+	if blocked {
 		s.Logger.Infof("poll: update deferred while working copy contains local removals")
 		return
 	}

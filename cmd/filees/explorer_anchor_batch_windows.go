@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"filees/pkg/anchorqueue"
+	"filees/pkg/client"
 	"filees/pkg/commit"
 	contract "filees/pkg/contract/v1"
 	"filees/pkg/errcat"
@@ -165,7 +166,17 @@ func (a anchorBatchAdapter) selectionSnapshot(ctx context.Context, p contract.Re
 		}
 		return answer.States, nil
 	})
-	selection.revision = revision
+	if err == nil && p.Action == "download" {
+		err = confirmBatchRevisions(ctx, selection.files, revision, func(ctx context.Context, base, head int64) ([]client.HistoryCommit, error) {
+			proof, ok := svn.(interface {
+				CompleteRootHistory(context.Context, string, int64, int64) ([]client.HistoryCommit, error)
+			})
+			if !ok {
+				return nil, errors.New("cannot verify older placeholder revisions")
+			}
+			return proof.CompleteRootHistory(ctx, record.RepoURL, base, head)
+		})
+	}
 	selection.rootID = rootID
 	// Legacy exact execution includes HEAD and all metadata. Durable release
 	// uses separate fixed membership and checks the current published version.
@@ -251,7 +262,7 @@ func (a anchorBatchAdapter) executeSnapshot(ctx context.Context, p contract.Repo
 			} // already remote; no destructive operation
 			return a.manager.releaseFileHeld(ctx, record, file.rel)
 		}
-		return a.download(ctx, record, file, selection.revision)
+		return a.download(ctx, record, file, file.fetchRevision)
 	})
 	if err != nil {
 		if result.Completed == 0 && errors.Is(err, errAnchorReleasePreEffectBusy) {

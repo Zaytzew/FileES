@@ -278,6 +278,44 @@ func TestWorkingCopyRecoveryDoesNotFenceTheCommitItAwaits(t *testing.T) {
 	}
 }
 
+type incomingMoveClient struct {
+	*revisionClient
+	rev           int64
+	targetUpdates int
+}
+
+func (c *incomingMoveClient) ReceivedMissingFileRevision(context.Context, string, string, string) (int64, error) {
+	return c.rev, nil
+}
+func (c *incomingMoveClient) UpdateReceivedMissingFile(_ context.Context, wc, path string, rev int64) error {
+	if path != "plan.pdf" || rev != 264 || !HasPendingWorkingCopyRecovery(wc) {
+		return errors.New("wrong target or missing recovery fence")
+	}
+	c.targetUpdates++
+	c.status = nil
+	return nil
+}
+
+func TestPollSparseMixedBaseReceivesMoveBeforeUpdate(t *testing.T) {
+	for _, proven := range []bool{false, true} {
+		wc := t.TempDir()
+		state := filepath.Join(wc, ".filees", "state")
+		if err := os.MkdirAll(state, 0700); err != nil {
+			t.Fatal(err)
+		}
+		c := &incomingMoveClient{revisionClient: &revisionClient{local: 33, remote: 264, status: []client.StatusEntry{{Path: "plan.pdf", Item: "missing", Props: "none"}}}}
+		if proven {
+			c.rev = 264
+		}
+		s := &Service{Cli: c, Anchor: true, RepoURL: "svn://fixture/repo", cachePath: filepath.Join(wc, ".filees", "commit_cache", "cache.json")}
+		s.BindWorkingCopy("repo", wc)
+		s.pollOnce(t.Context(), wc, filepath.Join(state, "head.rev"))
+		if HasPendingWorkingCopyRecovery(wc) || proven && (c.targetUpdates != 1 || c.update != 1) || !proven && (c.targetUpdates != 0 || c.update != 0) {
+			t.Fatalf("proven=%t targeted=%d updated=%d", proven, c.targetUpdates, c.update)
+		}
+	}
+}
+
 type projectionCompletionClient struct {
 	*revisionClient
 	complete func() error

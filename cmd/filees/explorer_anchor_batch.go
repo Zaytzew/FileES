@@ -30,15 +30,15 @@ const anchorBatchPathBytes = 8 << 20
 var errAnchorReleaseLocalWork = errors.New("folder contains local work awaiting publication")
 
 type anchorBatchFile struct {
-	rel   string
-	state cfapiAnswer
+	rel           string
+	state         cfapiAnswer
+	fetchRevision int64
 }
 
 type anchorBatchSelection struct {
-	preview  contract.RepoAnchorPlan
-	files    []anchorBatchFile
-	revision int64
-	rootID   string
+	preview contract.RepoAnchorPlan
+	files   []anchorBatchFile
+	rootID  string
 }
 
 // Bounded daemon-owned confirmations: the GUI submits only the returned digest,
@@ -211,7 +211,7 @@ func anchorBatchPlanSnapshot(ctx context.Context, manifest, selection, action, b
 			if result.preview.Bytes > math.MaxInt64-*state.Size {
 				return result, errors.New("folder size overflow")
 			}
-			result.files = append(result.files, anchorBatchFile{batch[i], state})
+			result.files = append(result.files, anchorBatchFile{rel: batch[i], state: state})
 			result.preview.Files++
 			if action != "release" || !state.Partial {
 				result.preview.Bytes += *state.Size
@@ -223,6 +223,55 @@ func anchorBatchPlanSnapshot(ctx context.Context, manifest, selection, action, b
 		result.preview.SelectionFingerprint = hex.EncodeToString(consent.Sum(nil))
 	}
 	return result, nil
+}
+
+// Confirm every older identity before allowing the first file action. The
+// preview and its execution both walk the exact, immutable selected manifest.
+func confirmBatchRevisions(ctx context.Context, files []anchorBatchFile, head int64, history func(context.Context, int64, int64) ([]client.HistoryCommit, error)) error {
+	oldest := head
+	for i := range files {
+		f := &files[i]
+		rel, pin, size, ok := parseAnchorRemoteIdentity(f.state.Identity)
+		if !ok || rel != f.rel || pin > head || (pin > 0 && (f.state.Size == nil || *f.state.Size != size)) {
+			return fmt.Errorf("folder selection differs from placeholder %q", f.rel)
+		}
+		f.fetchRevision = head
+		if pin > 0 {
+			f.fetchRevision = pin
+			oldest = min(oldest, pin)
+		}
+	}
+	if oldest == head {
+		return ctx.Err()
+	}
+	rows, err := history(ctx, oldest, head)
+	if err != nil {
+		return err
+	}
+	latest := map[string]int64{}
+	for _, row := range rows {
+		for _, change := range row.Changes {
+			p := portablepath.CollisionKey(change.Path)
+			latest[p] = max(latest[p], row.Revision)
+		}
+	}
+	for _, f := range files {
+		p := portablepath.CollisionKey(f.rel)
+		for {
+			if latest[p] > f.fetchRevision {
+				return fmt.Errorf("%w: %q changed after its placeholder revision r%d; synchronize the folder before downloading", ipcserver.ErrAnchorSelectionChanged, f.rel, f.fetchRevision)
+			}
+			if p == "" {
+				break
+			}
+			if i := strings.LastIndexByte(p, '/'); i >= 0 {
+				p = p[:i]
+			} else {
+				p = ""
+			}
+		}
+	}
+	return ctx.Err()
 }
 
 func anchorBatchSafePath(rel string) bool {

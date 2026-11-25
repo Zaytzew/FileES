@@ -199,7 +199,11 @@ func (s *Service) recoverWorkingCopy(ctx context.Context, wc string) (out string
 	if err != nil {
 		return "", err
 	}
-	if BlocksUpdate(wc, status) {
+	blocked, err := s.blocksIncomingUpdate(ctx, wc, status)
+	if err != nil {
+		return "", err
+	}
+	if blocked {
 		// Cleanup has positively drained the SVN work queue. These are the
 		// user's local removals waiting to publish, not unfinished SVN work.
 		// Retaining our fence here would prevent the very commit we await.

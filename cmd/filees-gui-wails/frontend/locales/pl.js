@@ -29,6 +29,8 @@ export default {
   "conflictReview.more": "Pokazano %d z %d konfliktów.",
   "conflictReview.readOnly": "Ten podgląd niczego nie zmienia.",
   "conflictReview.history": "Otwórz historię repozytorium",
+  "retained.ordinary_file": "Zwykły plik lokalny zajmuje ścieżkę, którą SVN ma zwolnić. Możesz zachować go poza projektem.",
+  "retained.show": "Pokaż zachowaną kopię",
   "retained.preserve": "Zachowaj kopie i uzgodnij",
   "retained.confirm": "Zachować %d lokalnych plików poza folderem projektu i odebrać stan serwera? Oryginały trafią do %s. Powstanie też niezależna kopia bezpieczeństwa. Pliki nie zostaną ponownie opublikowane.",
   "retained.preserved": "Lokalne pliki zachowano w folderze FileES-odzyskane obok projektu. Synchronizacja dokończy uzgodnienie z serwerem.",

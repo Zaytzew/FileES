@@ -29,6 +29,8 @@ export default {
   "conflictReview.more": "Se muestran %d de %d conflictos.",
   "conflictReview.readOnly": "Esta revisión no modifica nada.",
   "conflictReview.history": "Abrir el historial del repositorio",
+  "retained.ordinary_file": "Un archivo local ocupa una ruta que SVN necesita liberar. Puedes conservarlo fuera del proyecto.",
+  "retained.show": "Mostrar la copia conservada",
   "retained.preserve": "Conservar copias y conciliar",
   "retained.confirm": "¿Conservar %d archivos locales fuera de la carpeta del proyecto y recibir el estado del servidor? Los originales se moverán a %s. También se conservará una copia de seguridad independiente. Los archivos no se volverán a publicar.",
   "retained.preserved": "Los archivos locales se conservaron en FileES-odzyskane junto al proyecto. La sincronización terminará la conciliación con el servidor.",

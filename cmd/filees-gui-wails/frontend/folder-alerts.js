@@ -13,6 +13,10 @@ export function folderAlertBadges(snapshot, canReview, t, escape) {
     if (!review && !damage && !revoked && repo.display_state !== "attention") continue;
     let action = "settings", label = "repo.problem.whatToDo";
     if (review) { action = "review_conflicts"; label = "conflictReview.action"; }
+    else if (repo.attached && !repo.server_deleted && repo.access === "rw" && repo.working_copy_recovery?.retained?.length &&
+             (snapshot.capabilities || []).includes("repo.recovery_preserve")) {
+      action = "preserve_recovery"; label = "retained.preserve";
+    }
     else if (damage) { action = "repair_anchor"; label = "anchorDamage.repair"; }
     else if (repo.server_deleted) {
       action = repo.local_copy_preserved ? "copy-info" : "journal";

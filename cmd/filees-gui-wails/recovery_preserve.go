@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"filees/internal/gui/platform"
 	contract "filees/pkg/contract/v1"
@@ -42,11 +43,15 @@ func (service *HeadBrowserService) PreserveRecovery(serverID, repoID string) (co
 		return zero, errors.New("no retained files in the current recovery plan")
 	}
 	archive := filepath.Join(filepath.Dir(repo.LocalPath), "FileES-odzyskane")
-	agreed, err := service.confirm(ctx, platform.ConfirmRequest{
+	prompt := platform.ConfirmRequest{
 		Title:       service.text("retained.preserve", "Zachowaj kopie i uzgodnij"),
 		Text:        fmt.Sprintf(service.text("retained.confirm", "Zachować %d lokalnych plików poza folderem projektu i odebrać stan serwera? Oryginały trafią do %s. Powstanie też niezależna kopia bezpieczeństwa. Pliki nie zostaną ponownie opublikowane."), plan.Files, archive),
 		ConfirmText: service.text("retained.preserve", "Zachowaj kopie i uzgodnij"), CancelText: service.text("common.cancel", "Anuluj"),
-	})
+	}
+	if len(plan.PreservePaths) > 0 {
+		prompt.Text += "\n\n" + strings.Join(plan.PreservePaths, "\n")
+	}
+	agreed, err := service.confirm(ctx, prompt)
 	if err != nil {
 		return zero, err
 	}
@@ -69,6 +74,14 @@ func (service *HeadBrowserService) PreserveRecovery(serverID, repoID string) (co
 	}
 	if result.State != "attached" || result.Completed != plan.Files || result.Total != plan.Files {
 		return *result, errors.New("preservation is incomplete; retained files remain protected")
+	}
+	if len(plan.PreservePaths) > 0 {
+		show, err := service.confirm(ctx, platform.ConfirmRequest{Title: service.text("retained.show", "Pokaż zachowaną kopię"), Text: service.text("retained.preserved", "Lokalne pliki zachowano. Synchronizacja dokończy uzgodnienie z serwerem.") + "\n" + archive, ConfirmText: service.text("retained.show", "Pokaż zachowaną kopię"), CancelText: service.text("common.close", "Zamknij")})
+		if err == nil && show {
+			if err = service.openPath(archive); err != nil {
+				return *result, err
+			}
+		}
 	}
 	return *result, nil
 }

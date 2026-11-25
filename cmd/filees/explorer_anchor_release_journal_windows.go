@@ -50,6 +50,7 @@ type anchorReleaseRecord struct {
 	Size     int64
 	SHA256   string
 	Phase    string
+	Ordinary bool `json:",omitempty"`
 }
 
 type anchorReleaseJournal struct {
@@ -348,7 +349,13 @@ func writeAnchorReleaseJSONFileLimit(dir, name string, value any, limit int) err
 // from SVN, not from Shell in-sync. inspect is the real metadata-only helper
 // check for this exact root and path, repeated while the byte guard is held.
 func prepareAnchorReleaseJournal(ctx context.Context, store string, identity anchorReleaseIdentity,
-	inspect func(context.Context) (cfapiAnswer, error)) (journal *anchorReleaseJournal, outcome error) {
+	inspect func(context.Context) (cfapiAnswer, error)) (*anchorReleaseJournal, error) {
+	return prepareAnchorPreservation(ctx, store, identity, inspect, nil)
+}
+
+// ordinary is supplied only by a confirmed, native file-remove observation.
+func prepareAnchorPreservation(ctx context.Context, store string, identity anchorReleaseIdentity,
+	inspect func(context.Context) (cfapiAnswer, error), ordinary *anchorRecoveryFile) (journal *anchorReleaseJournal, outcome error) {
 	if err := validateAnchorReleaseIdentity(identity); err != nil {
 		return nil, err
 	}
@@ -379,10 +386,18 @@ func prepareAnchorReleaseJournal(ctx context.Context, store string, identity anc
 	if numberErr == nil && usn > 0 && state.OK && state.Placeholder && state.Local && !state.Partial && !state.InSync {
 		return nil, fmt.Errorf("%w: source awaits publication", errAnchorReleaseMetadataBusy)
 	}
-	if numberErr != nil || usn <= 0 || !state.OK || !state.Placeholder || !state.Local || state.Partial || !state.InSync {
+	compatible := anchorRetainedMetadataCompatible
+	if ordinary != nil {
+		if !ordinary.matchesOrdinary(state) {
+			return nil, errors.New("ordinary recovery file changed")
+		}
+		compatible = func(a, b cfapiAnswer, size int64) bool {
+			return size == ordinary.Node.Size && ordinary.matchesOrdinary(a) && ordinary.matchesOrdinary(b)
+		}
+	} else if numberErr != nil || usn <= 0 || !state.OK || !state.Placeholder || !state.Local || state.Partial || !state.InSync {
 		return nil, errors.New("release source is not a clean full FileES file")
 	}
-	src, info, err := openAnchorReleaseFile(filepath.Join(identity.WC, identity.Rel), true)
+	src, info, err := openAnchorReleaseFile(filepath.Join(identity.WC, identity.Rel), ordinary == nil)
 	if err != nil {
 		if errors.Is(err, windows.ERROR_SHARING_VIOLATION) {
 			return nil, fmt.Errorf("%w: source is open: %v", errAnchorReleaseMetadataBusy, err)
@@ -391,11 +406,14 @@ func prepareAnchorReleaseJournal(ctx context.Context, store string, identity anc
 	}
 	defer src.Close()
 	size := int64(uint64(info.FileSizeHigh)<<32 | uint64(info.FileSizeLow))
+	if ordinary != nil && moveObjectID(anchorReleaseID(info)) != ordinary.FileID {
+		return nil, errors.New("ordinary file replaced")
+	}
 	guarded, err := inspect(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("inspect guarded release source: %w", err)
 	}
-	if !anchorRetainedMetadataCompatible(state, guarded, size) {
+	if !compatible(state, guarded, size) {
 		return nil, fmt.Errorf("%w: before copying", errAnchorReleaseMetadataBusy)
 	}
 	state = guarded
@@ -450,8 +468,11 @@ func prepareAnchorReleaseJournal(ctx context.Context, store string, identity anc
 	if err != nil {
 		return nil, fmt.Errorf("inspect retained release source: %w", err)
 	}
-	if !anchorRetainedMetadataCompatible(state, after, size) {
+	if !compatible(state, after, size) {
 		return nil, fmt.Errorf("%w: while retaining bytes", errAnchorReleaseMetadataBusy)
+	}
+	if ordinary != nil && digest != ordinary.SHA256 {
+		return nil, fmt.Errorf("%w: ordinary file content changed", errAnchorReleaseMetadataBusy)
 	}
 	if after.USN != state.USN {
 		// Do not substitute a later USN based merely on flags or timestamp.
@@ -476,7 +497,7 @@ func prepareAnchorReleaseJournal(ctx context.Context, store string, identity anc
 		return nil, err
 	}
 	record := anchorReleaseRecord{Version: 2, ID: id, Identity: identity, Root: anchorReleaseID(rootInfo),
-		Source: anchorReleaseID(info), USN: after.USN, Size: size, SHA256: digest, Phase: anchorReleasePhases[0]}
+		Source: anchorReleaseID(info), USN: after.USN, Ordinary: ordinary != nil, Size: size, SHA256: digest, Phase: anchorReleasePhases[0]}
 	if err := writeAnchorReleaseRecord(dir, 0, record); err != nil {
 		return nil, err
 	}

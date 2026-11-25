@@ -23,6 +23,7 @@ type ProjectionRemoval struct {
 	Root      string `json:"root"`
 	Path      string `json:"path"`
 	FileID    string `json:"file_id"`
+	Ordinary  bool   `json:"ordinary,omitempty"`
 }
 
 // LocalProjectionCompleter restores the virtual view under the service writer,
@@ -126,6 +127,9 @@ func (p *projectionSplitter) line(line []byte) error {
 	}
 	if err := p.ctx.Err(); err != nil {
 		return err
+	}
+	if request.Ordinary {
+		return errors.New("ordinary file requires explicit preservation")
 	}
 	_, err := fmt.Fprintf(p.ack, "projection-ok %s %d\n", p.token, request.Sequence)
 	if err == nil {

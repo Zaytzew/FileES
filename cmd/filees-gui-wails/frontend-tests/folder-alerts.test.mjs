@@ -19,6 +19,9 @@ test("header shortcuts are independent of drawers, scoped per folder and server,
   assert.match(html,/data-repo-id="two" data-server-id="S2" data-action="review_conflicts"/);
   assert.match(html,/Serwer A/); assert.match(html,/&lt;Projekt&gt;/);
   assert.doesNotMatch(render([other],{capabilities:[]}),/review_conflicts/);
+  const blocked={...repo,working_copy_recovery:{phase:"decision_required",retained:[{path:"old.pdf",reason:"ordinary_file"}]}};
+  assert.match(render([blocked],{capabilities:["repo.recovery_preserve"]}),/data-action="preserve_recovery"/);
+  assert.doesNotMatch(render([blocked],{capabilities:[]}),/data-action="preserve_recovery"/);
   assert.match(render([{...repo,anchor_damage_entries:2}]),/data-action="repair_anchor"/);
   assert.match(render([{...repo,server_deleted:true,local_copy_preserved:true}]),/data-action="copy-info"/);
   assert.match(render([{...repo,server_deleted:true}]),/data-action="journal"/);
@@ -40,8 +43,8 @@ test("badges use the existing controller or read-only view and never need a repo
   const calls=[];
   let click;
   const source=app.slice(app.indexOf('$("#folder-alerts").addEventListener'),app.indexOf('$("#intent-alerts").addEventListener'));
-  runInNewContext(source,{$:()=>({addEventListener:(_,cb)=>{click=cb;}}),openJournal:()=>calls.push("journal"),openDeletedCopyInfo:b=>calls.push(b.dataset.action),triggerAction:b=>calls.push([b.dataset.action,b.dataset.serverId,b.dataset.repoId])});
-  for(const action of ["review_conflicts","settings","copy-info","journal"]) click({target:{closest:()=>({dataset:{action,serverId:"S2",repoId:"two"}})}});
-  assert.deepEqual(calls,[["review_conflicts","S2","two"],["settings","S2","two"],"copy-info","journal"]);
+  runInNewContext(source,{$:()=>({addEventListener:(_,cb)=>{click=cb;}}),openJournal:()=>calls.push("journal"),preserveRecovery:b=>calls.push([b.dataset.action,b.dataset.serverId,b.dataset.repoId]),openDeletedCopyInfo:b=>calls.push(b.dataset.action),triggerAction:b=>calls.push([b.dataset.action,b.dataset.serverId,b.dataset.repoId])});
+  for(const action of ["review_conflicts","settings","preserve_recovery","copy-info","journal"]) click({target:{closest:()=>({dataset:{action,serverId:"S2",repoId:"two"}})}});
+  assert.deepEqual(calls,[["review_conflicts","S2","two"],["settings","S2","two"],["preserve_recovery","S2","two"],"copy-info","journal"]);
   assert.match(read("index.html"),/id="notification-dock"[^>]*>\s*<aside id="folder-alerts"/);
 });

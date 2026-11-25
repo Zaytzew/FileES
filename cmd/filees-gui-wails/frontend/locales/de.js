@@ -29,6 +29,8 @@ export default {
   "conflictReview.more": "%d von %d Konflikten werden angezeigt.",
   "conflictReview.readOnly": "Diese Ansicht ändert nichts.",
   "conflictReview.history": "Repository-Verlauf öffnen",
+  "retained.ordinary_file": "Eine lokale Datei belegt einen Pfad, den SVN freigeben muss. Sie können die Datei außerhalb des Projekts sichern.",
+  "retained.show": "Gesicherte Kopie anzeigen",
   "retained.preserve": "Kopien behalten und abgleichen",
   "retained.confirm": "%d lokale Dateien außerhalb des Projektordners behalten und den Serverstand empfangen? Die Originale werden nach %s verschoben. Eine unabhängige Sicherungskopie bleibt erhalten. Die Dateien werden nicht erneut veröffentlicht.",
   "retained.preserved": "Lokale Dateien wurden in FileES-odzyskane neben dem Projekt gesichert. Die Synchronisierung schließt den Abgleich mit dem Server ab.",

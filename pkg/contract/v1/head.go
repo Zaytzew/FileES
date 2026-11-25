@@ -34,10 +34,11 @@ type RepoAnchorPlanPayload struct {
 }
 
 type RepoAnchorPlan struct {
-	Directory   bool   `json:"directory"`
-	Files       int64  `json:"files"`
-	Bytes       int64  `json:"bytes"`
-	Fingerprint string `json:"fingerprint"`
+	PreservePaths []string `json:"preserve_paths,omitempty"` // display only, never accepted by execution
+	Directory     bool     `json:"directory"`
+	Files         int64    `json:"files"`
+	Bytes         int64    `json:"bytes"`
+	Fingerprint   string   `json:"fingerprint"`
 	// Download-only consent: attachment and selected paths/kinds/sizes, not
 	// a pinned version. Allows a fresh exact plan after publication, never a
 	// larger selection or silent re-confirmation of destructive release.

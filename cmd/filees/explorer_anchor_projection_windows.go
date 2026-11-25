@@ -100,6 +100,14 @@ func (m *anchorManager) projectSVNWorkItemHeld(ctx context.Context, record local
 	if err != nil {
 		return err
 	}
+	m.ordinaryWork.Delete(record.OperationID)
+	if request.Ordinary {
+		if err := rememberSVNProjection(record, root, tree, request); err != nil {
+			return err
+		}
+		m.ordinaryWork.Store(record.OperationID, ordinaryRecoveryWork{root, request.Path, request.FileID})
+		return client.NewProjectionConflict(tree.Revision, []client.ProjectionConflict{{Path: request.Path, Reason: client.ProjectionOrdinary}})
+	}
 	state, err := inspectAnchorDeleteFileState(ctx, m.helper, record.LocalPath, request.Path)
 	if err != nil {
 		return err
@@ -136,6 +144,25 @@ func (m *anchorManager) projectSVNWorkItemHeld(ctx context.Context, record local
 	// A durable hint is NOT deletion authority. It only forces the existing
 	// remote-tree observer to recreate this entry after successful SVN replay,
 	// even if the server revision is unchanged. Keep the canonical tree intact.
+	if err := rememberSVNProjection(record, root, tree, request); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	command := "recovery-remove"
+	if retain {
+		command = "recovery-retain"
+	}
+	if local {
+		command = "recovery-retain-local"
+	}
+	err = connection.bridge.connectedCommand(ctx, command, "tree-set", request.Path, state.Identity,
+		strconv.FormatInt(size, 10), request.FileID, state.USN)
+	return anchorProjectionProviderResult(err)
+}
+
+func rememberSVNProjection(record localrepo.Record, root anchorReleaseFileID, tree anchorRemoteTree, request client.ProjectionRemoval) error {
 	hints, err := loadAnchorRemoteTreeAt(record, root, anchorReprojectionPath(record.LocalPath))
 	if os.IsNotExist(err) {
 		hints = tree
@@ -161,22 +188,7 @@ func (m *anchorManager) projectSVNWorkItemHeld(ctx context.Context, record local
 		return err
 	}
 	hints.Projection = request.Operation + ":" + strconv.FormatUint(uint64(request.Sequence), 10)
-	if err := saveAnchorRemoteTreeAt(record, hints, anchorReprojectionPath(record.LocalPath)); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	command := "recovery-remove"
-	if retain {
-		command = "recovery-retain"
-	}
-	if local {
-		command = "recovery-retain-local"
-	}
-	err = connection.bridge.connectedCommand(ctx, command, "tree-set", request.Path, state.Identity,
-		strconv.FormatInt(size, 10), request.FileID, state.USN)
-	return anchorProjectionProviderResult(err)
+	return saveAnchorRemoteTreeAt(record, hints, anchorReprojectionPath(record.LocalPath))
 }
 
 func anchorProjectionProviderResult(err error) error {
@@ -226,6 +238,8 @@ func (m *anchorManager) completeSVNWorkItems(ctx context.Context, repo config.Re
 		return err
 	}
 	defer closeAnchorReleaseGuards(guards)
+	// SVN has drained its queue. Any earlier ordinary obstruction is now stale.
+	m.ordinaryWork.Delete(record.OperationID)
 	hints, err := loadAnchorRemoteTreeAt(record, root, anchorReprojectionPath(record.LocalPath))
 	if err != nil {
 		return err

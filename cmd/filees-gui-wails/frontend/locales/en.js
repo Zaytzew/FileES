@@ -29,6 +29,8 @@ export default {
   "conflictReview.more": "Showing %d of %d conflicts.",
   "conflictReview.readOnly": "This review does not change anything.",
   "conflictReview.history": "Open repository history",
+  "retained.ordinary_file": "A local file occupies a path SVN needs to clear. You can preserve it outside the project.",
+  "retained.show": "Show preserved copy",
   "retained.preserve": "Keep copies and reconcile",
   "retained.confirm": "Keep %d local files outside the project folder and receive the server state? Originals will be moved to %s. An independent safety copy will also be retained. Files will not be published again.",
   "retained.preserved": "Local files were preserved in FileES-odzyskane beside the project. Synchronization will finish reconciliation with the server.",

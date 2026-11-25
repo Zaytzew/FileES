@@ -31,10 +31,51 @@ const recoveryPreserveLimit = 256
 
 func (anchorBatchAdapter) RecoveryPreservationSupported() {}
 
+type ordinaryRecoveryWork struct {
+	Root         anchorReleaseFileID
+	Path, FileID string
+}
+
 type anchorRecoveryFile struct {
+	SHA256      string `json:",omitempty"` // ordinary file content presented for consent
 	Node        anchorRemoteNode
 	FileID, USN string
 }
+
+func (f anchorRecoveryFile) matchesOrdinary(st cfapiAnswer) bool {
+	return st.OK && !st.Placeholder && !st.Directory && !st.Local && !st.Partial && st.Identity == "" && st.Size != nil && *st.Size == f.Node.Size && st.FileID == f.FileID && st.USN == f.USN && st.USN != "" && st.USN != "0"
+}
+
+// Bind preview to the live native obstruction and the bytes of the exact opened object.
+func (m *anchorManager) ordinaryRecoveryFile(ctx context.Context, r localrepo.Record, w ordinaryRecoveryWork) (anchorRecoveryFile, error) {
+	var f anchorRecoveryFile
+	path := filepath.Join(r.LocalPath, filepath.FromSlash(w.Path))
+	parents, err := guardAnchorReleaseDirectories(filepath.Dir(path), r.LocalPath)
+	if err != nil {
+		return f, err
+	}
+	defer closeAnchorReleaseGuards(parents)
+	src, info, err := openAnchorReleaseFile(path, false)
+	if err != nil {
+		return f, err
+	}
+	defer src.Close()
+	st, err := inspectAnchorDeleteFileState(ctx, m.helper, r.LocalPath, w.Path)
+	if err != nil {
+		return f, err
+	}
+	f.FileID = w.FileID
+	f.USN = st.USN
+	f.Node.Path = w.Path
+	f.Node.Kind = "file"
+	f.Node.Size = int64(uint64(info.FileSizeHigh)<<32 | uint64(info.FileSizeLow))
+	if moveObjectID(anchorReleaseID(info)) != w.FileID || !f.matchesOrdinary(st.cfapiAnswer) {
+		return f, ipcserver.ErrAnchorSelectionChanged
+	}
+	f.SHA256, err = hashAnchorRelease(ctx, src, nil, f.Node.Size)
+	return f, err
+}
+
 type anchorRecoverySelection struct {
 	Operation, Server, Repo, URL, WC, UUID string
 	Root                                   anchorReleaseFileID
@@ -54,6 +95,21 @@ func recoveryPreservePath(wc string) string {
 
 func recoveryPreserveDestination(r anchorReleaseRecord) string {
 	return filepath.Join(filepath.Dir(r.Identity.WC), "FileES-odzyskane", r.ID, filepath.Base(filepath.FromSlash(r.Identity.Rel)))
+}
+
+// Called under the shared lifecycle intent, both at preview and before moving data.
+func (m *anchorManager) checkRecoveryArchive(wc string) error {
+	parent := filepath.Dir(wc)
+	archive := filepath.Join(parent, "FileES-odzyskane")
+	if parent == wc {
+		return errors.New("preservation requires a sibling outside the project folder")
+	}
+	for _, record := range m.lifecycle.List() {
+		if shellPathProtected(archive, []string{record.LocalPath, record.PendingLocalPath, record.PreservedAlternatePath}) {
+			return errors.New("preservation destination overlaps a project folder")
+		}
+	}
+	return nil
 }
 
 func readRecoveryPreservation(ctx context.Context, record localrepo.Record, root anchorReleaseFileID) (*anchorRecoveryPreservation, error) {
@@ -104,11 +160,13 @@ func recoverySelectionPreview(s anchorRecoverySelection) (contract.RepoAnchorPla
 		p.Fingerprint = s.Pending.Fingerprint
 		for _, r := range s.Pending.Records {
 			p.Files++
+			p.PreservePaths = append(p.PreservePaths, r.Identity.Rel)
 			p.Bytes += r.Size
 		}
 	} else {
 		for _, f := range s.Files {
 			p.Files++
+			p.PreservePaths = append(p.PreservePaths, f.Node.Path)
 			p.Bytes += f.Node.Size
 		}
 	}
@@ -173,6 +231,9 @@ func (a anchorBatchAdapter) recoverySelection(ctx context.Context, p contract.Re
 			return err
 		}
 		defer closeAnchorReleaseGuards(guards)
+		if err := m.checkRecoveryArchive(r.LocalPath); err != nil {
+			return err
+		}
 		s.Root = root
 		s.Operation, s.Server, s.Repo, s.URL, s.WC = r.OperationID, r.ServerID, r.RepoID, r.RepoURL, r.LocalPath
 		s.Pending, err = readRecoveryPreservation(ctx, r, root)
@@ -185,6 +246,18 @@ func (a anchorBatchAdapter) recoverySelection(ctx context.Context, p contract.Re
 		}
 		if err != nil || s.Pending != nil {
 			return err
+		}
+		if value, ok := m.ordinaryWork.Load(r.OperationID); ok {
+			work := value.(ordinaryRecoveryWork)
+			if work.Root != root {
+				return ipcserver.ErrAnchorSelectionChanged
+			}
+			file, err := m.ordinaryRecoveryFile(ctx, r, work)
+			if err != nil {
+				return err
+			}
+			s.Files = []anchorRecoveryFile{file}
+			return ctx.Err()
 		}
 		tree, err := loadAnchorRemoteTree(r, root)
 		if err != nil {
@@ -296,6 +369,9 @@ func (a anchorBatchAdapter) recoveryPreserveExecute(ctx context.Context, p contr
 		if root != s.Root {
 			return ipcserver.ErrAnchorSelectionChanged
 		}
+		if err := m.checkRecoveryArchive(r.LocalPath); err != nil {
+			return err
+		}
 		m.mu.Lock()
 		connection := m.running[anchorKey(r)]
 		m.mu.Unlock()
@@ -316,6 +392,13 @@ func (a anchorBatchAdapter) recoveryPreserveExecute(ctx context.Context, p contr
 			pending = &anchorRecoveryPreservation{Schema: "filees.recovery-preserve/v1", Operation: r.OperationID, Root: root, Fingerprint: p.Fingerprint}
 			// Revalidate ALL selected objects before creating any intent/effect.
 			for _, f := range s.Files {
+				if f.SHA256 != "" {
+					w, ok := m.ordinaryWork.Load(r.OperationID)
+					if !ok || w.(ordinaryRecoveryWork) != (ordinaryRecoveryWork{root, f.Node.Path, f.FileID}) {
+						return ipcserver.ErrAnchorSelectionChanged
+					}
+					continue // prepareAnchorPreservation verifies ID, USN and the approved digest under a read guard.
+				}
 				st, err := inspectAnchorDeleteFileState(ctx, m.helper, r.LocalPath, f.Node.Path)
 				if err != nil {
 					return err
@@ -326,9 +409,14 @@ func (a anchorBatchAdapter) recoveryPreserveExecute(ctx context.Context, p contr
 			}
 			for _, f := range s.Files {
 				identity := anchorReleaseIdentity{ServerID: r.ServerID, RepoID: r.RepoID, RepoURL: r.RepoURL, RepoUUID: s.UUID, WC: r.LocalPath, Rel: f.Node.Path, Revision: s.Revision}
-				j, err := prepareAnchorReleaseJournal(ctx, store, identity, func(c context.Context) (cfapiAnswer, error) {
-					return m.call(c, "", "file-state", "--root", r.LocalPath, "--rel", f.Node.Path)
-				})
+				var ordinary *anchorRecoveryFile
+				if f.SHA256 != "" {
+					ordinary = &f
+				}
+				j, err := prepareAnchorPreservation(ctx, store, identity, func(c context.Context) (cfapiAnswer, error) {
+					st, err := inspectAnchorDeleteFileState(c, m.helper, r.LocalPath, f.Node.Path)
+					return st.cfapiAnswer, err
+				}, ordinary)
 				if err != nil {
 					return err
 				}
@@ -390,7 +478,11 @@ func (a anchorBatchAdapter) recoveryPreserveExecute(ctx context.Context, p contr
 			if pending == nil || pending.Fingerprint != p.Fingerprint {
 				return ipcserver.ErrAnchorSelectionChanged
 			}
-			return retireRecoveryPreservation(ctx, r, pending)
+			if err := retireRecoveryPreservation(ctx, r, pending); err != nil {
+				return err
+			}
+			m.ordinaryWork.Delete(r.OperationID)
+			return nil
 		})
 	}
 	if err == nil {
@@ -412,6 +504,11 @@ func (m *anchorManager) preserveRecoveryOriginal(ctx context.Context, r localrep
 	}
 	target := recoveryPreserveDestination(record)
 	for _, dir := range []string{filepath.Dir(filepath.Dir(target)), filepath.Dir(target)} {
+		parentGuards, err := guardAnchorReleaseDirectories(filepath.Dir(dir), "")
+		if err != nil {
+			return err
+		}
+		defer closeAnchorReleaseGuards(parentGuards)
 		if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
 			return err
 		}
@@ -435,16 +532,19 @@ func (m *anchorManager) preserveRecoveryOriginal(ctx context.Context, r localrep
 	if _, err := os.Lstat(target); !os.IsNotExist(err) {
 		return errors.Join(err, errors.New("preservation destination is occupied; original retained"))
 	}
-	st, err := m.call(ctx, "", "file-state", "--root", r.LocalPath, "--rel", record.Identity.Rel)
+	st, err := inspectAnchorDeleteFileState(ctx, m.helper, r.LocalPath, record.Identity.Rel)
 	if err != nil {
 		return err
+	}
+	if record.Ordinary && (st.Placeholder || st.FileID != moveObjectID(record.Source) || st.USN != record.USN) {
+		return ipcserver.ErrAnchorSelectionChanged
 	}
 	if st.Placeholder {
 		if err := bridge.prepareRelease(ctx, record.Identity.Rel, record.USN, moveObjectID(record.Source), record.Size, record.SHA256); err != nil {
 			return err
 		}
 	}
-	wide, err := windows.UTF16PtrFromString(source)
+	wide, err := windows.UTF16PtrFromString(anchorReleaseNativePath(source))
 	if err != nil {
 		return err
 	}

@@ -107,7 +107,10 @@ static svn_error_t *project_remove(void *baton, const char *path, int directory,
         *handled = TRUE;
         return SVN_NO_ERROR;
     }
-    if (FAILED(cloud_hr))
+    /* An ordinary file can request explicit preservation. Never ACK its removal. */
+    if (FAILED(cloud_hr) && (cloud_hr != HRESULT_FROM_WIN32(ERROR_NOT_A_CLOUD_FILE) ||
+        (object.dwFileAttributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_OFFLINE |
+         FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS))))
         return filees_refuse(apr_psprintf(pool, "projection refuses an ordinary, replaced or unverified public file (CFAPI 0x%08lx)", (unsigned long)cloud_hr));
     if ((object.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || object.nNumberOfLinks != 1)
         return filees_refuse("unsupported projection object");
@@ -118,10 +121,13 @@ static svn_error_t *project_remove(void *baton, const char *path, int directory,
     filees_json_string(projection_token);
     printf(",\"sequence\":%u,\"root\":", b->sequence); filees_json_string(b->root);
     printf(",\"path\":"); filees_json_string(rel);
-    printf(",\"file_id\":"); filees_json_string(id); puts("}"); fflush(stdout);
+    printf(",\"file_id\":"); filees_json_string(id);
+    if (FAILED(cloud_hr)) fputs(",\"ordinary\":true", stdout);
+    puts("}"); fflush(stdout);
     apr_snprintf(expected, sizeof expected, "projection-ok %s %u\n", projection_token, b->sequence);
     if (!fgets(ack, sizeof ack, stdin) || strcmp(ack, expected))
         return filees_refuse("physical projection was not acknowledged");
+    if (FAILED(cloud_hr)) return filees_refuse("ordinary file requires explicit preservation");
     *handled = TRUE;
     return SVN_NO_ERROR;
 }

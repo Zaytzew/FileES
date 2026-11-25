@@ -1560,6 +1560,16 @@ async function detachDeletedCopy() {
   }
 }
 
+function preserveRecovery(button) {
+  const row = button.closest("[data-repo-id]");
+  const server = button.closest("[data-server-id]");
+  button.disabled = true;
+  HeadBrowser.PreserveRecovery(server?.dataset.serverId || "", row?.dataset.repoId || "")
+    .then(result => { if (result?.state === "attached") showToast({title:t("retained.preserve"),message:t("retained.preserved")}); })
+    .catch(error => showToast({title:t("retained.preserve"),message:String(error?.message ?? error ?? "")}))
+    .finally(() => { button.disabled = false; });
+}
+
 async function triggerAction(button) {
   const repoRow = button.closest("[data-repo-id]");
   const reservationRow = button.closest("[data-reservation-id]");
@@ -1779,16 +1789,7 @@ $("#repositories").addEventListener("click", (event) => {
     return;
   }
   const button = event.target.closest("[data-action]");
-  if (button?.dataset.action === "preserve_recovery") {
-    const row = button.closest("[data-repo-id]");
-    const server = button.closest("[data-server-id]");
-    button.disabled = true;
-    HeadBrowser.PreserveRecovery(server?.dataset.serverId || "", row?.dataset.repoId || "")
-      .then(result => { if (result?.state === "attached") showToast({title:t("retained.preserve"),message:t("retained.preserved")}); })
-      .catch(error => showToast({title:t("retained.preserve"),message:String(error?.message ?? error ?? "")}))
-      .finally(() => { button.disabled = false; });
-    return;
-  }
+  if (button?.dataset.action === "preserve_recovery") { preserveRecovery(button); return; }
   if (button?.dataset.action === "browse_head") {
     // The browser window checks the repository and the daemon checks every
     // read again; nothing here needs the action controller.
@@ -1815,6 +1816,7 @@ $("#folder-alerts").addEventListener("click", event => {
   const button = event.target.closest("button[data-action]");
   if (!button) return;
   if (button.dataset.action === "copy-info") openDeletedCopyInfo(button);
+  else if (button.dataset.action === "preserve_recovery") preserveRecovery(button);
   else if (button.dataset.action === "journal") openJournal();
   else triggerAction(button);
 });

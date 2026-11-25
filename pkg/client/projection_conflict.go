@@ -11,6 +11,7 @@ const (
 	ProjectionRemoteDeleted = "remote_deleted"
 	ProjectionRemoteChanged = "remote_changed"
 	ProjectionUnverified    = "unverified"
+	ProjectionOrdinary      = "ordinary_file"
 )
 
 type ProjectionConflict struct {

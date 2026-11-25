@@ -266,7 +266,7 @@ func TestAnchorRecoveryRemoveNativePinsObjectAndExcludesWriters(t *testing.T) {
 // Real SVN creates and retains its own file-remove work item. Neither fixture
 // nor product inserts/deletes SQL rows. Only a disposable point is registered.
 func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
-	for _, scenario := range []string{"resume", "lost-ack", "resident", "resident-lost-ack", "partial", "dirty", "replacement", "busy", "restore-obstruction", "local", "local-lost-ack", "local-dirty", "local-edited-clean", "local-no-proof", "local-after-adopt-pause", "local-remote-removed", "local-remote-changed", "local-replacement", "local-no-proof-preserve", "local-remote-removed-preserve", "local-no-proof-preserve-reverted"} {
+	for _, scenario := range []string{"resume", "lost-ack", "resident", "resident-lost-ack", "partial", "dirty", "replacement", "busy", "restore-obstruction", "local", "local-lost-ack", "local-dirty", "local-edited-clean", "local-no-proof", "local-after-adopt-pause", "local-remote-removed", "local-remote-changed", "local-replacement", "local-no-proof-preserve", "local-remote-removed-preserve", "local-remote-removed-preserve-ordinary", "local-no-proof-preserve-reverted"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 			defer cancel()
@@ -545,12 +545,17 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 			}
 			m.running = map[string]anchorConnection{anchorKey(r): {root: point, repoURL: authority, ctx: ctx, providerCtx: ctx, bridge: bridge}}
 			cfg := config.Repo{ID: "repo", ServerID: "lab", RepoURL: authority, LocalPath: point, Anchor: true}
-			if scenario == "local-replacement" {
+			ordinary := scenario == "local-remote-removed-preserve-ordinary"
+			if scenario == "local-replacement" || ordinary {
 				probeRun(t, base, p.helper, "file-state", "--root", point, "--rel", rel)
 				if err := os.Remove(filepath.Join(point, rel)); err != nil {
 					t.Fatal(err)
 				}
-				if err := os.WriteFile(filepath.Join(point, rel), firstData, 0600); err != nil {
+				replacement := firstData
+				if ordinary {
+					replacement = []byte("edit")
+				}
+				if err := os.WriteFile(filepath.Join(point, rel), replacement, 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -558,7 +563,11 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 				editor := filepath.Join(base, "editor")
 				probeRun(t, base, cli, "checkout", "-q", uri, editor)
 				if strings.HasPrefix(scenario, "local-remote-removed") {
-					probeRun(t, base, cli, "delete", filepath.Join(editor, rel))
+					if ordinary {
+						probeRun(t, base, cli, "move", filepath.Join(editor, rel), filepath.Join(editor, "moved.pdf"))
+					} else {
+						probeRun(t, base, cli, "delete", filepath.Join(editor, rel))
+					}
 				} else {
 					if err := os.WriteFile(filepath.Join(editor, rel), []byte("diff"), 0600); err != nil {
 						t.Fatal(err)
@@ -635,7 +644,7 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 			}
 			_, err = service.RecoverWorkingCopy(ctx, point)
 			if strings.Contains(scenario, "-preserve") {
-				if err == nil || !commit.HasPendingWorkingCopyRecovery(point) || countQueue() != "0/0" {
+				if err == nil || !commit.HasPendingWorkingCopyRecovery(point) || (countQueue() != "0/0") != ordinary || ordinary && recoveryPhase != "decision_required" {
 					t.Fatal("recovery did not retain local file/decision", err, countQueue())
 				}
 				a := anchorBatchAdapter{manager: m}
@@ -646,6 +655,21 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 				}
 				if _, err := a.Execute(ctx, contract.RepoAnchorBatchPayload{RepoAnchorPlanPayload: selection, Fingerprint: strings.Repeat("0", 64)}); err == nil {
 					t.Fatal("foreign plan accepted")
+				}
+				if ordinary {
+					if len(plan.PreservePaths) != 1 || plan.PreservePaths[0] != rel {
+						t.Fatal("preview omitted the obstructing path", plan)
+					}
+					if err := os.WriteFile(filepath.Join(point, rel), []byte("kept"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := a.Execute(ctx, contract.RepoAnchorBatchPayload{RepoAnchorPlanPayload: selection, Fingerprint: plan.Fingerprint}); !errors.Is(err, ipcserver.ErrAnchorSelectionChanged) {
+						t.Fatal("same-size edit accepted after preview", err)
+					}
+					plan, err = a.Plan(ctx, selection)
+					if err != nil || plan.Files != 1 {
+						t.Fatal("fresh preview after edit", err)
+					}
 				}
 				if strings.HasSuffix(scenario, "-reverted") {
 					uuid, err := reader.HistoryRepositoryUUID(ctx, authority)
@@ -688,11 +712,15 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 					t.Fatal(err)
 				}
 				got, err := os.ReadFile(recoveryPreserveDestination(retained))
-				if err != nil || !bytes.Equal(got, firstData) {
+				want := firstData
+				if ordinary {
+					want = []byte("kept")
+				}
+				if err != nil || !bytes.Equal(got, want) {
 					t.Fatal("original not preserved", err)
 				}
 				got, err = os.ReadFile(filepath.Join(filepath.Dir(files[0]), "data.bin"))
-				if err != nil || !bytes.Equal(got, firstData) {
+				if err != nil || !bytes.Equal(got, want) {
 					t.Fatal("independent copy not preserved", err)
 				}
 				// Simulate loss of the reply after the original has moved, before
@@ -701,6 +729,15 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 				pending := anchorRecoveryPreservation{Schema: "filees.recovery-preserve/v1", Operation: r.OperationID, Root: root, Fingerprint: plan.Fingerprint, Records: []anchorReleaseRecord{retained}}
 				if err := writeAnchorReleaseJSONFileLimit(filepath.Dir(recoveryPreservePath(point)), filepath.Base(recoveryPreservePath(point)), pending, 1<<20); err != nil {
 					t.Fatal(err)
+				}
+				if ordinary {
+					restarted := &commit.Service{Cli: svn, Anchor: true, RepoURL: uri, RequireSVNMetadata: true, Logger: talk.With("restart-probe"), OnWorkingCopyRecovery: service.OnWorkingCopyRecovery}
+					restarted.BindWorkingCopy("repo", point)
+					service = restarted
+					recoveryPhase = ""
+					if _, err := service.RecoverWorkingCopy(ctx, point); !errors.Is(err, commit.ErrWorkingCopyRecoveryPending) || recoveryPhase != "decision_required" {
+						t.Fatal("interrupted preservation decision not restored", recoveryPhase, err)
+					}
 				}
 				resumed, err := a.Plan(ctx, selection)
 				if err != nil || resumed.Fingerprint != plan.Fingerprint {
@@ -713,6 +750,15 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 				_, err = service.RecoverWorkingCopy(ctx, point)
 				if err != nil || commit.HasPendingWorkingCopyRecovery(point) {
 					t.Fatal("ordinary recovery did not finish", err)
+				}
+				if ordinary {
+					after, err := reader.Revision(ctx, authority)
+					if err != nil || after != head {
+						t.Fatal("unexpected commit", after, err)
+					}
+					if raw, err := exec.CommandContext(ctx, cli, "cat", uri+"/moved.pdf").Output(); err != nil || !bytes.Equal(raw, firstData) {
+						t.Fatal("server file changed", err)
+					}
 				}
 				if countQueue() != "0/0" || fetches.Load() != 0 {
 					t.Fatal("queue not drained or implicit hydration", countQueue(), fetches.Load())

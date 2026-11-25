@@ -6,7 +6,7 @@ export function retainedRecovery(repo, t, escapeHTML, canPreserve = false) {
   const files = p.retained.slice(0, 256);
   const count = Math.max(files.length, Number(p.retained_total) || 0);
   const rows = files.map(file => {
-    const reason = ["remote_deleted", "remote_changed", "unverified"].includes(file.reason)
+    const reason = ["remote_deleted", "remote_changed", "ordinary_file", "unverified"].includes(file.reason)
       ? file.reason : "unverified";
     return `<li><code>${escapeHTML(file.path || "")}</code><small>${escapeHTML(t("retained." + reason))}</small></li>`;
   }).join("");

@@ -95,7 +95,7 @@ func readRetainedDecision(wc string) *contract.WorkingCopyRecoveryStatus {
 		return nil
 	}
 	if marker.Schema != "filees.working-copy-recovery/v1" || marker.Root != wc ||
-		marker.WorkingCopyRecoveryStatus == nil || marker.Phase != "decision_required" || marker.RetainedTotal <= 0 {
+		marker.WorkingCopyRecoveryStatus == nil || marker.Phase != "decision_required" || marker.RetainedTotal <= 0 || len(marker.Retained) == 0 {
 		return nil
 	}
 	return marker.WorkingCopyRecoveryStatus
@@ -144,12 +144,15 @@ func (s *Service) ReceiveWorkingCopy(ctx context.Context, wc string) (string, er
 func (s *Service) recoverWorkingCopy(ctx context.Context, wc string) (out string, resultErr error) {
 	defer func() { s.recoveryRetry.record(resultErr) }()
 	if _, err := os.Lstat(filepath.Join(wc, ".filees", "state", RecoveryPreservePendingName)); !errors.Is(err, os.ErrNotExist) {
+		if prior := readRetainedDecision(wc); prior != nil && s.OnWorkingCopyRecovery != nil {
+			s.OnWorkingCopyRecovery(prior)
+		}
 		return "", ErrWorkingCopyRecoveryPending
 	}
 	if HasUnresolvedCommit(wc) || HasPendingLocalTransaction(wc) {
 		return "", ErrWorkingCopyRecoveryPending
 	}
-	if prior := readRetainedDecision(wc); prior != nil {
+	if prior := readRetainedDecision(wc); prior != nil && prior.Retained[0].Reason != client.ProjectionOrdinary {
 		// Recheck under this writer, without another cleanup/update or a flash
 		// of fictitious "running" progress. New server files are never discarded.
 		if projection, ok := s.Cli.(client.LocalProjectionCompleter); ok {

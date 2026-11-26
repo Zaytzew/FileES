@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"testing"
 	"time"
 
@@ -115,7 +116,48 @@ func TestReservationBatchRealSVNLockWithoutCommitAndRevoke(t *testing.T) {
 	if len(read(true).Reservations) != 0 {
 		t.Fatal("unlock not observed")
 	}
+	// Distinct physical repositories: a real r0 must not look like refusal.
+	empty, denied := uuid.NewString(), uuid.NewString()
+	run(admin, "create", filepath.Join(c.Repositories.Root, empty))
+	put("admin/repositories/"+empty+".json", map[string]any{"schema": repoworker.RepositorySchema, "repo_id": empty, "owner_realm_id": realm, "state": "active"})
+	v.Generation++
+	v.Repositories = append(v.Repositories, clientview.Repository{RepoID: empty, State: "active", Access: "rw", DisplayName: "Empty", URL: "svn+ssh://_filees-data@example/" + empty, OwnerRealmID: realm})
+	if _, err := clientview.StoreIfNewer(filepath.Join(c.Activation.ServiceWorkingCopy, "clients", clientID, "view.json"), v); err != nil {
+		t.Fatal(err)
+	}
+	heads := reservationv1.HeadRequest{Schema: reservationv1.HeadSchema, Scope: reservationv1.BatchScope("lab", v), IDs: []string{empty, repoID, denied}}
+	sort.Strings(heads.IDs)
+	checkHeads := func(revision int64, revoked bool) {
+		t.Helper()
+		raw, err := repositoryHeads(c, clientID, heads)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r, err := reservationv1.ParseHeadResponse(raw, heads, "lab", clientID, realm)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, row := range r.Entries {
+			if revoked || row.ID == denied {
+				if row.Revision != nil || row.UUID != "" {
+					t.Fatal("unauthorized observation")
+				}
+				continue
+			}
+			want := revision
+			if row.ID == empty {
+				want = 0
+			}
+			if row.Revision == nil || *row.Revision != want || row.UUID == row.ID {
+				t.Fatalf("wrong physical HEAD: %+v, want %d", row, want)
+			}
+		}
+	}
+	checkHeads(1, false)
+	run(svn, "mkdir", "-m", "external commit", svnurl.File(repo)+"/independent")
+	checkHeads(2, false)
 	put("admin/clients/"+clientID+".json", map[string]any{"schema": "filees.client-instance/v1", "client_id": clientID, "realm_id": realm, "state": "revoked"})
+	checkHeads(2, true)
 	if raw, err := reservationBatch(filepath.Join(root, "server.json"), c, clientID, req, artifacts); err == nil || len(raw) != 0 {
 		t.Fatal("revocation survived unchanged displayed view")
 	}

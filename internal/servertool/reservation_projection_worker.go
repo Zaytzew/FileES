@@ -118,6 +118,22 @@ func runReservationProjectionWorker(configPath string, args []string, in io.Read
 	var selector struct {
 		Schema string `json:"schema"`
 	}
+	if json.Unmarshal(raw, &selector) == nil && selector.Schema == reservationv1.HeadSchema {
+		req, err := reservationv1.ParseHeadRequest(raw)
+		if err != nil {
+			report(stderr, "HEAD request", err)
+			return ExitData
+		}
+		payload, err := repositoryHeads(config, clientID, req)
+		if err != nil {
+			report(stderr, "HEAD observation", err)
+			return ExitSoftware
+		}
+		if _, err = out.Write(append(payload, '\n')); err != nil {
+			return ExitSoftware
+		}
+		return ExitOK
+	}
 	if json.Unmarshal(raw, &selector) == nil && (selector.Schema == reservationv1.BatchSchema || selector.Schema == reservationv1.BatchPagedSchema) {
 		req, err := reservationv1.ParseBatchRequest(raw)
 		if err != nil {

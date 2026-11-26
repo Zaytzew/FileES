@@ -129,6 +129,7 @@ type Service struct {
 	// commit internals to the IPC package.
 	OnHeadRevision    func(int64)
 	OnHeadObservation func(int64) // successful remote read, not a local display fallback
+	SubscribeHeads    func() (<-chan HeadObservation, func())
 	OnLastSync        func(time.Time)
 	OnConflicts       func(int)
 	// An update without new conflicts may still have skipped an old one.
@@ -968,7 +969,15 @@ func (s *Service) shutdownDrain(wc string) {
 	s.saveCache()
 }
 
-// runPoller periodically checks whether the server has new commits and triggers svn update.
+// HeadObservation is short-lived and bound to its originating attachment.
+// A legacy slot permits a live read, never replay of a cached revision.
+type HeadObservation struct {
+	Revision   int64
+	UUID       string
+	Current    func() bool
+	LegacySlot func(context.Context) (func(), bool)
+}
+
 func (s *Service) runPoller(ctx context.Context, wc string) {
 	headRevPath := filepath.Join(wc, ".filees", "state", "head.rev")
 	if !s.workingCopyAvailable(wc) {
@@ -979,7 +988,34 @@ func (s *Service) runPoller(ctx context.Context, wc string) {
 	// poll interval elapses (and historically never wrote head.rev at all).
 	pauseChanged := s.Pause.Changes()
 	wasPaused := s.Pause.Paused(s.repoID)
-	s.pollOnce(ctx, wc, headRevPath)
+	var heads <-chan HeadObservation
+	var unsubscribe func()
+	setSubscription := func(paused bool) {
+		if unsubscribe != nil {
+			unsubscribe()
+			unsubscribe = nil
+			heads = nil
+		}
+		if !paused && s.SubscribeHeads != nil {
+			heads, unsubscribe = s.SubscribeHeads()
+		}
+	}
+	setSubscription(wasPaused)
+	defer func() {
+		if unsubscribe != nil {
+			unsubscribe()
+		}
+	}()
+	// Waiting for a batch must not stop recovery of a local interrupted operation.
+	localTick := func() {
+		if s.SubscribeHeads == nil {
+			s.pollOnce(ctx, wc, headRevPath)
+		} else {
+			s.pollObserved(ctx, wc, headRevPath, &HeadObservation{})
+		}
+	}
+	localTick()
+	var lastRound time.Time
 	ticker := time.NewTicker(s.Rules.PollInterval)
 	defer ticker.Stop()
 	for {
@@ -987,6 +1023,18 @@ func (s *Service) runPoller(ctx context.Context, wc string) {
 		select {
 		case <-ctx.Done():
 			return
+		case observation := <-heads:
+			if !s.workingCopyAvailable(wc) {
+				return
+			}
+			if s.isOfflineBackoff() || s.Pause.Paused(s.repoID) || !observation.Current() {
+				continue
+			}
+			if observation.LegacySlot != nil && !s.readLegacyHead(ctx, &observation) {
+				continue
+			}
+			s.pollObserved(ctx, wc, headRevPath, &observation)
+			lastRound = time.Now()
 		case <-retryChanged:
 			// Another existing worker deferred recovery while this poller slept.
 			continue
@@ -994,13 +1042,16 @@ func (s *Service) runPoller(ctx context.Context, wc string) {
 			if s.recoveryRetry.consume(retry) && s.workingCopyAvailable(wc) &&
 				!s.Pause.Paused(s.repoID) && !s.isOfflineBackoff() &&
 				(s.workingRecoveryRequired.Load() || HasPendingWorkingCopyRecovery(wc)) {
-				s.pollOnce(ctx, wc, headRevPath)
+				localTick()
 			}
 		case <-pauseChanged:
 			pauseChanged = s.Pause.Changes()
 			paused := s.Pause.Paused(s.repoID)
+			if paused != wasPaused {
+				setSubscription(paused)
+			}
 			if wasPaused && !paused && s.workingCopyAvailable(wc) && !s.isOfflineBackoff() {
-				s.pollOnce(ctx, wc, headRevPath)
+				localTick()
 			}
 			wasPaused = paused
 		case <-ticker.C:
@@ -1011,13 +1062,54 @@ func (s *Service) runPoller(ctx context.Context, wc string) {
 				s.Logger.Debugf("poll: offline — skipping")
 				continue
 			}
-			s.pollOnce(ctx, wc, headRevPath)
+			if heads == nil || time.Since(lastRound) >= 2*s.Rules.PollInterval {
+				localTick()
+			}
 		}
 	}
 }
 
 // pollOnce checks HEAD revision against local and runs svn update when behind.
 func (s *Service) pollOnce(ctx context.Context, wc, headRevPath string) {
+	s.pollObserved(ctx, wc, headRevPath, nil)
+}
+
+// Queue outside the WC mutex. A large recovery or pull must never keep one
+// of the old server's two observation slots occupied.
+func (s *Service) readLegacyHead(ctx context.Context, o *HeadObservation) bool {
+	done, ok := o.LegacySlot(ctx)
+	if !ok {
+		return false
+	}
+	defer done()
+	ctx, leave, err := s.Pause.EnterPull(ctx, s.repoID)
+	if err != nil {
+		return false
+	}
+	defer leave()
+	release, err := s.Admission.EnterContext(ctx)
+	if err != nil {
+		return false
+	}
+	defer release()
+	if !o.Current() {
+		return false
+	}
+	rev, err := s.Cli.Revision(ctx, s.RepoURL)
+	if err != nil {
+		if ctx.Err() == nil && o.Current() {
+			if client.IsNetworkError(err) {
+				s.goOffline(fmt.Errorf("poll HEAD revision: %w", err))
+			} else {
+				s.Logger.Warnf("poll: HEAD revision: %v", err)
+			}
+		}
+		return false
+	}
+	o.Revision = rev
+	return o.Current()
+}
+func (s *Service) pollObserved(ctx context.Context, wc, headRevPath string, observation *HeadObservation) {
 	ctx, leave, pauseErr := s.Pause.EnterPull(ctx, s.repoID)
 	if pauseErr != nil {
 		return
@@ -1056,25 +1148,65 @@ func (s *Service) pollOnce(ctx context.Context, wc, headRevPath string) {
 	// A watcher also observes files materialized by update. Reconcile locally
 	// even at unchanged HEAD/offline, without waiting for the publish debounce.
 	s.reconcileCleanPending(ctx, wc)
-	headRev, err := s.Cli.Revision(ctx, s.RepoURL)
-	if err != nil {
-		if client.IsNetworkError(err) {
-			s.goOffline(fmt.Errorf("poll HEAD revision: %w", err))
-		} else {
-			s.Logger.Warnf("poll: HEAD revision: %v", err)
+	var headRev, localRev int64
+	if observation != nil && observation.LegacySlot == nil {
+		if observation.Current == nil || !observation.Current() || observation.UUID == "" {
+			return
 		}
+		reader, ok := s.Cli.(interface {
+			BoundWorkingRevision(context.Context, string, string, string) (int64, error)
+		})
+		if !ok {
+			return
+		}
+		localRev, err = reader.BoundWorkingRevision(ctx, wc, s.RepoURL, observation.UUID)
+		if err != nil {
+			s.Logger.Warnf("poll: local HEAD identity: %v", err)
+			return
+		}
+		if !observation.Current() {
+			return
+		}
+		headRev = observation.Revision
+	} else {
+		if observation != nil {
+			if !observation.Current() {
+				return
+			}
+			headRev = observation.Revision
+		} else {
+			headRev, err = s.Cli.Revision(ctx, s.RepoURL)
+		}
+		if err != nil {
+			if client.IsNetworkError(err) {
+				s.goOffline(fmt.Errorf("poll HEAD revision: %w", err))
+			} else {
+				s.Logger.Warnf("poll: HEAD revision: %v", err)
+			}
+			return
+		}
+
+		// The direct URL read itself was authoritative, even when the
+		// independent local baseline cannot be inspected.
+		if (observation == nil || observation.Current()) && s.OnHeadObservation != nil {
+			s.OnHeadObservation(headRev)
+		}
+		localRev, err = s.Cli.Revision(ctx, wc)
+		if err != nil {
+			s.Logger.Warnf("poll: local revision: %v", err)
+			return
+		}
+	}
+	if observation != nil && observation.LegacySlot == nil && headRev < localRev {
+		s.Logger.Warnf("poll: observed HEAD precedes the working revision")
 		return
 	}
-
-	if s.OnHeadObservation != nil {
+	if observation != nil && !observation.Current() {
+		return
+	}
+	if observation != nil && observation.LegacySlot == nil && s.OnHeadObservation != nil {
 		s.OnHeadObservation(headRev)
 	}
-	localRev, err := s.Cli.Revision(ctx, wc)
-	if err != nil {
-		s.Logger.Warnf("poll: local revision: %v", err)
-		return
-	}
-
 	s.goOnline()
 
 	if headRev <= localRev {
@@ -1106,6 +1238,9 @@ func (s *Service) pollOnce(ctx context.Context, wc, headRevPath string) {
 	}
 
 	s.Logger.Infof("poll: HEAD r%d > local r%d — running svn update", headRev, localRev)
+	if observation != nil && !observation.Current() {
+		return
+	}
 	if err := CheckAnchorIntegrity(wc, []string{"."}); err != nil {
 		s.Logger.Warnf("poll update held: %v", err)
 		return // Preserve the initial-delivery evidence and every local edit.

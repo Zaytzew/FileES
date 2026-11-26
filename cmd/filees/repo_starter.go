@@ -461,6 +461,11 @@ func startReadWrite(ctx context.Context, runtimeRepo repoRuntime, svn client.Cli
 		sink = nil
 	}
 	service := buildCommitService(repo, svn, rules, deps.gate, deps.mutex, clientUUID, sink, deps.ipc, runtimeRepo.state, manager, deps.activity)
+	if native, ok := svn.(interface{ SupportsBoundHead() bool }); ok && native.SupportsBoundHead() && deps.reservations != nil && deps.reservations.heads != nil {
+		service.SubscribeHeads = func() (<-chan commit.HeadObservation, func()) {
+			return deps.reservations.subscribeHeads(desired.Key, service.RepoURL, rules.PollInterval)
+		}
+	}
 	service.SyncHeld = scanner.ChangeStormPaused
 	service.OnQueueRestored = scanner.RestoreStormBacklog
 	service.OnEventsAccepted = scanner.AcceptStormEvents

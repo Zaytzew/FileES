@@ -34,6 +34,7 @@ type reservationProjectionCoordinator struct {
 	ctx       context.Context
 	ipc       *ipcserver.Server
 	scheduler *projectionrefresh.Scheduler
+	heads     *headLane
 	newClient func(clientprofile.Profile) (reservationFetcher, error)
 	// onServerViewProduced carries what the server said about publishing this
 	// client's view. It rides the reservation fetch rather than a request of
@@ -127,10 +128,21 @@ func newReservationProjectionCoordinator(ctx context.Context, ipc *ipcserver.Ser
 		})
 	}
 	coordinator.scheduler = projectionrefresh.New(ctx, coordinator.refresh)
+	coordinator.heads = newHeadLane(ctx, coordinator)
 	return coordinator
 }
 
 func (coordinator *reservationProjectionCoordinator) Close() {
+	if coordinator != nil && coordinator.heads != nil {
+		coordinator.mu.Lock()
+		coordinator.heads.closed = true
+		for id, clock := range coordinator.heads.clocks {
+			clock.stop()
+			delete(coordinator.heads.clocks, id)
+		}
+		coordinator.mu.Unlock()
+		coordinator.heads.schedule.Close()
+	}
 	if coordinator != nil && coordinator.scheduler != nil {
 		coordinator.scheduler.Close()
 	}
@@ -148,6 +160,7 @@ func (coordinator *reservationProjectionCoordinator) UpdateProfile(profile clien
 	old, exists := coordinator.profiles[profile.ServerID]
 	if exists && (old.ClientID != profile.ClientID || old.Address != profile.Address || old.SSHPort != profile.SSHPort || old.IdentityFile != profile.IdentityFile || old.KnownHosts != profile.KnownHosts) {
 		coordinator.profileEpochs[profile.ServerID]++
+		coordinator.invalidateHeadsLocked(profile.ServerID)
 		delete(coordinator.batchLegacyUntil, profile.ServerID)
 		delete(coordinator.pagedLegacyUntil, profile.ServerID)
 		for key := range coordinator.results {
@@ -215,6 +228,7 @@ func (coordinator *reservationProjectionCoordinator) Resume(serverID string) boo
 		return false
 	}
 	delete(coordinator.paused, serverID)
+	coordinator.invalidateHeadsLocked(serverID)
 	return true
 }
 
@@ -240,6 +254,7 @@ func (coordinator *reservationProjectionCoordinator) UpdateView(serverID string,
 	coordinator.views[serverID] = view
 	coordinator.viewEpochs[serverID] = coordinator.profileEpochs[serverID]
 	if changed {
+		coordinator.invalidateHeadsLocked(serverID)
 		for key := range coordinator.results {
 			if key.ServerID == serverID {
 				coordinator.invalidateLocked(key)
@@ -262,6 +277,9 @@ func (coordinator *reservationProjectionCoordinator) UpdateView(serverID string,
 	coordinator.wireView(serverID, view)
 	if changed {
 		coordinator.Schedule(serverID)
+		if coordinator.heads != nil {
+			coordinator.heads.schedule.Schedule(serverID)
+		}
 	}
 }
 
@@ -604,6 +622,7 @@ func (coordinator *reservationProjectionCoordinator) pauseDetached(serverID stri
 	first := !coordinator.detached[serverID]
 	coordinator.detached[serverID] = true
 	coordinator.paused[serverID] = true
+	coordinator.invalidateHeadsLocked(serverID)
 	for _, repo := range view.Repositories {
 		key := reposupervisor.Key{ServerID: serverID, RepoID: repo.RepoID}
 		cached := coordinator.results[key]
@@ -638,6 +657,7 @@ func (coordinator *reservationProjectionCoordinator) pauseRemoved(serverID strin
 	coordinator.mu.Lock()
 	coordinator.detached[serverID] = true
 	coordinator.paused[serverID] = true
+	coordinator.invalidateHeadsLocked(serverID)
 	coordinator.mu.Unlock()
 	if coordinator.ipc != nil {
 		coordinator.ipc.Emit(contract.NewEvent("", 0, contract.EvProjectionChanged, "", nil))

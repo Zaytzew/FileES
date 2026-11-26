@@ -9,6 +9,23 @@ import (
 	"time"
 )
 
+// BoundWorkingRevision is local-only; a replaced repository at the same URL
+// must not inherit the old WC's observation. Only native desktop opts in.
+func (c *execClient) SupportsBoundHead() bool { return nativeWCOps(c) }
+func (c *execClient) BoundWorkingRevision(ctx context.Context, wc, url, uuid string) (int64, error) {
+	if !nativeWCOps(c) || !filepath.IsAbs(wc) || strings.Contains(wc, "://") {
+		return 0, errors.New("local SVN working copy required")
+	}
+	v, err := c.nativeTargetInfo(ctx, wc)
+	if err != nil {
+		return 0, err
+	}
+	if uuid == "" || url == "" || v.Kind != "dir" || v.ReposUUID != uuid || v.URL != url || v.ReposRootURL != url {
+		return 0, errors.New("HEAD does not match the current SVN working copy")
+	}
+	return v.Revision, nil
+}
+
 // Native inspection covers URL HEAD and unmanaged WC before adoption. Reading
 // never stamps .filees and never falls back to CLI when evidence is unavailable.
 func (c *execClient) nativeTargetInfo(ctx context.Context, target string) (nativeInfoEntry, error) {

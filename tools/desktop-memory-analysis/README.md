@@ -1,5 +1,30 @@
 # Analiza próbek obserwatora pamięci
 
+### Diagnostyczne rozdzielenie skanów i skrótów (Windows)
+
+Z katalogu projektu uruchom `node tools/desktop-memory-analysis/scan-overlay.cjs`.
+Zwrócony plik JSON podaj do `go test -overlay <json>` lub do diagnostycznego
+`go build -overlay <json>`. Generator sprawdza unikalność punktów pomiaru,
+tworzy osobny katalog w tmp i nie zmienia źródeł produktu. Bez nakładki
+zwykła kompilacja nie ma ani licznika, ani dodatkowego zapisu.
+
+W kontrolowanej próbie identyfikuj PID i hash demona. Po pierwszym mierzonym
+wywołaniu stderr zawiera maksymalnie 240 pięciosekundowych rekordów
+`FILEES_SCAN_WINDOW`, bez ścieżek, nazw plików, identyfikatorów WC i danych.
+Zestaw je z niezależnymi licznikami procesu Windows w tych samych oknach po
+gotowości kotwic. FromMS/ToMS to czas Unix w ms, czasy trwania pochodzą
+z zegara monotonicznego. W tablicach kolejność: **przejście WC, przejście
+partii kotwicy, odczyt do SHA-256 mapy**. Started/Finished liczą wywołania,
+także przerwane; WorkNS to suma równoległych czasów ściennych, nie czas CPU.
+Peak to maksymalna równoległość danej kategorii. EitherWalkNS to unia czasu
+obu przejść, BothWalkNS to ich część wspólna (nie suma iloczynów par).
+PassStarts/PassEnds odróżniają rozpoczęcia i ukończenia logicznych przebiegów
+kotwic od setek partii; ponowienie tej samej pracy nie jest nowym początkiem.
+HashedBytes oznacza bajty faktycznie przekazane do skrótu; zaliczane na końcu
+wywołania, nie obejmują dekodowania JSON. Nie liczymy czasu pracy pomocników
+ani odczytu pliku użytkownika jako kosztu SHA mapy. Wcześniejsze zakończenie
+procesu pozostawia tylko pełne zapisane okna.
+
 Skrypty Node do próbek z `tmp/desktop-memory-watch` (`DESKTOP_MEMORY_WATCH.md`).
 Tylko czytają; wynik pośredni trzymaj poza repozytorium.
 

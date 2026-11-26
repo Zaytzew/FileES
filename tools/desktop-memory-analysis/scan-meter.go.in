@@ -1,0 +1,77 @@
+package runtime
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+// Only compiled by the developer overlay. No input, paths, per-root IDs,
+// persistent settings or port. Indices: WC walk, anchor batch walk, manifest hash.
+type scanSample struct {
+	FromMS int64
+	ToMS int64
+	Started, Finished, Peak [3]int
+	WorkNS [3]int64 // summed elapsed time, NOT CPU
+	EitherWalkNS, BothWalkNS int64 // union and intersection on the wall clock
+	HashedBytes int64 // actual io.Copy byte count, credited at completion
+	PassStarts, PassEnds int
+}
+type scanWindow struct {
+	last time.Time
+	active [3]int
+	s scanSample
+}
+func (w *scanWindow) advance(t time.Time) {
+	ns:=t.Sub(w.last).Nanoseconds()
+	for i,n:=range w.active { w.s.WorkNS[i]+=int64(n)*ns }
+	if w.active[0]>0 || w.active[1]>0 { w.s.EitherWalkNS+=ns }
+	if w.active[0]>0 && w.active[1]>0 { w.s.BothWalkNS+=ns }
+	w.last=t
+}
+func (w *scanWindow) change(t time.Time, kind int, start bool, n int64) {
+	w.advance(t)
+	if start {w.active[kind]++;w.s.Started[kind]++;w.s.Peak[kind]=max(w.active[kind],w.s.Peak[kind])} else {w.active[kind]--;w.s.Finished[kind]++;if kind==2 {w.s.HashedBytes+=n}}
+}
+func (w *scanWindow) take(t time.Time) scanSample {
+	w.advance(t); w.s.ToMS=t.UnixMilli(); sample:=w.s
+	w.s=scanSample{FromMS:sample.ToMS,Peak:w.active}
+	return sample
+}
+var scanMeter struct {
+	once sync.Once
+	mu sync.Mutex
+	off atomic.Bool
+	w scanWindow
+}
+func startScanMeter(){
+	scanMeter.once.Do(func(){
+		t:=time.Now();scanMeter.w.last=t;scanMeter.w.s.FromMS=t.UnixMilli()
+		go func(){
+			tick:=time.NewTicker(5*time.Second);defer tick.Stop()
+			for i:=0;i<240;i++ {
+				<-tick.C;scanMeter.mu.Lock();s:=scanMeter.w.take(time.Now())
+				if i==239 {scanMeter.off.Store(true)}
+				scanMeter.mu.Unlock();b,_:=json.Marshal(s);fmt.Fprintf(os.Stderr,"FILEES_SCAN_WINDOW %s\n",b)
+			}
+		}()
+	})
+}
+func meterChange(kind int, start bool, n int64){
+	scanMeter.mu.Lock()
+	defer scanMeter.mu.Unlock()
+	if !scanMeter.off.Load() {scanMeter.w.change(time.Now(),kind,start,n)}
+}
+func ScanMeterBegin(kind int) func(int64) {
+	if scanMeter.off.Load(){return func(int64){}}
+	startScanMeter();meterChange(kind,true,0)
+	return func(n int64){meterChange(kind,false,n)}
+}
+func ScanMeterPass(end bool){
+	if scanMeter.off.Load(){return};startScanMeter()
+	scanMeter.mu.Lock();defer scanMeter.mu.Unlock()
+	if end {scanMeter.w.s.PassEnds++}else{scanMeter.w.s.PassStarts++}
+}

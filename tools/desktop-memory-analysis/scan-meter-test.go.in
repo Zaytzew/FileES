@@ -1,0 +1,13 @@
+package runtime
+
+import ("time";"testing")
+
+func TestMeterCrossWindowAndNestedWalks(t *testing.T) {
+	t0:=time.Unix(0,0); at:=func(n int)time.Time{return t0.Add(time.Duration(n))}
+	w:=scanWindow{last:t0}
+	w.change(at(1),0,true,0);w.change(at(2),0,true,0);w.change(at(3),1,true,0)
+	w.change(at(4),2,true,0);a:=w.take(at(6))
+	if a.WorkNS!=[3]int64{9,3,2} || a.EitherWalkNS!=5 || a.BothWalkNS!=3 || a.Peak!=[3]int{2,1,1} {t.Fatal(a)}
+	w.change(at(7),2,false,42);w.change(at(8),0,false,0);w.change(at(9),1,false,0);w.change(at(10),0,false,0);b:=w.take(at(12))
+	if b.WorkNS!=[3]int64{6,3,1} || b.BothWalkNS!=3 || b.EitherWalkNS!=4 || b.HashedBytes!=42 || b.Started!=[3]int{} || b.Finished!=[3]int{2,1,1} || w.active!=[3]int{} {t.Fatal(b)}
+}

@@ -20,8 +20,18 @@ func (c *Client) FetchHeads(ctx context.Context, req v1.HeadRequest, server, cli
 	}
 	raw, err = c.exchange(ctx, raw, v1.HeadResponseBytes)
 	var exit *ssh.ExitError
-	if err != nil && ctx.Err() == nil && errors.As(err, &exit) && exit.ExitStatus() == 65 && (strings.HasSuffix(strings.TrimSpace(err.Error()), `: serving-state request parse: json: unknown field "scope"`) || strings.HasSuffix(strings.TrimSpace(err.Error()), ": serving-state request parse: reservation request schema mismatch")) {
-		return v1.HeadResponse{}, ErrBatchUnsupported
+	if err != nil && ctx.Err() == nil && errors.As(err, &exit) {
+		// The forced SSH entry maps a worker's data error (65) to its own
+		// software error (70). Match the entire authenticated diagnostic.
+		msg, ok := strings.CutPrefix(strings.TrimSpace(err.Error()), "reservation worker failed: "+exit.Error()+": ")
+		const trailer = "\nfilees-client-entry reservation: exit status 65"
+		if ok && exit.ExitStatus() == 70 {
+			msg, ok = strings.CutSuffix(msg, trailer)
+		}
+		if ok && (exit.ExitStatus() == 65 || exit.ExitStatus() == 70) &&
+			(msg == `serving-state request parse: json: unknown field "scope"` || msg == "serving-state request parse: reservation request schema mismatch") {
+			return v1.HeadResponse{}, ErrBatchUnsupported
+		}
 	}
 	if err != nil {
 		return v1.HeadResponse{}, err

@@ -22,6 +22,10 @@ func TestHeadBatchPinnedExchange(t *testing.T) {
 	}{
 		{"r0", "", 0, true, false}, {"missing row", "", 0, false, false}, {"wrong activation", "", 0, false, false},
 		{"old server", `serving-state request parse: json: unknown field "scope"`, 65, false, true},
+		{"old forced entry", "serving-state request parse: json: unknown field \"scope\"\nfilees-client-entry reservation: exit status 65", 70, false, true},
+		{"wrong inner status", "serving-state request parse: reservation request schema mismatch\nfilees-client-entry reservation: exit status 75", 70, false, false},
+		{"extra diagnostic", "denied\nserving-state request parse: reservation request schema mismatch\nfilees-client-entry reservation: exit status 65", 70, false, false},
+		{"wrapped authorization", "access refused\nfilees-client-entry reservation: exit status 65", 70, false, false},
 		{"authorization", "access refused", 65, false, false}, {"wrong exit", `serving-state request parse: json: unknown field "scope"`, 70, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

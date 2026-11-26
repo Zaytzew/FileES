@@ -196,6 +196,7 @@ type Service struct {
 	unportableWake           chan struct{}
 	wcOpMu                   sync.Mutex                                       // serialize publication, poll/update and event merging
 	commitWriterBlocked      bool                                             // guarded by wcOpMu; an orphan native owner also requires recovery
+	idlePollUntil            time.Time                                        // wcOpMu; one redundant automatic publication tick, never mutation proof
 	workingRecoveryLastError string                                           // guarded by wcOpMu; journal only a changed cause
 	workingRecoveryRequired  atomic.Bool                                      // also fences failed marker persistence
 	recoveryRetry            recoveryRetryState                               // bounded local admission wakeup, not an operation queue
@@ -432,6 +433,9 @@ func (s *Service) restoreStartup(ctx context.Context, wc string) bool {
 func (s *Service) BindWorkingCopy(repoID, wc string) {
 	s.wcOpMu.Lock()
 	defer s.wcOpMu.Unlock()
+	if s.repoID != repoID || s.wc != wc {
+		s.idlePollUntil = time.Time{}
+	}
 	if s.repoID != repoID {
 		s.repoID = repoID
 	}
@@ -633,6 +637,10 @@ func (s *Service) Run(ctx context.Context, repoID, wc string, events <-chan watc
 		} else {
 			var err error
 			more, err = s.tryAutomaticBatch(ctx, wc, followup)
+			skipped := errors.Is(err, errIdlePublicationTick)
+			if skipped {
+				err = nil // No publication attempt: do not clear an existing failure.
+			}
 			pausedAttempt := errors.Is(err, runtime.ErrSyncPaused)
 			if pausedAttempt {
 				// Pause can race the pre-check while admission is waiting. Keep
@@ -645,7 +653,7 @@ func (s *Service) Run(ctx context.Context, repoID, wc string, events <-chan watc
 			if err != nil {
 				more = false
 				s.recordCommitFailureContext(ctx, what, err)
-			} else if !pausedAttempt {
+			} else if !pausedAttempt && !skipped {
 				s.publicationSucceeded()
 			}
 		}
@@ -1122,6 +1130,7 @@ func (s *Service) pollObserved(ctx context.Context, wc, headRevPath string, obse
 	defer release()
 	s.wcOpMu.Lock()
 	defer s.wcOpMu.Unlock()
+	s.idlePollUntil = time.Time{}
 	if HasPendingCaseRename(wc) {
 		return // Only the exact confirmed decision may advance this WC.
 	}
@@ -1215,6 +1224,8 @@ func (s *Service) pollObserved(ctx context.Context, wc, headRevPath string, obse
 		s.ReconcileOwnedAccess(ctx, wc)
 		if err := s.writeStateString(headRevPath, fmt.Sprintf("%d\n", localRev)); err != nil {
 			s.Logger.Warnf("poll: persist local revision: %v", err)
+		} else if headRev == localRev && wc == s.wc && ctx.Err() == nil {
+			s.idlePollUntil = time.Now().Add(time.Minute)
 		}
 		if s.OnHeadRevision != nil {
 			s.OnHeadRevision(localRev)
@@ -1593,6 +1604,8 @@ func (s *Service) tryCommitMode(ctx context.Context, wc string, force bool) erro
 // Caller holds publication admission and wcOpMu. The shout comment cannot be
 // consumed by an automatic commit or replaced by a second publish request.
 func (s *Service) tryCommitLocked(ctx context.Context, wc string, force bool) (result error) {
+	until := s.idlePollUntil
+	s.idlePollUntil = time.Time{} // one use; manual attempts never inherit the shortcut
 	if s.workingRecoveryRequired.Load() {
 		return ErrWorkingCopyRecoveryPending
 	}
@@ -1601,6 +1614,10 @@ func (s *Service) tryCommitLocked(ctx context.Context, wc string, force bool) (r
 	}
 	if !s.workingCopyAvailable(wc) {
 		return errors.New("working copy metadata is missing")
+	}
+	if a, _ := ctx.Value(automaticBatchKey{}).(*automaticBatchAttempt); a != nil && !force && !a.continuation &&
+		time.Now().Before(until) && s.canSkipIdlePublication(ctx, wc) {
+		return errIdlePublicationTick
 	}
 	if found, err := s.recoverCommit(ctx, wc); found || err != nil {
 		return err

@@ -769,6 +769,7 @@ func (s *Server) SetActivationFreshness(observed contract.ActivationStatus) {
 	if !ok {
 		return
 	}
+	previous := status
 	status.ViewGeneration = observed.ViewGeneration
 	status.ViewGeneratedAt = observed.ViewGeneratedAt
 	status.ViewSyncedAt = observed.ViewSyncedAt
@@ -777,6 +778,12 @@ func (s *Server) SetActivationFreshness(observed contract.ActivationStatus) {
 	status.ServerViewGeneration = observed.ServerViewGeneration
 	status.ServerViewProducedAt = observed.ServerViewProducedAt
 	status.Detached = observed.Detached
+	// The reservation poll can deliver the same server-wide observation once
+	// per repository. Only an actual change invalidates the desktop snapshot.
+	// Non-freshness fields (including the capacity pointer) are unchanged copies.
+	if status == previous {
+		return
+	}
 	s.activations[observed.ServerID] = status
 	s.Emit(contract.NewEvent("", 0, contract.EvActivationChanged, "", status))
 }

@@ -10,6 +10,7 @@ import { shelvesFor, unparentedShelves } from "./shelf-layout.js";
 import { parseDrawers, groupDrawers, commitDrawerChange } from "./drawer-layout.js";
 import { reconcileRepositoryHTML, repoToolsWidth } from "./repository-dom.js";
 import { initializeProgressOverlay } from "./progress-overlay.js";
+import { initializePulseOrbits } from "./pulse-orbits.js";
 import { updateDownloadLine } from "./update-download.js";
 import { storageCapacityMarkup } from "./storage-capacity.js";
 import { localAllocationMarkup } from "./local-allocation.js";
@@ -27,6 +28,8 @@ initializeLanguageMenu();
 // Long waits (repository creation, first publication, first checkout) cover
 // the window; see progress-overlay.js.
 initializeProgressOverlay({ snapshot: () => currentSnapshot, bytes: (value) => bytes(value) });
+// Status rings at 20 fps instead of a CSS animation; see pulse-orbits.js.
+initializePulseOrbits();
 
 // Local Wails presentation event, not daemon IPC. Only the main window sends
 // the resolved language; secondary windows follow the existing preference.

@@ -591,6 +591,8 @@ footer { display:flex; justify-content:space-between; padding:21px 4px 0; color:
 
 /* Keep the current angle; resume after both pause reasons are cleared. */
 #pulse-card.is-paused .pulse-orbit { animation-play-state: paused; }
+/* pulse-orbits.js rotates the rings at 20 fps; the CSS animation above is only the fallback. */
+.pulse-card.orbits-timed .pulse-orbit { animation: none; will-change: transform; }
 
 /* Long waits cover the whole window (progress-overlay.js); "work in the
    background" parks them in the stationary notification dock. */

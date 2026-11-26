@@ -1,0 +1,326 @@
+//go:build windows
+
+// Isolated GUI performance fixture; added only to the test binary by Go's overlay.
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"net/http"
+	"os"
+	"reflect"
+	"runtime"
+	"strings"
+	"testing"
+	"time"
+	"unsafe"
+
+	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/w32"
+	"golang.org/x/sys/windows"
+)
+
+// The renderer can only get synthetic data and acknowledge rendering. No IPC,
+// live services, single-instance, repository operations or tray registrations.
+type ABReadOnly struct {
+	s       *GUIService
+	receipt chan uint64
+}
+
+func (r *ABReadOnly) Snapshot() Snapshot           { return r.s.Snapshot() }
+func (r *ABReadOnly) AcknowledgeSnapshot(v uint64) { r.s.AcknowledgeSnapshot(v); r.receipt <- v }
+
+type abCounts struct{ CPU, Write uint64 }
+type abGroup struct {
+	host abCounts
+	web  map[uint32]abCounts
+}
+
+func abRead(h windows.Handle) (abCounts, error) {
+	var c, e, k, u windows.Filetime
+	if err := windows.GetProcessTimes(h, &c, &e, &k, &u); err != nil {
+		return abCounts{}, err
+	}
+	var v [6]uint64
+	p := windows.NewLazySystemDLL("kernel32.dll").NewProc("GetProcessIoCounters")
+	ret, _, err := p.Call(uintptr(h), uintptr(unsafe.Pointer(&v[0])))
+	if ret == 0 {
+		return abCounts{}, err
+	}
+	return abCounts{uint64((k.Nanoseconds() + u.Nanoseconds()) / 100), v[4]}, nil
+}
+func abCapture() (abGroup, error) {
+	z := abGroup{web: map[uint32]abCounts{}}
+	var err error
+	z.host, err = abRead(windows.CurrentProcess())
+	if err != nil {
+		return z, err
+	}
+	h, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return z, err
+	}
+	defer windows.CloseHandle(h)
+	type proc struct {
+		pid, ppid uint32
+		web       bool
+	}
+	var all []proc
+	var e windows.ProcessEntry32
+	e.Size = uint32(unsafe.Sizeof(e))
+	for err = windows.Process32First(h, &e); err == nil; err = windows.Process32Next(h, &e) {
+		all = append(all, proc{e.ProcessID, e.ParentProcessID, strings.EqualFold(windows.UTF16ToString(e.ExeFile[:]), "msedgewebview2.exe")})
+	}
+	if err != windows.ERROR_NO_MORE_FILES {
+		return z, err
+	}
+	family := map[uint32]bool{uint32(os.Getpid()): true}
+	for {
+		n := len(family)
+		for _, p := range all {
+			if family[p.ppid] {
+				family[p.pid] = true
+			}
+		}
+		if n == len(family) {
+			break
+		}
+	}
+	for _, p := range all {
+		if !p.web || !family[p.pid] {
+			continue
+		}
+		handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, p.pid)
+		if err != nil {
+			return z, err
+		}
+		v, err := abRead(handle)
+		windows.CloseHandle(handle)
+		if err != nil {
+			return z, err
+		}
+		z.web[p.pid] = v
+	}
+	if len(z.web) == 0 {
+		return z, fmt.Errorf("no private WebView2 process")
+	}
+	return z, nil
+}
+
+func TestIsolatedDashboardAB(t *testing.T) {
+	if os.Getenv("FILEES_AB_RUN") != "1" {
+		t.Skip("standalone opt-in only")
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if hr := w32.CoInitializeEx(w32.COINIT_APARTMENTTHREADED); hr != 0 && hr != 1 {
+		t.Fatalf("COM: %x", hr)
+	}
+	defer w32.CoUninitialize()
+	s := newGUIService(nil)
+	s.snapshot.ClientVersion = "test"
+	s.snapshot.Connected = true
+	s.snapshot.Stale = false
+	s.snapshot.DaemonState = "running"
+	s.snapshot.IconState = "active"
+	for i := 0; i < 2; i++ {
+		id := fmt.Sprintf("fixture-%d", i)
+		s.snapshot.Servers = append(s.snapshot.Servers, ServerProjection{ID: id, DisplayName: id, RepositoryCount: 30, RepositoriesReady: true})
+	}
+	for i := 0; i < 60; i++ {
+		n := fmt.Sprintf("Test %02d", i)
+		s.snapshot.Repositories = append(s.snapshot.Repositories, RepoProjection{ID: n, ServerID: s.snapshot.Servers[i%2].ID, DisplayName: n, Attached: i < 57})
+	}
+	// Real projections initialise repeated fields to []; don't invent null
+	// collections in a handcrafted Go projection.
+	var arrays func(reflect.Value)
+	arrays = func(v reflect.Value) {
+		switch v.Kind() {
+		case reflect.Struct:
+			for i := 0; i < v.NumField(); i++ {
+				if v.Field(i).CanSet() {
+					arrays(v.Field(i))
+				}
+			}
+		case reflect.Slice:
+			if v.IsNil() {
+				v.Set(reflect.MakeSlice(v.Type(), 0, 0))
+			}
+			for i := 0; i < v.Len(); i++ {
+				arrays(v.Index(i))
+			}
+		}
+	}
+	arrays(reflect.ValueOf(&s.snapshot).Elem())
+	r := &ABReadOnly{s, make(chan uint64, 4)}
+	source, _ := fs.Sub(frontend, "frontend")
+	files := http.FileServer(http.FS(source))
+	fixtureProfile := os.Getenv("FILEES_AB_PROFILE")
+	if fixtureProfile == "" {
+		t.Fatal("isolated profile required")
+	}
+	root := reflect.TypeOf(*r).PkgPath() + ".ABReadOnly."
+	styleReceipt := make(chan string, 4)
+	server := http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		switch q.URL.Path {
+		case "/":
+			b, _ := fs.ReadFile(source, "index.html")
+			guard := `<style>body{pointer-events:none}</style><script>
+			const issue=x=>fetch('/fixture-issue?msg='+encodeURIComponent(String(x).slice(0,500))).catch(()=>{});
+			window.addEventListener('error',e=>issue(e.message||e.target?.src),true);
+			window.addEventListener('unhandledrejection',e=>issue(e.reason));
+			const ce=console.error;console.error=(...args)=>{issue(args.map(x=>x?.stack||x).join(' '));ce.apply(console,args)};
+			</script>`
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			fmt.Fprint(w, strings.Replace(string(b), "<head>", "<head>"+guard, 1))
+		case "/fixture-issue":
+			fmt.Printf("fixture page: %.500s\n", q.URL.Query().Get("msg"))
+			w.WriteHeader(204)
+		case "/fixture-style":
+			styleReceipt <- q.URL.Query().Get("value")
+			w.WriteHeader(204)
+		case "/bindings/filees/cmd/filees-gui-wails/guiservice.js":
+			w.Header().Set("Content-Type", "text/javascript")
+			fmt.Fprintf(w, "import { Call } from '/wails/runtime.js'; export const Snapshot=()=>Call.ByName(%q); export const AcknowledgeSnapshot=r=>Call.ByName(%q,r);", root+"Snapshot", root+"AcknowledgeSnapshot")
+		case "/receiver.html":
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, `<script type=module>import { Events } from "/wails/runtime.js"; await Events.Emit("fixture:ready",location.search)</script>`)
+		default:
+			if strings.HasSuffix(q.URL.Path, ".js") {
+				w.Header().Set("Content-Type", "text/javascript; charset=utf-8")
+			}
+			files.ServeHTTP(w, q)
+		}
+	})
+	host := application.New(application.Options{Name: "FileES isolated A/B", Windows: application.WindowsOptions{DisableQuitOnLastWindowClosed: true, WebviewUserDataPath: fixtureProfile}, Services: []application.Service{application.NewService(r)}, Assets: application.AssetOptions{Handler: server, DisableLogging: true}})
+	s.attachEmitter(host.Event)
+	ready := make(chan string, 8)
+	host.Event.On("fixture:ready", func(e *application.CustomEvent) { ready <- fmt.Sprint(e.Data) })
+	mainwin := host.Window.NewWithOptions(application.WebviewWindowOptions{Name: "test-dashboard", Title: "FileES – test wydajności (dane syntetyczne)", URL: "/", Width: 1180, Height: 780, Hidden: true})
+	for i := 0; i < 6; i++ {
+		host.Window.NewWithOptions(application.WebviewWindowOptions{Name: fmt.Sprintf("receiver-%d", i), URL: fmt.Sprintf("/receiver.html?i=%d", i), Hidden: true})
+	}
+	done := make(chan error, 1)
+	go func() {
+		defer host.Quit()
+		done <- func() error {
+			until := time.After(30 * time.Second)
+			for seen := map[string]bool{}; len(seen) < 6; {
+				select {
+				case id := <-ready:
+					seen[id] = true
+				case <-until:
+					return fmt.Errorf("secondary readiness %d/6", len(seen))
+				}
+			}
+			ack := func(want uint64) error {
+				select {
+				case got := <-r.receipt:
+					if got != want {
+						return fmt.Errorf("wrong ACK %d want %d", got, want)
+					}
+				case <-time.After(5 * time.Second):
+					return fmt.Errorf("missing render ACK %d", want)
+				}
+				return nil
+			}
+			if err := ack(0); err != nil {
+				return err
+			}
+			var rev uint64
+			phase := func(name string, feed bool) error {
+				const ticks = 40
+				const dur = 500 * time.Millisecond
+				start, err := abCapture()
+				if err != nil {
+					return err
+				}
+				at := time.Now()
+				bytes := 0
+				for i := 0; i < ticks; i++ {
+					if feed {
+						rev++
+						s.mu.Lock()
+						s.snapshot.Revision = rev
+						v := s.snapshot
+						s.mu.Unlock()
+						b, err := json.Marshal(v)
+						if err != nil {
+							return err
+						}
+						bytes += len(b)
+						s.emitSnapshot()
+						if err := ack(rev); err != nil {
+							return err
+						}
+					}
+					time.Sleep(time.Until(at.Add(time.Duration(i+1) * dur)))
+				}
+				end, err := abCapture()
+				if err != nil {
+					return err
+				}
+				dt := time.Since(at).Seconds()
+				cpu := func(x uint64) float64 { return float64(x) / 1e5 / dt }
+				if len(end.web) != len(start.web) {
+					return fmt.Errorf("renderer count changed in %s", name)
+				}
+				var wcpu uint64
+				for pid, c := range end.web {
+					p, ok := start.web[pid]
+					if !ok {
+						return fmt.Errorf("renderer replaced")
+					}
+					wcpu += c.CPU - p.CPU
+				}
+				out, _ := json.Marshal(map[string]any{"phase": name, "seconds": dt, "acked": map[bool]int{true: ticks}[feed], "bytes": bytes, "last": rev, "hostCorePct": cpu(end.host.CPU - start.host.CPU), "wvCorePct": cpu(wcpu), "hostWriteMBs": float64(end.host.Write-start.host.Write) / 1e6 / dt, "webProcesses": len(end.web)})
+				fmt.Printf("AB %s\n", out)
+				return nil
+			}
+			if os.Getenv("FILEES_AB_ORBIT_CONTROL") == "1" {
+				mainwin.Show()
+				time.Sleep(3 * time.Second)
+				for i, want := range []string{"running", "paused", "running"} {
+					mainwin.ExecJS(fmt.Sprintf(`(()=>{let o=[...document.querySelectorAll('.orbit-a,.orbit-b,.orbit-c')];for(const e of o)e.style.setProperty('animation-play-state',%q,'important');let v=o.map(x=>getComputedStyle(x).animationPlayState);fetch('/fixture-style?value='+encodeURIComponent(v.join(',')))})()`, want))
+					select {
+					case got := <-styleReceipt:
+						if got != want+","+want+","+want {
+							return fmt.Errorf("unexpected computed style %q", got)
+						}
+					case <-time.After(5 * time.Second):
+						return fmt.Errorf("no style confirmation")
+					}
+					time.Sleep(time.Second)
+					if err := phase(fmt.Sprintf("orbit-%d-%s", i, want), false); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
+			for _, x := range []struct {
+				name string
+				show bool
+			}{{"visible", true}, {"hidden", false}} {
+				if x.show {
+					mainwin.Show()
+				} else {
+					mainwin.Hide()
+				}
+				time.Sleep(3 * time.Second)
+				for _, feed := range []bool{false, true} {
+					if err := phase(fmt.Sprintf("%s-feed-%t", x.name, feed), feed); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}()
+	}()
+	if err := host.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}

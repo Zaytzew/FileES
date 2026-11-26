@@ -70,3 +70,22 @@ procesor albo przepływ się zmieniły.
 Seria to PID i czas startu; pierwsze 30 minut pomijane; nachylenie Theila–Sena
 z median godzinowych. Wyniki z 2026-11-25:
 `implementation notes (not distributed)`.
+
+### Windows: próba GUI Wails beta.6 / 3.1.0
+
+Z korzenia FileES: `pwsh -File tools/desktop-memory-analysis/wails-ab.ps1`
+(opcjonalnie `-Go <go.exe>`). Osobne pliki modułu, profil WebView2 dla
+każdego uruchomienia i syntetyczne dane; bez IPC demona, usług domenowych,
+instalacji ani uruchomienia drugiej produkcyjnej instancji. Testowy panel
+pokazuje się na krótko. Potrzebne sesja graficzna, WebView2 i zależności Go.
+Plik `.go.in` dodawany jako test wyłącznie przez overlay, nie do produktu.
+
+Kolejność beta/stable/stable/beta, jedna aktywna instancja. Główna strona i
+renderowanie z produktu, most ograniczony do Snapshot/ACK, sześć pomocniczych
+okien z załadowanym runtime, bez dodatkowych usług. Fazy widoczna/ukryta
+po 20 s bez emisji i przy 2 rewizjach/s. Zliczane ACK, bajty JSON widoku,
+CPU procesu Go i jego potomków WebView2 oraz WriteTransferCount procesu Go
+(obejmuje IPC, nie oznacza zapisu na nośniku). Zmiana składu grupy WebView2
+lub brak ACK unieważnia fazę. Osobny `-OrbitControl` porównuje widoczne
+okno bez emisji: trzy dekoracyjne pierścienie w ruchu/zatrzymane/w ruchu.
+Krótki test, nie pomiar długookresowego przyrostu pamięci.

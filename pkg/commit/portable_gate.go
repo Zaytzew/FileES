@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"filees/pkg/client"
 	"filees/pkg/filepolicy"
 	"filees/pkg/portablepath"
 	"filees/pkg/watcher"
@@ -89,13 +90,19 @@ func (s *Service) refuseUnportable(ev watcher.Event) bool {
 // to survive restarts and be cleared by whoever fixes the name, and a set that
 // drifts from the disk is how a projection ends up telling the owner something
 // that stopped being true - which this product has already paid for three
-// times. Recomputing costs one svn status and cannot be wrong.
+// times. Each sweep uses one status and at most one directory listing per parent.
 func (s *Service) UnportableNames(ctx context.Context, wc string) ([]UnportableName, error) {
 	status, err := s.Cli.Status(ctx, wc, nil)
 	if err != nil {
 		return nil, err
 	}
-	var out []UnportableName
+	return sweepNameProblems(ctx, wc, status, os.ReadDir)
+}
+
+// Group only projection reads. The live add/rename gate always rereads siblings.
+func sweepNameProblems(ctx context.Context, wc string, status []client.StatusEntry, readDir func(string) ([]os.DirEntry, error)) ([]UnportableName, error) {
+	var candidates []UnportableName
+	parents := make(map[string][]int)
 	for _, entry := range status {
 		if entry.Item != "unversioned" {
 			continue
@@ -104,8 +111,56 @@ func (s *Service) UnportableNames(ctx context.Context, wc string) ([]UnportableN
 		if filepolicy.IsBuiltinIgnored(rel) {
 			continue
 		}
-		if problem := gateProblem(wc, rel); problem != nil {
-			out = append(out, UnportableName{Rel: rel, Kind: problem.Kind.Token(), Detail: problem.Detail})
+		i := len(candidates)
+		candidates = append(candidates, UnportableName{Rel: rel})
+		if p := portablepath.SegmentProblem(path.Base(rel)); p != nil {
+			candidates[i].Kind, candidates[i].Detail = p.Kind.Token(), p.Detail
+		} else {
+			dir := path.Dir(rel)
+			parents[dir] = append(parents[dir], i)
+		}
+	}
+	for dir, group := range parents {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		entries, err := readDir(filepath.Join(wc, filepath.FromSlash(dir)))
+		if err != nil {
+			// Like gateProblem: an unreadable parent is not evidence of a collision.
+			continue
+		}
+		// os.ReadDir returns sorted names. The first two distinct spellings
+		// suffice to reproduce Collides' first non-identical sibling for any name.
+		index := make(map[string][2]string, len(entries))
+		for _, e := range entries {
+			name := e.Name()
+			key := portablepath.CollisionKey(name)
+			pair := index[key]
+			if pair[0] == "" {
+				index[key] = [2]string{name, ""}
+			} else if pair[1] == "" && pair[0] != name {
+				index[key] = [2]string{pair[0], name}
+			}
+		}
+		for _, i := range group {
+			name := path.Base(candidates[i].Rel)
+			pair := index[portablepath.CollisionKey(name)]
+			other := pair[0]
+			if other == name {
+				other = pair[1]
+			}
+			if other != "" {
+				candidates[i].Kind, candidates[i].Detail = portablepath.CaseCollision.Token(), other
+			}
+		}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var out []UnportableName
+	for _, candidate := range candidates {
+		if candidate.Kind != "" {
+			out = append(out, candidate)
 		}
 	}
 	return out, nil

@@ -1,6 +1,6 @@
 # Requires PowerShell 7, Windows desktop, WebView2 and the Go toolchain.
 # Run from the FileES root. Builds and runs test processes only.
-param([string]$Go='go',[switch]$OrbitControl)
+param([string]$Go='go',[switch]$OrbitControl,[string]$OrbitVariants='')
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path .).Path
 if(!(Test-Path -LiteralPath 'cmd/filees-gui-wails/snapshot_delivery.go')){throw 'Run from the FileES repository'}
@@ -24,12 +24,13 @@ foreach($v in 'stable','beta'){
  & $Go test -c -mod=mod "-modfile=$dir/$v.mod" "-overlay=$overlay" -tags production -o "$dir/$v.test.exe" ./cmd/filees-gui-wails
  if($LASTEXITCODE){throw "build failed: $v"}
 }
-[string[]]$cases=if($OrbitControl){'stable'}else{'beta','stable','stable','beta'}
+[string[]]$cases=if($OrbitVariants){'beta'}elseif($OrbitControl){'stable'}else{'beta','stable','stable','beta'}
 for($i=0;$i -lt $cases.Count;$i++){
  $v=$cases[$i];$d=(New-Item -ItemType Directory -Path "$dir/$i-$v").FullName
  $pi=[Diagnostics.ProcessStartInfo]::new("$dir/$v.test.exe")
  $pi.UseShellExecute=$false;$pi.CreateNoWindow=$true;$pi.WorkingDirectory=$d
- $pi.Arguments='-test.run=^TestIsolatedDashboardAB$ -test.v -test.timeout=3m'
+ $pi.Arguments='-test.run=^TestIsolatedDashboardAB$ -test.v -test.timeout=10m'
+ $pi.Environment['FILEES_AB_ORBIT_VARIANTS']=$OrbitVariants
  $pi.Environment['FILEES_AB_RUN']='1'
  $pi.Environment['FILEES_AB_PROFILE']="$d/profile"
  $pi.Environment['WEBVIEW2_USER_DATA_FOLDER']="$d/profile"

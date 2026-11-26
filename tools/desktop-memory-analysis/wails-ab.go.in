@@ -278,6 +278,58 @@ func TestIsolatedDashboardAB(t *testing.T) {
 				fmt.Printf("AB %s\n", out)
 				return nil
 			}
+			// Variants of the three decorative rings, in the given order, each one
+			// 20 s on the visible panel. "base" is the product CSS; js* stop the
+			// CSS animation and rotate by a timer at that many frames per second;
+			// jsw* add their own compositor layer; allpaused stops every animation.
+			if order := os.Getenv("FILEES_AB_ORBIT_VARIANTS"); order != "" {
+				steps := func(a, b, c int) string {
+					return fmt.Sprintf(".orbit-a{animation-timing-function:steps(%d)!important}.orbit-b{animation-timing-function:steps(%d)!important}.orbit-c{animation-timing-function:steps(%d)!important}", a, b, c)
+				}
+				iso := ".pulse-card{contain:paint}.pulse-orbit{will-change:transform}"
+				type variant struct {
+					css string
+					fps int
+				}
+				variants := map[string]variant{
+					"base": {}, "steps20": {steps(360, 240, 150), 0}, "steps30": {steps(540, 360, 225), 0},
+					"isolated": {iso, 0}, "isolated+steps20": {iso + steps(360, 240, 150), 0},
+					"paused":    {".pulse-orbit{animation-play-state:paused!important}", 0},
+					"allpaused": {"*,*::before,*::after{animation-play-state:paused!important}", 0},
+					"js10":      {"", 10}, "js20": {"", 20}, "js30": {"", 30},
+					"jsw10": {iso, 10}, "jsw15": {iso, 15}, "jsw20": {iso, 20}, "jsw30": {iso, 30},
+				}
+				const apply = `(()=>{clearInterval(window.__ot);
+					document.querySelectorAll(".pulse-orbit").forEach(e=>e.style.removeProperty("transform"));
+					const fps=%d;let s=document.getElementById("fixture-variant");
+					if(!s){s=document.createElement("style");s.id="fixture-variant";document.head.append(s)}
+					s.textContent=%q+(fps?".pulse-orbit{animation:none!important}":"");
+					if(fps){const o=[[".orbit-a",18,1],[".orbit-b",12,-1],[".orbit-c",7.5,1]].map(([q,d,k])=>[document.querySelector(q),d*1000,k]);
+						window.__ot=setInterval(()=>{const t=performance.now();for(const [e,d,k] of o)e.style.transform="rotate("+(k*360*(t%%d)/d).toFixed(2)+"deg)"},1000/fps)}
+					const a=document.querySelector(".orbit-a"),c=document.querySelector(".pulse-card");
+					const v=[getComputedStyle(a).animationTimingFunction,getComputedStyle(a).animationPlayState,getComputedStyle(c).contain,getComputedStyle(a).willChange];
+					fetch("/fixture-style?value="+encodeURIComponent(v.join("|")))})()`
+				mainwin.Show()
+				time.Sleep(3 * time.Second)
+				for i, name := range strings.Split(order, ",") {
+					v, ok := variants[name]
+					if !ok {
+						return fmt.Errorf("unknown variant %q", name)
+					}
+					mainwin.ExecJS(fmt.Sprintf(apply, v.fps, v.css))
+					select {
+					case got := <-styleReceipt:
+						fmt.Printf("STYLE %s %s\n", name, got)
+					case <-time.After(5 * time.Second):
+						return fmt.Errorf("no style confirmation")
+					}
+					time.Sleep(2 * time.Second)
+					if err := phase(fmt.Sprintf("v%d-%s", i, name), false); err != nil {
+						return err
+					}
+				}
+				return nil
+			}
 			if os.Getenv("FILEES_AB_ORBIT_CONTROL") == "1" {
 				mainwin.Show()
 				time.Sleep(3 * time.Second)

@@ -56,6 +56,12 @@ go run tools/desktop-memory-analysis/child_cost.go 10 <filees-svn.exe> info --ur
 
 `process_sampler` pokazuje fale (np. minutowe) i tło między nimi; procesor
 w jednym wierszu ma rozdzielczość 15,6 ms, więc uśredniaj wiele wierszy.
+Procesy uruchamiane przez demona (częstość, koszt, polecenie bez wartości):
+
+```sh
+go run tools/desktop-memory-analysis/child_tracker.go <PID demona> 120
+```
+
 `child_cost` liczy procesor rodzica i wszystkich potomków przez obiekt zadania
 (job), także tych, które już się zakończyły. Licznik demona nie obejmuje
 procesora krótkich potomków, takich jak `filees-svn` i tunel `ssh-exec`.
@@ -88,4 +94,8 @@ CPU procesu Go i jego potomków WebView2 oraz WriteTransferCount procesu Go
 (obejmuje IPC, nie oznacza zapisu na nośniku). Zmiana składu grupy WebView2
 lub brak ACK unieważnia fazę. Osobny `-OrbitControl` porównuje widoczne
 okno bez emisji: trzy dekoracyjne pierścienie w ruchu/zatrzymane/w ruchu.
+`-OrbitVariants 'base,jsw15,allpaused,base'` porównuje warianty pierścieni
+w podanej kolejności (Wails z `go.mod`, po 20 s): `base`, `paused`,
+`allpaused`, `steps20`/`steps30`, `isolated`, `isolated+steps20`, obrót
+zegarem `js10`/`js20`/`js30` oraz `jsw10`/`jsw15`/`jsw20`/`jsw30` z osobną warstwą.
 Krótki test, nie pomiar długookresowego przyrostu pamięci.

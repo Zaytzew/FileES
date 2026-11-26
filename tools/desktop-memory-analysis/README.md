@@ -13,6 +13,15 @@ sh tools/desktop-memory-analysis/release-hashes.sh r2130 > <mapa.txt>   # hash �
 node tools/desktop-memory-analysis/builds.cjs <plik.json> <mapa.txt> 6  # porównanie wydań
 ```
 
+Koszt jednej rundy obserwatora kotwicy na tej maszynie (tylko odczyt):
+
+```sh
+go run tools/desktop-memory-analysis/anchor_observer_cost.go <repository-lifecycle.json>
+```
+
+Porównaj operacje „inne” i bajty na rundę z licznikami I/O demona, żeby
+policzyć, jak często demon powtarza rundę.
+
 `builds.cjs` grupuje sesje GUI i demona według hasha obrazu ze `starts/`.
 Hash spoza mapy to build deweloperski (`dev <hash>`). Demon ma hash od
 2026-11-25; starsze sesje demona są `unknown`. Każde nowe wydanie dostaje

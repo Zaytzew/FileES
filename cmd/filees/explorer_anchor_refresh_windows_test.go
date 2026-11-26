@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -114,6 +115,149 @@ func TestAnchorManifestCacheRequiresExactBytesAndBinding(t *testing.T) {
 	}
 	if _, err := load(); !os.IsNotExist(err) {
 		t.Fatal("cache masked missing receipt", err)
+	}
+}
+
+func isolatedLargeManifest(t testing.TB) (localrepo.Record, anchorRemoteTree, string, uint32) {
+	t.Helper()
+	dir := t.TempDir()
+	r := localrepo.Record{OperationID: "fixture", RepoURL: "svn://fixture", LocalPath: dir}
+	tree := anchorRemoteTree{Schema: "filees.anchor-tree/v1", Root: anchorReleaseFileID{Index: 3}, Operation: r.OperationID, URL: r.RepoURL, Revision: 1}
+	for i := 0; i < 18000; i++ {
+		p := fmt.Sprintf("%s-%05d.dwg", strings.Repeat("a", 48), i)
+		tree.Nodes = append(tree.Nodes, anchorRemoteNode{HistoryTreeNode: client.HistoryTreeNode{Path: p, Kind: "file", Size: 42}, Identity: p})
+	}
+	path := anchorTreePath(dir)
+	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := saveAnchorRemoteTree(r, tree); err != nil {
+		t.Fatal(err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.Size() <= anchorSmallManifest || st.Size() > anchorLargeManifest {
+		t.Fatal("fixture size", st.Size())
+	}
+	return r, tree, path, uint32(st.Size())
+}
+
+func TestLargeAnchorManifestCache(t *testing.T) {
+	r, tree, path, size := isolatedLargeManifest(t)
+	pool := &anchorManifestBudget{limit: size}
+	first, second := anchorManifestCache{pool: pool}, anchorManifestCache{pool: pool}
+	load := func(c *anchorManifestCache) anchorRemoteTree {
+		t.Helper()
+		v, err := readAnchorManifest(r, tree.Root, path, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	v := load(&first)
+	again := load(&first)
+	if &v.Nodes[0] != &again.Nodes[0] || pool.used != size {
+		t.Fatal("warm validated tree not reused")
+	}
+	// No space: still decode and validate from disk; don't retain an index.
+	cold := load(&second)
+	if len(cold.Nodes) != len(v.Nodes) || second.tree.Schema != "" || second.charged != 0 {
+		t.Fatal("fallback")
+	}
+	closeFirst := &anchorDirectoryCursor{cache: &first}
+	closeFirst.close()
+	closeFirst.close()
+	if pool.used != 0 {
+		t.Fatal("disconnect leaked capacity")
+	}
+	load(&second)
+	if second.charged != size {
+		t.Fatal("released budget not reusable")
+	}
+	second.index = &anchorDirectoryIndex{}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree.Revision++
+	if err = saveAnchorRemoteTree(r, tree); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Chtimes(path, st.ModTime(), st.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if load(&second).Revision != 2 || second.index != nil {
+		t.Fatal("stale tree or directory index after equal-size replacement")
+	}
+	wrong := tree.Root
+	wrong.Index++
+	if _, err = readAnchorManifest(r, wrong, path, &second); err == nil || pool.used != 0 {
+		t.Fatal("wrong binding or leaked budget")
+	}
+	load(&second)
+	if err = os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = readAnchorManifest(r, tree.Root, path, &second); !os.IsNotExist(err) || pool.used != 0 || second.tree.Schema != "" {
+		t.Fatal("missing tree hidden or retained")
+	}
+}
+
+func TestLargeAnchorBudgetConcurrent(t *testing.T) {
+	pool := &anchorManifestBudget{limit: 2 * anchorLargeManifest}
+	var wg sync.WaitGroup
+	caches := make([]anchorManifestCache, 16)
+	for i := range caches {
+		caches[i].pool = pool
+		wg.Add(1)
+		go func(c *anchorManifestCache) { defer wg.Done(); c.admit(anchorLargeManifest) }(&caches[i])
+	}
+	wg.Wait()
+	winners := 0
+	for i := range caches {
+		if caches[i].charged != 0 {
+			winners++
+		}
+	}
+	if winners != 2 || pool.used != pool.limit {
+		t.Fatal(winners, pool.used)
+	}
+	for i := range caches {
+		if caches[i].admit(anchorLargeManifest + 1) {
+			t.Fatal("oversize retained")
+		}
+		if !caches[i].admit(anchorSmallManifest) {
+			t.Fatal("small cache denied")
+		}
+		caches[i].clear()
+	}
+	if pool.used != 0 {
+		t.Fatal("budget leaked")
+	}
+}
+
+func BenchmarkLargeAnchorManifest(b *testing.B) {
+	r, tree, path, size := isolatedLargeManifest(b)
+	for _, mode := range []string{"full", "warm"} {
+		b.Run(mode, func(b *testing.B) {
+			cache := &anchorManifestCache{}
+			if mode == "warm" {
+				cache.pool = &anchorManifestBudget{limit: size}
+			}
+			if _, err := readAnchorManifest(r, tree.Root, path, cache); err != nil {
+				b.Fatal(err)
+			}
+			b.SetBytes(int64(size))
+			b.ReportAllocs()
+			b.ResetTimer()
+			for i := 0; i < b.N; i++ {
+				if _, err := readAnchorManifest(r, tree.Root, path, cache); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
 

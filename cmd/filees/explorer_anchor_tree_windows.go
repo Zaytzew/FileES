@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"filees/pkg/client"
@@ -199,11 +200,62 @@ func loadAnchorRemoteTreeAt(record localrepo.Record, root anchorReleaseFileID, p
 // re-open under the original no-reparse/no-write/no-delete guard and compare
 // the exact bytes before reusing a decoded immutable baseline.
 type anchorManifestCache struct {
-	sum  [sha256.Size]byte
-	tree anchorRemoteTree
+	sum     [sha256.Size]byte
+	tree    anchorRemoteTree
+	index   *anchorDirectoryIndex
+	pool    *anchorManifestBudget
+	charged uint32 // serialized bytes, not estimated heap size
+}
+
+const anchorSmallManifest = 2 << 20
+const anchorLargeManifest = 8 << 20
+
+type anchorManifestBudget struct {
+	mu          sync.Mutex
+	used, limit uint32
+}
+
+var largeAnchorManifests = anchorManifestBudget{limit: 16 << 20}
+
+// Each cache is owned by one observer. Only accounting is shared; no file
+// I/O, decoding or validation takes place under the budget lock.
+func (c *anchorManifestCache) admit(size uint32) bool {
+	charge := size
+	if size <= anchorSmallManifest {
+		charge = 0
+	}
+	if charge == 0 && c.charged == 0 {
+		return true
+	}
+	if c.pool == nil {
+		return false
+	}
+	c.pool.mu.Lock()
+	defer c.pool.mu.Unlock()
+	available := c.pool.limit - (c.pool.used - c.charged)
+	ok := size <= anchorLargeManifest && charge <= available
+	if !ok {
+		charge = 0
+	}
+	c.pool.used = c.pool.used - c.charged + charge
+	c.charged = charge
+	return ok
+}
+
+func (c *anchorManifestCache) clear() {
+	c.tree, c.index, c.sum = anchorRemoteTree{}, nil, [sha256.Size]byte{}
+	c.admit(0)
 }
 
 func readAnchorManifest(record localrepo.Record, root anchorReleaseFileID, path string, cache *anchorManifestCache) (anchorRemoteTree, error) {
+	tree, err := readAnchorManifestGuarded(record, root, path, cache)
+	if err != nil && cache != nil {
+		cache.clear()
+	}
+	return tree, err
+}
+
+func readAnchorManifestGuarded(record localrepo.Record, root anchorReleaseFileID, path string, cache *anchorManifestCache) (anchorRemoteTree, error) {
 	// Missing/null revision is unknown, not SVN's legitimate empty revision 0.
 	tree := anchorRemoteTree{Revision: -1}
 	file, info, err := openAnchorReleaseFile(path, false)
@@ -215,7 +267,7 @@ func readAnchorManifest(record localrepo.Record, root anchorReleaseFileID, path 
 		return tree, errors.New("remote tree metadata exceeds limit")
 	}
 	var sum [sha256.Size]byte
-	if cache != nil && info.FileSizeLow <= 2<<20 {
+	if cache != nil && cache.admit(info.FileSizeLow) {
 		h := sha256.New()
 		if _, err = io.Copy(h, file); err != nil {
 			return tree, err
@@ -229,7 +281,7 @@ func readAnchorManifest(record localrepo.Record, root anchorReleaseFileID, path 
 			return tree, err
 		}
 	} else if cache != nil {
-		*cache = anchorManifestCache{}
+		cache.clear()
 		cache = nil
 	}
 	decoder := json.NewDecoder(io.LimitReader(file, anchorTreeMetadataBytes))
@@ -246,7 +298,7 @@ func readAnchorManifest(record localrepo.Record, root anchorReleaseFileID, path 
 	}
 	err = validateAnchorRemoteNodes(tree.Nodes)
 	if err == nil && cache != nil {
-		cache.sum, cache.tree = sum, tree
+		cache.sum, cache.tree, cache.index = sum, tree, nil
 	}
 	return tree, err
 }

@@ -17,15 +17,24 @@ import (
 )
 
 type anchorDirectoryCursor struct {
-	after   string
-	cache   *anchorManifestCache
-	indexed []anchorRemoteNode
-	order   []string
-	sorted  []anchorRemoteNode
+	after string
+	cache *anchorManifestCache
+}
+
+type anchorDirectoryIndex struct {
+	order  []string
+	sorted []anchorRemoteNode
 }
 
 func (r *anchorTreeRefresh) directoryCursor() *anchorDirectoryCursor {
+	r.cache.pool = &largeAnchorManifests
 	return &anchorDirectoryCursor{cache: &r.cache}
+}
+
+func (c *anchorDirectoryCursor) close() {
+	if c.cache != nil {
+		c.cache.clear()
+	}
 }
 
 func (m *anchorManager) refreshDirectoryStates(ctx context.Context, record localrepo.Record, bridge *anchorBridge, cursor *anchorDirectoryCursor) error {
@@ -61,20 +70,25 @@ func (m *anchorManager) refreshDirectoryStates(ctx context.Context, record local
 	if err != nil {
 		return err
 	}
-	// Immutable data; reuse the index only for that exact decoded slice.
-	if len(tree.Nodes) == 0 || len(cursor.indexed) != len(tree.Nodes) || &cursor.indexed[0] != &tree.Nodes[0] {
-		cursor.order, err = anchorDirectoryOrder(tree.Nodes)
+	// The index belongs to the validated cache entry, never to the cursor.
+	// Keep a local reference while the second proof reopens the manifest.
+	var index *anchorDirectoryIndex
+	if cursor.cache != nil {
+		index = cursor.cache.index
+	}
+	if index == nil {
+		index = &anchorDirectoryIndex{}
+		index.order, err = anchorDirectoryOrder(tree.Nodes)
 		if err != nil {
 			return err
 		}
-		cursor.sorted = append([]anchorRemoteNode(nil), tree.Nodes...)
-		sort.Slice(cursor.sorted, func(i, j int) bool { return cursor.sorted[i].Path < cursor.sorted[j].Path })
-		cursor.indexed = tree.Nodes
+		index.sorted = append([]anchorRemoteNode(nil), tree.Nodes...)
+		sort.Slice(index.sorted, func(i, j int) bool { return index.sorted[i].Path < index.sorted[j].Path })
+		if cursor.cache != nil && cursor.cache.tree.Schema != "" {
+			cursor.cache.index = index
+		}
 	}
-	dirs := cursor.order
-	if cursor.cache == nil || cursor.cache.tree.Schema == "" {
-		defer func() { cursor.indexed, cursor.sorted, cursor.order = nil, nil, nil }()
-	}
+	dirs := index.order
 	repo := m.repos(record.ServerID, record.RepoID)
 	if repo == nil {
 		return errors.New("directory writer unavailable")
@@ -87,13 +101,13 @@ func (m *anchorManager) refreshDirectoryStates(ctx context.Context, record local
 		}
 	}
 	until := time.Now().Add(500 * time.Millisecond)
-	for index := start; index < len(dirs) && index < start+8; index++ {
-		dir := dirs[index]
+	for i := start; i < len(dirs) && i < start+8; i++ {
+		dir := dirs[i]
 		// This cursor records attempts, not successful confirmations. A stale
 		// or unreadable directory must not starve siblings; a later cycle retries
 		// it with fresh evidence and no inferred acknowledgement.
 		cursor.after = dir
-		nodes, selectionErr := anchorDirectorySelection(cursor.sorted, dir)
+		nodes, selectionErr := anchorDirectorySelection(index.sorted, dir)
 		// Oversized trees remain pending. In particular, do not leave an old
 		// clean marker in place just because this turn cannot prove all children.
 		oversized := selectionErr != nil
@@ -116,8 +130,8 @@ func (m *anchorManager) refreshDirectoryStates(ctx context.Context, record local
 			return errors.New("directory metadata unavailable")
 		}
 		if dir != "." {
-			pos := sort.Search(len(cursor.sorted), func(i int) bool { return cursor.sorted[i].Path >= dir })
-			if pos == len(cursor.sorted) || cursor.sorted[pos].Path != dir || !anchorDirectoryStateMatches(cursor.sorted[pos], parent) {
+			pos := sort.Search(len(index.sorted), func(i int) bool { return index.sorted[i].Path >= dir })
+			if pos == len(index.sorted) || index.sorted[pos].Path != dir || !anchorDirectoryStateMatches(index.sorted[pos], parent) {
 				return errors.New("directory manifest identity changed")
 			}
 		}

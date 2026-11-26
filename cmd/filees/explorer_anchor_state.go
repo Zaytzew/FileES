@@ -32,6 +32,7 @@ func (m *anchorManager) observeLocalStates(ctx context.Context, record localrepo
 	cursor := ""
 	remote := &anchorTreeRefresh{}
 	directories := remote.directoryCursor()
+	defer directories.close()
 	var local anchorScanSchedule
 	var dirDue time.Time
 	db := filepath.Join(record.LocalPath, ".svn", "wc.db")

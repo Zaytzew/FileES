@@ -44,20 +44,21 @@ func anchorDirectoryOrder(nodes []anchorRemoteNode) ([]string, error) {
 	return dirs, nil
 }
 
+// nodes is the immutable index sorted by Path, not the original SVN order.
 func anchorDirectorySelection(nodes []anchorRemoteNode, dir string) ([]anchorRemoteNode, error) {
 	if dir != "." && !anchorBatchSafePath(dir) {
 		return nil, errors.New("invalid directory selection")
 	}
-	var selected []anchorRemoteNode
-	for _, n := range nodes {
-		if dir == "." || strings.HasPrefix(n.Path, dir+"/") {
-			selected = append(selected, n)
-		}
-		if len(selected) > anchorDirectoryObjectLimit {
-			return nil, errors.New("directory observation exceeds bounded object budget")
-		}
+	if dir != "." {
+		prefix := dir + "/"
+		first := sort.Search(len(nodes), func(i int) bool { return nodes[i].Path >= prefix })
+		end := first + sort.Search(len(nodes)-first, func(i int) bool { return !strings.HasPrefix(nodes[first+i].Path, prefix) })
+		nodes = nodes[first:end]
 	}
-	return selected, nil
+	if len(nodes) > anchorDirectoryObjectLimit {
+		return nil, errors.New("directory observation exceeds bounded object budget")
+	}
+	return nodes, nil
 }
 
 func anchorDirectoryStateMatches(n anchorRemoteNode, s cfapiAnswer) bool {

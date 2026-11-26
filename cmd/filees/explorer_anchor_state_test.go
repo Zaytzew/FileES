@@ -17,6 +17,46 @@ import (
 	"filees/pkg/localrepo"
 )
 
+func TestAnchorIdleScanSchedule(t *testing.T) {
+	now := time.Unix(100, 0)
+	var s anchorScanSchedule
+	if !s.begin(now, 0) {
+		t.Fatal("startup missed")
+	}
+	s.finish(now, 3*time.Second, false, nil)
+	for tick := 1; tick < 100; tick++ {
+		if s.begin(now.Add(time.Duration(3*tick)*time.Second), 0) {
+			t.Fatal("idle walk", tick)
+		}
+	}
+	if !s.begin(now.Add(5*time.Minute), 0) {
+		t.Fatal("missing safety walk")
+	}
+	s.finish(now, 3*time.Second, false, nil)
+	if !s.begin(now, 1) {
+		t.Fatal("change missed")
+	}
+	s.finish(now, 3*time.Second, true, nil)
+	if !s.begin(now, 2) {
+		t.Fatal("continuation missed")
+	}
+	s.finish(now, 3*time.Second, false, errors.New("writer busy"))
+	if s.begin(now.Add(time.Second), 3) {
+		t.Fatal("storm bypassed retry")
+	}
+	if !s.begin(now.Add(3*time.Second), 3) {
+		t.Fatal("retry missed")
+	}
+	s.finish(now, 3*time.Second, false, nil)
+	if !s.begin(now, 3) {
+		t.Fatal("event during previous scan lost")
+	}
+	s.finish(now, 3*time.Second, false, nil)
+	if s.begin(now, 3) {
+		t.Fatal("generation replayed")
+	}
+}
+
 func TestAnchorLocalStateBatchRetriesUnavailableMetadata(t *testing.T) {
 	root := t.TempDir()
 	for i := range 130 {

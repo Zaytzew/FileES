@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -20,8 +21,8 @@ import (
 
 // A bounded metadata observer, not a second synchronizer. It reads
 // local availability/USN and SVN status; the connected helper compares the
-// token before updating local metadata. A complete pass also schedules the
-// bounded remote listing; neither pass hydrates bytes or publishes changes.
+// token before updating local metadata. The remote pass has its own schedule;
+// neither pass hydrates bytes or publishes changes.
 // Dirty files are never promoted on the absence of a status row or an error.
 func (m *anchorManager) observeLocalStates(ctx context.Context, record localrepo.Record, bridge *anchorBridge) {
 	period := m.stateEvery
@@ -30,14 +31,45 @@ func (m *anchorManager) observeLocalStates(ctx context.Context, record localrepo
 	}
 	cursor := ""
 	remote := &anchorTreeRefresh{}
-	directories := &anchorDirectoryCursor{}
+	directories := remote.directoryCursor()
+	var local anchorScanSchedule
+	var dirDue time.Time
+	db := filepath.Join(record.LocalPath, ".svn", "wc.db")
+	var lastDB [2]anchorMetadataStamp
+	var dbChanges uint64
 	for ctx.Err() == nil {
-		more := anchorLocalStateTurn(ctx, &cursor, func(batchCtx context.Context) error {
-			return m.refreshLocalStatesDuring(batchCtx, ctx, record, bridge, &cursor)
-		})
-		if !more {
-			m.refreshRemoteTree(ctx, record, bridge, remote)
+		var generation uint64
+		if m.repos != nil {
+			if rs := m.repos(record.ServerID, record.RepoID); rs != nil {
+				generation = rs.AnchorActivity()
+			}
+		}
+		// External SVN commits/property changes need not produce a document
+		// watcher event. Two metadata reads, never a recursive scan or SQL.
+		stamp := [2]anchorMetadataStamp{anchorMetadataHint(db), anchorMetadataHint(db + "-wal")}
+		if stamp != lastDB {
+			lastDB = stamp
+			dbChanges++
+		}
+		now := time.Now()
+		more := false
+		if local.begin(now, generation+dbChanges) {
+			var failure error
+			more = anchorLocalStateTurn(ctx, &cursor, func(batchCtx context.Context) error {
+				failure = m.refreshLocalStatesDuring(batchCtx, ctx, record, bridge, &cursor)
+				return failure
+			})
+			local.finish(time.Now(), period, more, failure)
+			if !more && failure == nil {
+				dirDue = time.Time{}
+			}
+		}
+		// Remote work and the rotating directory cursor must not depend on
+		// completion of a whole local scan (or constantly dirty large roots).
+		m.refreshRemoteTree(ctx, record, bridge, remote)
+		if !now.Before(dirDue) {
 			_ = m.refreshDirectoryStates(ctx, record, bridge, directories)
+			dirDue = time.Now().Add(time.Minute)
 		}
 		delay := period
 		if more {
@@ -51,6 +83,44 @@ func (m *anchorManager) observeLocalStates(ctx context.Context, record localrepo
 		case <-timer.C:
 		}
 	}
+}
+
+type anchorMetadataStamp struct{ size, modified int64 }
+
+func anchorMetadataHint(path string) anchorMetadataStamp {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return anchorMetadataStamp{}
+	}
+	return anchorMetadataStamp{info.Size(), info.ModTime().UnixNano()}
+}
+
+type anchorScanSchedule struct {
+	last  uint64
+	due   time.Time
+	retry time.Duration
+	pass  bool
+}
+
+func (s *anchorScanSchedule) begin(now time.Time, generation uint64) bool {
+	if !s.pass && now.Before(s.due) && (s.retry != 0 || s.last == generation) {
+		return false
+	}
+	if !s.pass && s.retry == 0 {
+		s.last = generation // events arriving during a pass request another
+	}
+	return true
+}
+
+func (s *anchorScanSchedule) finish(now time.Time, period time.Duration, more bool, err error) {
+	s.pass = more
+	if err != nil {
+		s.retry = min(time.Minute, max(period, 2*s.retry))
+		s.due = now.Add(s.retry)
+		return
+	}
+	s.retry = 0
+	s.due = now.Add(5 * time.Minute)
 }
 
 // One turn starts at most eight batches within a 500 ms soft budget, releasing

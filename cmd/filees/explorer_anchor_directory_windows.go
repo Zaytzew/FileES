@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"sort"
 	"strings"
 	"time"
 
@@ -15,8 +16,17 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// Only cursors survive a turn, not a second copy of every repository tree.
-type anchorDirectoryCursor struct{ after string }
+type anchorDirectoryCursor struct {
+	after   string
+	cache   *anchorManifestCache
+	indexed []anchorRemoteNode
+	order   []string
+	sorted  []anchorRemoteNode
+}
+
+func (r *anchorTreeRefresh) directoryCursor() *anchorDirectoryCursor {
+	return &anchorDirectoryCursor{cache: &r.cache}
+}
 
 func (m *anchorManager) refreshDirectoryStates(ctx context.Context, record localrepo.Record, bridge *anchorBridge, cursor *anchorDirectoryCursor) error {
 	snapshot, unlock, err := m.lockObservation(record, bridge, nil)
@@ -44,16 +54,26 @@ func (m *anchorManager) refreshDirectoryStates(ctx context.Context, record local
 		closeAnchorReleaseGuards(guards)
 		return err
 	}
-	tree, err := loadAnchorRemoteTree(record, anchorReleaseID(root))
+	tree, err := readAnchorManifest(record, anchorReleaseID(root), anchorTreePath(record.LocalPath), cursor.cache)
 	closeAnchorReleaseGuards(guards)
 	unlock()
 	unlock = nil
 	if err != nil {
 		return err
 	}
-	dirs, err := anchorDirectoryOrder(tree.Nodes)
-	if err != nil {
-		return err
+	// Immutable data; reuse the index only for that exact decoded slice.
+	if len(tree.Nodes) == 0 || len(cursor.indexed) != len(tree.Nodes) || &cursor.indexed[0] != &tree.Nodes[0] {
+		cursor.order, err = anchorDirectoryOrder(tree.Nodes)
+		if err != nil {
+			return err
+		}
+		cursor.sorted = append([]anchorRemoteNode(nil), tree.Nodes...)
+		sort.Slice(cursor.sorted, func(i, j int) bool { return cursor.sorted[i].Path < cursor.sorted[j].Path })
+		cursor.indexed = tree.Nodes
+	}
+	dirs := cursor.order
+	if cursor.cache == nil || cursor.cache.tree.Schema == "" {
+		defer func() { cursor.indexed, cursor.sorted, cursor.order = nil, nil, nil }()
 	}
 	repo := m.repos(record.ServerID, record.RepoID)
 	if repo == nil {
@@ -73,7 +93,7 @@ func (m *anchorManager) refreshDirectoryStates(ctx context.Context, record local
 		// or unreadable directory must not starve siblings; a later cycle retries
 		// it with fresh evidence and no inferred acknowledgement.
 		cursor.after = dir
-		nodes, selectionErr := anchorDirectorySelection(tree.Nodes, dir)
+		nodes, selectionErr := anchorDirectorySelection(cursor.sorted, dir)
 		// Oversized trees remain pending. In particular, do not leave an old
 		// clean marker in place just because this turn cannot prove all children.
 		oversized := selectionErr != nil
@@ -96,14 +116,8 @@ func (m *anchorManager) refreshDirectoryStates(ctx context.Context, record local
 			return errors.New("directory metadata unavailable")
 		}
 		if dir != "." {
-			found := false
-			for _, n := range tree.Nodes {
-				if n.Path == dir {
-					found = anchorDirectoryStateMatches(n, parent)
-					break
-				}
-			}
-			if !found {
+			pos := sort.Search(len(cursor.sorted), func(i int) bool { return cursor.sorted[i].Path >= dir })
+			if pos == len(cursor.sorted) || cursor.sorted[pos].Path != dir || !anchorDirectoryStateMatches(cursor.sorted[pos], parent) {
 				return errors.New("directory manifest identity changed")
 			}
 		}
@@ -120,7 +134,7 @@ func (m *anchorManager) refreshDirectoryStates(ctx context.Context, record local
 		if err != nil {
 			return err
 		}
-		currentTree, e := loadAnchorRemoteTree(record, anchorReleaseID(root))
+		currentTree, e := readAnchorManifest(record, anchorReleaseID(root), anchorTreePath(record.LocalPath), cursor.cache)
 		if e != nil || !reflect.DeepEqual(tree, currentTree) {
 			return errors.New("directory observation baseline changed")
 		}

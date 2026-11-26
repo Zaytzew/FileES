@@ -38,6 +38,7 @@ func (m *anchorManager) clearRuntime(record localrepo.Record) {
 	m.runtimeMu.Lock()
 	delete(m.runtimeStatus, anchorKey(record))
 	delete(m.treeStatus, anchorKey(record))
+	delete(m.treeWait, anchorKey(record))
 	m.runtimeMu.Unlock()
 	if m.guardChanged != nil {
 		m.guardChanged(record.RepoID)
@@ -56,7 +57,25 @@ func (m *anchorManager) runtimeOf(key string) *contract.AnchorRuntimeStatus {
 	if !ok {
 		return nil
 	}
+	if value.Phase == "ready" && value.Detail == "" {
+		value.Detail = m.treeWait[key]
+	}
 	return &value
+}
+
+// Read on demand through the existing runtime source. A deferred check is
+// neither a provider failure nor a reason to wake the GUI on every retry.
+func (m *anchorManager) noteTreeWait(record localrepo.Record, detail string) {
+	m.runtimeMu.Lock()
+	defer m.runtimeMu.Unlock()
+	if detail == "" {
+		delete(m.treeWait, anchorKey(record))
+		return
+	}
+	if m.treeWait == nil {
+		m.treeWait = make(map[string]string)
+	}
+	m.treeWait[anchorKey(record)] = detail
 }
 
 // Waiting is not readiness. Do not erase an earlier failure until an entire

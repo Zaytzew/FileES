@@ -27,31 +27,93 @@ type anchorDelayedTreeReader struct {
 	body             string
 }
 
-func TestAnchorRefreshBusyDoesNotDelayNextTurn(t *testing.T) {
+func TestAnchorRefreshBusyBacksOffWithoutLosingEvidence(t *testing.T) {
 	m := &anchorManager{localIntentMu: &sync.Mutex{}}
 	refresh := &anchorTreeRefresh{}
 	m.localIntentMu.Lock()
-	m.refreshRemoteTree(t.Context(), localrepo.Record{}, nil, refresh)
-	m.localIntentMu.Unlock()
-	if !refresh.next.IsZero() || refresh.target != nil {
-		t.Fatal("busy admission delayed the next metadata turn", refresh)
+	defer m.localIntentMu.Unlock()
+	for _, delay := range []time.Duration{3, 6, 12, 24, 48, 60, 60} {
+		refresh.next = time.Time{}
+		m.refreshRemoteTree(t.Context(), localrepo.Record{}, nil, refresh)
+		if refresh.readDelay != delay*time.Second || refresh.target != nil || refresh.waitStage != "local-intent-admission" {
+			t.Fatal("incorrect waiting evidence", refresh)
+		}
+		next := refresh.next
+		m.refreshRemoteTree(t.Context(), localrepo.Record{}, nil, refresh)
+		if next != refresh.next {
+			t.Fatal("busy timer bypassed")
+		}
 	}
 }
 
-func TestAnchorRefreshStartupWaitDoesNotReportFailureOrBackoff(t *testing.T) {
+func TestAnchorRefreshStartupWaitDoesNotReportFailure(t *testing.T) {
 	m := &anchorManager{}
 	r := localrepo.Record{ServerID: "server", RepoID: "repo"}
 	m.setRuntime(r, "ready", "")
 	refresh := &anchorTreeRefresh{}
 	m.refreshRemoteTree(t.Context(), r, nil, refresh)
-	if !refresh.next.IsZero() || m.runtimeOf(anchorKey(r)).Phase != "ready" {
-		t.Fatal("startup admission was reported as failure/backoff", refresh.next, m.runtimeOf(anchorKey(r)))
+	if refresh.readDelay != 3*time.Second || refresh.waitStage != "attachment-admission" || m.runtimeOf(anchorKey(r)).Phase != "ready" {
+		t.Fatal("startup admission not classified as waiting", refresh.next, m.runtimeOf(anchorKey(r)))
+	}
+	if got := m.runtimeOf(anchorKey(r)).Detail; got != "Remote folder refresh: waiting at attachment-admission; revision=-1" {
+		t.Fatal("missing passive diagnostic", got)
 	}
 	m.setTreeRuntimeError(r, errors.New("existing tree failure"))
 	before := *m.runtimeOf(anchorKey(r))
+	refresh.next = time.Time{}
 	m.refreshRemoteTree(t.Context(), r, nil, refresh)
 	if *m.runtimeOf(anchorKey(r)) != before {
 		t.Fatal("startup wait erased previous evidence")
+	}
+}
+
+func TestAnchorManifestCacheRequiresExactBytesAndBinding(t *testing.T) {
+	dir := t.TempDir()
+	r := localrepo.Record{OperationID: "operation", RepoURL: "svn://fixture", LocalPath: dir}
+	root := anchorReleaseFileID{Index: 4}
+	path := anchorTreePath(dir)
+	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	tree := anchorRemoteTree{Schema: "filees.anchor-tree/v1", Operation: r.OperationID, URL: r.RepoURL, Root: root, Revision: 1}
+	if err := saveAnchorRemoteTree(r, tree); err != nil {
+		t.Fatal(err)
+	}
+	cache := &anchorManifestCache{}
+	load := func() (anchorRemoteTree, error) { return readAnchorManifest(r, root, path, cache) }
+	if got, err := load(); err != nil || got.Revision != 1 {
+		t.Fatal(got, err)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tree.Revision = 2
+	if err := saveAnchorRemoteTree(r, tree); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(path, st.ModTime(), st.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := load(); err != nil || got.Revision != 2 {
+		t.Fatal("same-size replacement missed", got, err)
+	}
+	r.OperationID = "another"
+	if _, err := load(); err == nil {
+		t.Fatal("wrong operation accepted")
+	}
+	r.OperationID = tree.Operation
+	if err := os.WriteFile(path, []byte("{"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := load(); err == nil {
+		t.Fatal("cache masked malformed receipt")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := load(); !os.IsNotExist(err) {
+		t.Fatal("cache masked missing receipt", err)
 	}
 }
 

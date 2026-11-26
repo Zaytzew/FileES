@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"time"
 
 	"filees/pkg/commit"
@@ -50,21 +51,27 @@ func (m *anchorManager) enterMoveIntent(ctx context.Context) (func(), error) {
 // taking the shared lifecycle mutex so a newly queued move cannot be starved
 // by another observer turn. An already active turn drains normally; cancelling
 // a native metadata ACK could otherwise require killing the connected helper.
+var errAnchorObserverYield = fmt.Errorf("user operation queued: %w", commit.ErrLocalStatusBusy)
+var errAnchorObserverRecovery = fmt.Errorf("recovery admission queued: %w", commit.ErrLocalStatusBusy)
+
 func (m *anchorManager) enterObserverIntent() (func(), error) {
 	if m.localIntentMu == nil {
 		return func() {}, nil
 	}
-	if m.observerMustYield() || !m.localIntentMu.TryLock() {
+	if m.observerMustYield() {
+		return nil, errAnchorObserverYield
+	}
+	if !m.localIntentMu.TryLock() {
 		return nil, commit.ErrLocalStatusBusy
 	}
 	if m.observerMustYield() {
 		m.localIntentMu.Unlock()
-		return nil, commit.ErrLocalStatusBusy
+		return nil, errAnchorObserverYield
 	}
 	if !m.recoveryObserverAllowed() {
 		m.localIntentMu.Unlock()
 		m.pumpRecoveryAdmission(false)
-		return nil, commit.ErrLocalStatusBusy
+		return nil, errAnchorObserverRecovery
 	}
 	return func() { m.localIntentMu.Unlock(); m.pumpRecoveryAdmission(false) }, nil
 }

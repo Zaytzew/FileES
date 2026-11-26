@@ -56,6 +56,7 @@ type RepoState struct {
 	canAbandonLifecycle  bool
 
 	lifecycleRepairGeneration uint64
+	anchorActivity            uint64 // private scheduling hint; never publication or cleanliness proof
 
 	state              string // contract.State*
 	connectivity       string // contract.Conn*
@@ -425,6 +426,20 @@ func (rs *RepoState) SetObservedHeadRevision(rev int64) {
 	rs.mu.Lock()
 	defer rs.mu.Unlock()
 	rs.observedHead, rs.headObserved = rev, true
+}
+
+// NoteAnchorActivity coalesces watcher deliveries and completed hydrations.
+// Do not emit a GUI event: an observer will recheck the actual filesystem.
+func (rs *RepoState) NoteAnchorActivity() {
+	rs.mu.Lock()
+	rs.anchorActivity++
+	rs.mu.Unlock()
+}
+
+func (rs *RepoState) AnchorActivity() uint64 {
+	rs.mu.RLock()
+	defer rs.mu.RUnlock()
+	return rs.anchorActivity
 }
 
 // ObservedHeadRevision returns the poller's observation, never Snapshot's

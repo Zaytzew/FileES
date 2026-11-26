@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -39,6 +40,8 @@ type anchorTreeChange struct {
 	remove   bool
 }
 type anchorTreeRefresh struct {
+	cache        anchorManifestCache
+	readDelay    time.Duration
 	reprojection string
 	next         time.Time
 	baseline     *anchorRemoteTree
@@ -65,13 +68,16 @@ func (m *anchorManager) treeRefreshWaiting(record localrepo.Record, r *anchorTre
 		revision = r.target.Revision
 	}
 	detail := fmt.Sprintf("Remote folder refresh: waiting at %s; revision=%d", stage, revision)
+	if r.target == nil {
+		m.noteTreeWait(record, detail)
+	}
 	if r.planned {
 		detail += fmt.Sprintf("; completed=%d/%d", r.cursor, len(r.changes))
 	}
 	if r.planned || (r.target != nil && r.baseline != nil && r.target.Revision != r.baseline.Revision) || stage == "head-changed" || stage == "baseline-changed" {
 		m.setTreeRuntimePending(record, detail)
 	}
-	if r.waitStage != stage || time.Since(r.waitAt) >= time.Minute {
+	if r.waitStage != stage || time.Since(r.waitAt) >= 15*time.Minute {
 		m.log.Infof("remote tree waiting: repo=%s stage=%s revision=%d planned=%t completed=%d/%d", record.RepoID, stage, revision, r.planned, r.cursor, len(r.changes))
 		r.waitStage, r.waitAt = stage, time.Now()
 	}
@@ -186,6 +192,18 @@ func loadAnchorRemoteTree(record localrepo.Record, root anchorReleaseFileID) (an
 }
 
 func loadAnchorRemoteTreeAt(record localrepo.Record, root anchorReleaseFileID, path string) (anchorRemoteTree, error) {
+	return readAnchorManifest(record, root, path, nil)
+}
+
+// Single observer, scoped to the live connection. Never trust mtime/size:
+// re-open under the original no-reparse/no-write/no-delete guard and compare
+// the exact bytes before reusing a decoded immutable baseline.
+type anchorManifestCache struct {
+	sum  [sha256.Size]byte
+	tree anchorRemoteTree
+}
+
+func readAnchorManifest(record localrepo.Record, root anchorReleaseFileID, path string, cache *anchorManifestCache) (anchorRemoteTree, error) {
 	// Missing/null revision is unknown, not SVN's legitimate empty revision 0.
 	tree := anchorRemoteTree{Revision: -1}
 	file, info, err := openAnchorReleaseFile(path, false)
@@ -195,6 +213,24 @@ func loadAnchorRemoteTreeAt(record localrepo.Record, root anchorReleaseFileID, p
 	defer file.Close()
 	if info.FileSizeHigh != 0 || info.FileSizeLow > anchorTreeMetadataBytes {
 		return tree, errors.New("remote tree metadata exceeds limit")
+	}
+	var sum [sha256.Size]byte
+	if cache != nil && info.FileSizeLow <= 2<<20 {
+		h := sha256.New()
+		if _, err = io.Copy(h, file); err != nil {
+			return tree, err
+		}
+		h.Sum(sum[:0])
+		if cache.tree.Schema != "" && cache.sum == sum && cache.tree.Root == root &&
+			cache.tree.Operation == record.OperationID && cache.tree.URL == record.RepoURL {
+			return cache.tree, nil
+		}
+		if _, err = file.Seek(0, io.SeekStart); err != nil {
+			return tree, err
+		}
+	} else if cache != nil {
+		*cache = anchorManifestCache{}
+		cache = nil
 	}
 	decoder := json.NewDecoder(io.LimitReader(file, anchorTreeMetadataBytes))
 	decoder.DisallowUnknownFields()
@@ -208,7 +244,11 @@ func loadAnchorRemoteTreeAt(record localrepo.Record, root anchorReleaseFileID, p
 	if tree.Schema != "filees.anchor-tree/v1" || tree.Operation != record.OperationID || tree.URL != record.RepoURL || tree.Root != root || tree.Revision < 0 || (tree.Revision == 0 && len(tree.Nodes) != 0) {
 		return tree, errors.New("remote tree binding changed")
 	}
-	return tree, validateAnchorRemoteNodes(tree.Nodes)
+	err = validateAnchorRemoteNodes(tree.Nodes)
+	if err == nil && cache != nil {
+		cache.sum, cache.tree = sum, tree
+	}
+	return tree, err
 }
 
 func saveAnchorRemoteTree(record localrepo.Record, tree anchorRemoteTree) error {
@@ -301,17 +341,25 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 		if err != nil && ctx.Err() == nil && !anchorTreeRefreshBusy(err) {
 			m.setTreeRuntimeError(record, fmt.Errorf("%s: %w", stage, err))
 		} else if complete {
+			m.noteTreeWait(record, "")
 			m.setTreeRuntimeError(record, nil)
+			if refresh.waitStage != "" {
+				m.log.Debugf("remote tree wait cleared: repo=%s previous=%s", record.RepoID, refresh.waitStage)
+				refresh.waitStage = ""
+			}
 		}
 	}()
 	if refresh.target == nil {
-		old, target, err = m.readAnchorTreeRefresh(turn, record)
+		old, target, err = m.readAnchorTreeRefresh(turn, record, &refresh.cache)
 		if !anchorTreeRefreshBusy(err) {
+			refresh.readDelay = 0
 			refresh.next = time.Now().Add(time.Minute)
 		}
 		if err != nil {
 			if anchorTreeRefreshBusy(err) {
-				m.treeRefreshWaiting(record, refresh, "read-admission-or-observation")
+				refresh.readDelay = min(time.Minute, max(3*time.Second, 2*refresh.readDelay))
+				refresh.next = time.Now().Add(refresh.readDelay)
+				m.treeRefreshWaiting(record, refresh, anchorTreeWaitReason(err))
 			}
 			return
 		}
@@ -353,7 +401,7 @@ func (m *anchorManager) refreshRemoteTree(ctx context.Context, record localrepo.
 		return
 	}
 	if refresh.target != nil && refresh.baseline != nil {
-		current, loadErr := loadAnchorRemoteTree(record, root)
+		current, loadErr := readAnchorManifest(record, root, anchorTreePath(record.LocalPath), &refresh.cache)
 		if loadErr != nil || !reflect.DeepEqual(current, *refresh.baseline) {
 			err = loadErr
 			refresh.discard()
@@ -497,7 +545,32 @@ func anchorTreeRefreshBusy(err error) bool {
 	return errors.Is(err, commit.ErrLocalStatusBusy) || errors.Is(err, ipcserver.ErrDepthUnavailable) || errors.Is(err, client.ErrNativeAdmissionDeferred) || errors.Is(err, errAnchorTreeObservationPending) || anchorProviderFetchBusy(err)
 }
 
+func anchorTreeWaitReason(err error) string {
+	switch {
+	case errors.Is(err, errAnchorTreeOffline):
+		return "head-offline"
+	case errors.Is(err, errAnchorTreeObservationPending):
+		return "head-unknown"
+	case errors.Is(err, ipcserver.ErrDepthUnavailable):
+		return "attachment-admission"
+	case errors.Is(err, client.ErrNativeAdmissionDeferred):
+		return "native-read-admission"
+	case anchorProviderFetchBusy(err):
+		return "provider-fetch"
+	case errors.Is(err, errAnchorTreeMutation):
+		return "pending-local-mutation"
+	case errors.Is(err, errAnchorObserverYield):
+		return "interactive-operation-queued"
+	case errors.Is(err, errAnchorObserverRecovery):
+		return "recovery-queued"
+	default:
+		return "local-intent-admission"
+	}
+}
+
 var errAnchorTreeObservationPending = errors.New("remote tree awaits ordinary HEAD observation")
+var errAnchorTreeOffline = fmt.Errorf("offline: %w", errAnchorTreeObservationPending)
+var errAnchorTreeMutation = fmt.Errorf("pending mutation: %w", commit.ErrLocalStatusBusy)
 
 func anchorProviderFetchBusy(err error) bool {
 	return err != nil && strings.HasSuffix(err.Error(), "0x800700aa")
@@ -505,12 +578,30 @@ func anchorProviderFetchBusy(err error) bool {
 
 // Never carry global intent (or handles that prevent moving the root) across
 // Revision/listing. Reacquire and compare the exact baseline before effects.
-func (m *anchorManager) readAnchorTreeRefresh(ctx context.Context, record localrepo.Record) (old, target anchorRemoteTree, err error) {
+func (m *anchorManager) readAnchorTreeRefresh(ctx context.Context, record localrepo.Record, caches ...*anchorManifestCache) (old, target anchorRemoteTree, err error) {
 	root, leave, err := m.lockAnchorTreeRefresh(record)
 	if err != nil {
 		return old, target, err
 	}
-	old, err = loadAnchorRemoteTree(record, root)
+	var cache *anchorManifestCache
+	if len(caches) != 0 {
+		cache = caches[0]
+	}
+	// Do not deserialize a baseline just to discover there is no remote
+	// observation. The real revision is read again outside intent below.
+	if m.repos != nil {
+		if repo := m.repos(record.ServerID, record.RepoID); repo != nil {
+			_, online, known := repo.ObservedHeadRevision()
+			if !online || !known {
+				leave()
+				if !online {
+					return old, target, errAnchorTreeOffline
+				}
+				return old, target, errAnchorTreeObservationPending
+			}
+		}
+	}
+	old, err = readAnchorManifest(record, root, anchorTreePath(record.LocalPath), cache)
 	var seedRaw []byte
 	if os.IsNotExist(err) {
 		seedRaw, err = os.ReadFile(anchorSeedPath(record.LocalPath))
@@ -576,7 +667,10 @@ func (m *anchorManager) observedTreeRevision(ctx context.Context, record localre
 		// fallback local revision for an observation of the server.
 		var online, known bool
 		revision, online, known = repo.ObservedHeadRevision()
-		if !online || !known {
+		if !online {
+			return 0, errAnchorTreeOffline
+		}
+		if !known {
 			return 0, errAnchorTreeObservationPending
 		}
 	}
@@ -620,7 +714,7 @@ func (m *anchorManager) lockAnchorTreeRefresh(record localrepo.Record) (anchorRe
 		return root, nil, err
 	}
 	if err = m.currentReleaseRecord(record); err == nil && commit.HasPendingLocalMutation(record.LocalPath) {
-		err = commit.ErrLocalStatusBusy
+		err = errAnchorTreeMutation
 	}
 	if err != nil {
 		leave()

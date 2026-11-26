@@ -464,6 +464,15 @@ func startReadWrite(ctx context.Context, runtimeRepo repoRuntime, svn client.Cli
 	service.SyncHeld = scanner.ChangeStormPaused
 	service.OnQueueRestored = scanner.RestoreStormBacklog
 	service.OnEventsAccepted = scanner.AcceptStormEvents
+	if repo.Anchor {
+		service.OnBatchPublished = runtimeRepo.state.NoteAnchorActivity
+		service.OnEventsAccepted = func(count int) {
+			scanner.AcceptStormEvents(count)
+			if count > 0 {
+				runtimeRepo.state.NoteAnchorActivity()
+			}
+		}
+	}
 	if repo.Anchor && deps.anchorMergeRevision != nil {
 		service.AnchorMergeRevision = func() (int64, error) { return deps.anchorMergeRevision(repo) }
 	}

@@ -21,6 +21,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -186,12 +187,14 @@ func TestAnAnchorOpensAFileAndMakesItPartOfTheWorkingCopy(t *testing.T) {
 
 	server := ipcserver.New("unused")
 	state := server.RegisterRepoAccess("atlas", repoURL, anchor, "lokalny", "rw")
-	adopted := make(chan string, 4)
+	var adopted atomic.Int32 // observe successes; never block the real provider on the test recorder
 	state.SetAdoptFunc(func(ctx context.Context, rel string, revision int64) error {
 		_, err := svn.(interface {
 			UpdateAdoptPath(context.Context, string, string, int64) (string, error)
 		}).UpdateAdoptPath(ctx, anchor, rel, revision)
-		adopted <- rel
+		if err == nil {
+			adopted.Add(1)
+		}
 		return err
 	})
 	// The production observer uses the commit service's operation guard.
@@ -277,8 +280,8 @@ func TestAnAnchorOpensAFileAndMakesItPartOfTheWorkingCopy(t *testing.T) {
 			}
 		}
 	}
-	if len(adopted) < 2 {
-		t.Fatalf("adopted %d paths, want both opened files", len(adopted))
+	if adopted.Load() < 2 {
+		t.Fatalf("adopted %d paths, want both opened files", adopted.Load())
 	}
 	visual("local", anchor)
 	path := filepath.Join(anchor, "sala.dwg")

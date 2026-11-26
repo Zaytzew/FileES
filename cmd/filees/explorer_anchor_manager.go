@@ -110,6 +110,7 @@ func explorerAnchors(ipc *ipcserver.Server, lifecycle *localrepo.Store, provisio
 // survive them. A folder whose record is gone or detached is left alone:
 // taking a registration down is the detach path's decision, not this loop's.
 type anchorManager struct {
+	treeWait         map[string]string // runtimeMu; passive diagnostic, not an anchor phase
 	fetchDiagnostics atomic.Pointer[anchorFetchTrace]
 	registration     registrationEvidence
 	helper           string
@@ -581,6 +582,11 @@ func (m *anchorManager) keep(ctx context.Context, record localrepo.Record) {
 						return m.adopt(ctx, record, identity, revision)
 					},
 					received: func(identity string, revision int64, size *int64) {
+						if m.repos != nil {
+							if rs := m.repos(record.ServerID, record.RepoID); rs != nil {
+								rs.NoteAnchorActivity()
+							}
+						}
 						m.recordHydration(record, identity, revision, size)
 					},
 					guard: newAnchorGuard(log),

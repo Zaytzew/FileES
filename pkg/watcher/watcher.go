@@ -379,11 +379,23 @@ func (s *Scanner) SaveState(path string) error {
 // --- main loop ---
 
 func (s *Scanner) loop(ctx context.Context, out chan<- Event) {
+	// Arm before the initial walk. The hint can only schedule a real scan:
+	// it never establishes a baseline or acknowledges a change.
+	var hint scanHint
+	if s.requireSVNMetadata {
+		hint = openScanHint(s.wc)
+	}
+	s.loopWithHint(ctx, out, hint, 5*time.Minute)
+}
+
+func (s *Scanner) loopWithHint(ctx context.Context, out chan<- Event, hint scanHint, auditPeriod time.Duration) {
 	ticker := time.NewTicker(s.period)
 	defer ticker.Stop()
-
-	// initial pass
+	if hint != nil {
+		defer hint.close()
+	}
 	s.scanCycle(ctx, out)
+	audit := time.Now().Add(auditPeriod)
 
 	for {
 		select {
@@ -397,9 +409,35 @@ func (s *Scanner) loop(ctx context.Context, out chan<- Event) {
 			}
 			return
 		case <-ticker.C:
+			if hint != nil && !hint.changed() && time.Now().Before(audit) && s.canSkipWalk() {
+				continue
+			}
 			s.scanCycle(ctx, out)
+			audit = time.Now().Add(auditPeriod)
 		}
 	}
+}
+
+type scanHint interface {
+	changed() bool
+	close()
+}
+
+func (s *Scanner) canSkipWalk() bool {
+	s.scanMu.Lock()
+	defer s.scanMu.Unlock()
+	if !s.scanComplete || len(s.missingSince) != 0 || s.ChangeStormPaused() ||
+		(s.publicationPending != nil && s.publicationPending()) {
+		return false
+	}
+	// Only the ordinary scan may retire a stale marker, after its WC and
+	// publication guards. An inaccessible marker is not evidence of silence.
+	if _, err := os.Lstat(s.busyPath); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.pendingMD5) == 0
 }
 
 func (s *Scanner) scanCycle(ctx context.Context, out chan<- Event) {

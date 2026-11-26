@@ -5,11 +5,56 @@ package main
 import (
 	"context"
 	"filees/pkg/client"
+	"fmt"
 	"io"
 	"slices"
 	"testing"
 	"time"
 )
+
+func TestAnchorDirectorySiblingReadBounds(t *testing.T) {
+	node := func(p string) anchorRemoteNode {
+		return anchorRemoteNode{client.HistoryTreeNode{Path: p, Kind: "file"}, p}
+	}
+	nodes := []anchorRemoteNode{node("x/a/f"), node("x/b/f")}
+	dirs := []string{"x/a", "x/b", "y/a", "x", "."}
+	if got := anchorDirectoryProbePaths(nodes, dirs, nodes[:1], false); !slices.Equal(got, []string{"x/a", "x/a/f", "x/b", "x/b/f"}) {
+		t.Fatal("sibling boundary", got)
+	}
+	if got := anchorDirectoryProbePaths(nil, []string{"a", "b", "c", "d", "e", "."}, nil, false); !slices.Equal(got, []string{"a", "b", "c", "d"}) {
+		t.Fatal("group limit", got)
+	}
+	if got := anchorDirectoryProbePaths(nil, []string{"a", "."}, nil, false); !slices.Equal(got, []string{"a"}) {
+		t.Fatal("root was prefetched", got)
+	}
+	if got := anchorDirectoryProbePaths(nodes, dirs, nil, true); !slices.Equal(got, dirs[:1]) {
+		t.Fatal("oversized first directory", got)
+	}
+	var big []anchorRemoteNode
+	for i := 0; i < 63; i++ {
+		big = append(big, node(fmt.Sprintf("x/b/%02d", i)))
+	}
+	if got := anchorDirectoryProbePaths(big, dirs, nil, false); !slices.Equal(got, dirs[:1]) {
+		t.Fatal("64-row limit", len(got))
+	}
+	if got := anchorDirectoryProbePaths(big[:62], dirs, nil, false); len(got) != 64 {
+		t.Fatal("exact row budget", len(got))
+	}
+	p := "x/a"
+	rows := map[string]cfapiAnswer{p: {OK: true, Directory: true}, nodes[0].Path: {OK: true, Placeholder: true, Identity: nodes[0].Identity, InSync: true, USN: "1"}}
+	if !anchorDirectoryCanReuse(rows, p, nodes[:1]) {
+		t.Fatal("positive candidate lost")
+	}
+	for _, bad := range []cfapiAnswer{{}, {OK: true, Placeholder: true, Identity: "other", InSync: true, USN: "1"}, {OK: true, Placeholder: true, Identity: nodes[0].Identity, USN: "1"}} {
+		rows[nodes[0].Path] = bad
+		if anchorDirectoryCanReuse(rows, p, nodes[:1]) {
+			t.Fatal("negative lookahead could clear a sibling")
+		}
+	}
+	if anchorDirectoryCanReuse(nil, p, nil) {
+		t.Fatal("missing parent accepted")
+	}
+}
 
 func TestAnchorDirectoryBridgeFramingAndExactACK(t *testing.T) {
 	bridge := &anchorBridge{}

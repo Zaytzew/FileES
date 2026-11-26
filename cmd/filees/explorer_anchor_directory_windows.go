@@ -101,7 +101,9 @@ func (m *anchorManager) refreshDirectoryStates(ctx context.Context, record local
 		}
 	}
 	until := time.Now().Add(500 * time.Millisecond)
-	for i := start; i < len(dirs) && i < start+8; i++ {
+	end := min(len(dirs), start+8)
+	var observed map[string]cfapiAnswer // turn-local; never evidence for another pass
+	for i := start; i < end; i++ {
 		dir := dirs[i]
 		// This cursor records attempts, not successful confirmations. A stale
 		// or unreadable directory must not starve siblings; a later cycle retries
@@ -111,21 +113,28 @@ func (m *anchorManager) refreshDirectoryStates(ctx context.Context, record local
 		// Oversized trees remain pending. In particular, do not leave an old
 		// clean marker in place just because this turn cannot prove all children.
 		oversized := selectionErr != nil
-		paths := []string{dir}
-		for _, n := range nodes {
-			paths = append(paths, n.Path)
+		if !anchorDirectoryCanReuse(observed, dir, nodes) {
+			paths := anchorDirectoryProbePaths(index.sorted, dirs[i:end], nodes, oversized)
+			turn, cancel := context.WithTimeout(ctx, 2*time.Second)
+			a, e := m.call(turn, strings.Join(paths, "\n")+"\n", "tree-states", "--root", record.LocalPath)
+			cancel()
+			if e != nil || !a.OK || len(a.States) != len(paths) {
+				return errors.New("directory metadata unavailable")
+			}
+			observed = make(map[string]cfapiAnswer, len(paths))
+			for j, s := range a.States {
+				observed[paths[j]] = s
+			}
 		}
-		states := make(map[string]cfapiAnswer, len(paths))
-		turn, cancel := context.WithTimeout(ctx, 2*time.Second)
-		a, e := m.call(turn, strings.Join(paths, "\n")+"\n", "tree-states", "--root", record.LocalPath)
-		cancel()
-		if e != nil || !a.OK || len(a.States) != len(paths) {
-			return errors.New("directory metadata unavailable")
+		parent := observed[dir]
+		states := observed // singleton probe: no second allocation for a large tree
+		if len(observed) != 1+len(nodes) {
+			states = make(map[string]cfapiAnswer, len(nodes)+1)
+			states[dir] = parent
+			for _, n := range nodes {
+				states[n.Path] = observed[n.Path]
+			}
 		}
-		for i, s := range a.States {
-			states[paths[i]] = s
-		}
-		parent := states[dir]
 		if !parent.OK || !parent.Directory {
 			return errors.New("directory metadata unavailable")
 		}
@@ -152,7 +161,7 @@ func (m *anchorManager) refreshDirectoryStates(ctx context.Context, record local
 		if e != nil || !reflect.DeepEqual(tree, currentTree) {
 			return errors.New("directory observation baseline changed")
 		}
-		turn, cancel = context.WithTimeout(ctx, 2*time.Second)
+		turn, cancel := context.WithTimeout(ctx, 2*time.Second)
 		confirm := func(rows []client.StatusEntry) error {
 			clean = clean && anchorDirectorySVNClean(record.LocalPath, dir, rows, states)
 			// Even an already-green parent needs the helper's complete physical

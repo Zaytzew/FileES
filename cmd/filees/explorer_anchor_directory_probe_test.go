@@ -11,10 +11,102 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
+
+func TestAnchorDirectoryNativeSiblingProbe(t *testing.T) {
+	root := t.TempDir()
+	helper := probeTool(t, "FILEES_CFAPI")
+	m := &anchorManager{helper: helper}
+	var seed strings.Builder
+	var groups [][]string
+	for i := 0; i < 4; i++ {
+		d := fmt.Sprintf("sibling-%d", i)
+		fmt.Fprintf(&seed, "d\t0\t%s\t%s\n", d, d)
+		groups = append(groups, []string{d, d + "/a.bin", d + "/b.bin", d + "/z-absent"})
+	}
+	prob := newLocalStateProbeWithSetup(t, root, "", seed.String(), func(m *anchorManager) {
+		for _, g := range groups {
+			listing := "f\t1024\t" + g[1] + "\ta.bin\nf\t2048\t" + g[2] + "\tb.bin\n"
+			ans, err := m.call(t.Context(), listing, "placeholders", "--root", filepath.Join(root, g[0]))
+			if err != nil || !ans.OK {
+				t.Fatal(err, ans)
+			}
+		}
+	})
+	read := func(paths []string) []cfapiAnswer {
+		t.Helper()
+		a, err := m.call(t.Context(), strings.Join(paths, "\n")+"\n", "tree-states", "--root", root)
+		if err != nil || !a.OK || len(a.States) != len(paths) {
+			t.Fatal(err, a)
+		}
+		return a.States
+	}
+	var paths []string
+	var dirs []string
+	var sorted []anchorRemoteNode
+	for _, g := range groups {
+		dirs = append(dirs, g[0])
+		for _, child := range g[1:] {
+			var n anchorRemoteNode
+			n.Path = child
+			n.Kind = "file"
+			n.Identity = child
+			sorted = append(sorted, n)
+		}
+	}
+	paths = anchorDirectoryProbePaths(sorted, dirs, sorted[:3], false)
+	if len(paths) != 16 {
+		t.Fatal("unexpected plan", paths)
+	}
+	var single, batch time.Duration
+	for k := 0; k < 6; k++ {
+		var x, y []cfapiAnswer
+		one := func() {
+			start := time.Now()
+			for _, g := range groups {
+				x = append(x, read(g)...)
+			}
+			single += time.Since(start)
+		}
+		many := func() { start := time.Now(); y = read(paths); batch += time.Since(start) }
+		if k%2 == 0 {
+			one()
+			many()
+		} else {
+			many()
+			one()
+		}
+		if !reflect.DeepEqual(x, y) {
+			t.Fatal("combined and separate metadata differ")
+		}
+		for i, row := range y {
+			switch i % 4 {
+			case 0:
+				if !row.OK || !row.Directory || row.Identity != paths[i] {
+					t.Fatal("directory", i, row)
+				}
+			case 1, 2:
+				if !row.OK || !row.Partial || !row.Placeholder || row.Directory || row.Identity != paths[i] {
+					t.Fatal("file", i, row)
+				}
+			case 3:
+				if row.OK || row.HResult == "" {
+					t.Fatal("missing row accepted", i, row)
+				}
+			}
+		}
+	}
+	select {
+	case <-prob.fetch:
+		t.Fatal("unexpected hydration")
+	default:
+	}
+	t.Logf("native reads: 6 rounds, 4 siblings, 16 rows (4 absent); separate 24 starts %v, combined 6 starts %v", single, batch)
+}
 
 func TestAnchorDirectoryNativeMalformedFrameDisconnects(t *testing.T) {
 	for _, frame := range []string{

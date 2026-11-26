@@ -61,6 +61,51 @@ func anchorDirectorySelection(nodes []anchorRemoteNode, dir string) ([]anchorRem
 	return nodes, nil
 }
 
+// Only pre-read disjoint, small sibling subtrees in this turn. An ancestor
+// (including the root) needs fresh rows AFTER its children's confirmations.
+// The first group keeps its ordinary limits, including a parent-only probe
+// for an oversized directory. No lookahead ever advances the cursor.
+func anchorDirectoryProbePaths(sorted []anchorRemoteNode, dirs []string, first []anchorRemoteNode, oversized bool) []string {
+	paths := []string{dirs[0]}
+	appendNodes := func(nodes []anchorRemoteNode) {
+		for _, node := range nodes {
+			paths = append(paths, node.Path)
+		}
+	}
+	appendNodes(first)
+	if oversized || dirs[0] == "." {
+		return paths
+	}
+	for _, dir := range dirs[1:min(len(dirs), 4)] {
+		if dir == "." || path.Dir(dir) != path.Dir(dirs[0]) || len(paths) >= 64 {
+			break
+		}
+		children, err := anchorDirectorySelection(sorted, dir)
+		if err != nil || len(paths)+1+len(children) > 64 {
+			break
+		}
+		paths = append(paths, dir)
+		appendNodes(children)
+	}
+	return paths
+}
+
+// A prefetched negative is never used to clear a sibling's badge. Read it
+// again at its own turn. A positive candidate still needs every existing
+// SVN, manifest, physical listing and USN check before it can be applied.
+func anchorDirectoryCanReuse(rows map[string]cfapiAnswer, dir string, nodes []anchorRemoteNode) bool {
+	if p := rows[dir]; !p.OK || !p.Directory {
+		return false
+	}
+	for _, n := range nodes {
+		s := rows[n.Path]
+		if !s.InSync || !anchorDirectoryStateMatches(n, s) {
+			return false
+		}
+	}
+	return true
+}
+
 func anchorDirectoryStateMatches(n anchorRemoteNode, s cfapiAnswer) bool {
 	if !s.OK || !s.Placeholder || s.Directory != (n.Kind == "dir") || s.Modified != 0 {
 		return false

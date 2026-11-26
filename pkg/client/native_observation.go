@@ -12,6 +12,31 @@ import (
 // BoundWorkingRevision is local-only; a replaced repository at the same URL
 // must not inherit the old WC's observation. Only native desktop opts in.
 func (c *execClient) SupportsBoundHead() bool { return nativeWCOps(c) }
+
+// InspectWriterAtHead checks the native lease AND the root revision in one
+// process. Equality is useful only within the caller's current idle poll;
+// a mismatch, a different binding or an older helper requires ordinary info.
+func (c *execClient) InspectWriterAtHead(ctx context.Context, wc, url, uuid string, head int64) (string, bool, error) {
+	if !nativeWCOps(c) || c.nativeRequireFeature(ctx, "idle_writer_info_v1") != nil {
+		id, err := c.InspectCommitWriter(ctx, wc)
+		return id, false, err
+	}
+	raw, err := c.nativeRun(ctx, wc, "info", "--wc", wc, "--idle-writer")
+	if err != nil {
+		return "", false, err // never retry or reinterpret a live/failed lease
+	}
+	id, ok := raw["commit_id"].(string)
+	if !ok {
+		return "", false, errors.New("native writer identity missing from observation")
+	}
+	if id != "" {
+		return id, false, nil
+	}
+	v, err := parseNativeInfo(raw)
+	return "", err == nil && head >= 0 && v.Revision == head && v.Kind == "dir" &&
+		url != "" && v.URL == url && v.ReposRootURL == url && (uuid == "" || v.ReposUUID == uuid), nil
+}
+
 func (c *execClient) BoundWorkingRevision(ctx context.Context, wc, url, uuid string) (int64, error) {
 	if !nativeWCOps(c) || !filepath.IsAbs(wc) || strings.Contains(wc, "://") {
 		return 0, errors.New("local SVN working copy required")

@@ -23,6 +23,10 @@ func (s *Service) requireIdleCommitWriter(ctx context.Context, wc string) error 
 		return nil
 	}
 	id, err := inspector.InspectCommitWriter(ctx, wc)
+	return s.checkCommitWriter(id, err)
+}
+
+func (s *Service) checkCommitWriter(id string, err error) error {
 	s.commitWriterBlocked = err != nil || id != ""
 	if err != nil {
 		return fmt.Errorf("inspect native commit record: %w", err)

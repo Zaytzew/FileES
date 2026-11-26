@@ -629,6 +629,13 @@ This does not promise one SSH session for all native update targets.
 
 ### Recovery owner consistency (2026-09-28)
 
+Optional `idle_writer_info_v1`: `info --wc <root> --idle-writer` inspects
+the same durable writer under the same nonblocking native lease. An owner
+is returned intact, without entries. With an empty record it also reports
+the local root's ordinary info in that process; missing entries prove no
+revision. No network, release, change to WC contents or cross-poll cache.
+Ordinary info and older runtimes keep their existing semantics.
+
 `writer-inspect` / `writer_inspect_v1` returns `commit_id` under the existing
 nonblocking OS lease without clearing the durable owner. A busy or malformed
 record refuses. Desktop commit/recovery requires this feature in the selected

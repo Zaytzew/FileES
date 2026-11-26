@@ -41,6 +41,7 @@ static void print_ok_version(void)
     }
     printf("],\"features\":[\"update_changes\",\"commit_targets_stdin_v1\",\"info_inspect_remote_v1\",\"status_remote_locks_v1\",\"recover_plain_add_v1\",\"writer_lease_v1\",\"sparse_checkout_v1\",\"sparse_update_parents_v1\",\"sparse_set_depth_v1\",\"sparse_adopt_v1\",\"history_list_v1\",\"history_raw_file_v1\",\"history_dated_log_v1\",\"history_tree_v1\",\"commit_progress_v1\",\"commit_not_sent_v1\",\"writer_release_v1\",\"writer_inspect_v1\",\"status_conflicted_v1\",\"sparse_exclude_retained_v1\",\"sparse_inspect_excluded_v1\",\"sparse_inspect_excluded_idle_v1\"");
     printf(",\"remote_tree_move_bound_v1\"");
+    printf(",\"idle_writer_info_v1\"");
     printf(",\"remote_file_delete_bound_v1\"");
     printf(",\"local_tree_metadata_bound_v1\"");
     printf(",\"local_file_delete_metadata_bound_v1\"");
@@ -546,11 +547,13 @@ static svn_error_t *run_lock(int argc, const char **argv, svn_boolean_t locking,
 
 static svn_error_t *run_info(int argc, const char **argv, apr_pool_t *pool)
 {
+    svn_boolean_t idle_writer = FALSE;
     const char *wc = NULL, *url = NULL;
     const char *paths[FILEES_SVN_MAX_PATHS];
     int i, n = 0;
     svn_boolean_t live = TRUE, inspect = FALSE;
     for (i = 2; i < argc; ++i) {
+        if (!strcmp(argv[i], "--idle-writer") && !idle_writer) { idle_writer = TRUE; continue; }
         if (!strcmp(argv[i], "--")) { SVN_ERR(collect_paths(i, argc, argv, paths, &n)); break; }
         if (!strcmp(argv[i], "--url") && i + 1 < argc && !wc && !url) { url = argv[++i]; continue; }
         if (!strcmp(argv[i], "--inspect-wc") && i + 1 < argc && !wc && !url) {
@@ -561,7 +564,9 @@ static svn_error_t *run_info(int argc, const char **argv, apr_pool_t *pool)
         }
         return filees_refuse("info requires one --url, --inspect-wc, --wc or --disposable-wc target");
     }
-    return filees_info(url, wc, live, inspect, paths, n, pool);
+    if (idle_writer && (!wc || inspect || url || n))
+        return filees_refuse("idle writer inspection requires one managed WC root");
+    return filees_info(url, wc, live, inspect, idle_writer, paths, n, pool);
 }
 
 static svn_error_t *run_verb(int argc, const char **argv, apr_pool_t *pool)

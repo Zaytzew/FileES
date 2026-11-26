@@ -1147,8 +1147,25 @@ func (s *Service) pollObserved(ctx context.Context, wc, headRevPath string, obse
 		s.workingRecoveryLastError = ""
 		s.RecordUpdate(ctx, s.repoID, wc, out)
 	}
-	if _, err := s.recoverCommit(ctx, wc); err != nil {
-		// recoverCommit journals HOLD once per cause, with periodic reminders.
+	// Only an already acquired, current server observation may share the
+	// native writer inspection. Equality avoids a second local process,
+	// never a check before update; no receipt survives this poll.
+	equalAt := time.Time{}
+	inspect := s.requireIdleCommitWriter
+	if reader, ok := s.Cli.(interface {
+		InspectWriterAtHead(context.Context, string, string, string, int64) (string, bool, error)
+	}); ok && observation != nil && observation.Current != nil && observation.Current() &&
+		(observation.LegacySlot != nil || observation.UUID != "") && s.stagingLen() == 0 {
+		inspect = func(ctx context.Context, wc string) error {
+			id, equal, err := reader.InspectWriterAtHead(ctx, wc, s.RepoURL, observation.UUID, observation.Revision)
+			if equal && id == "" && err == nil {
+				equalAt = time.Now()
+			}
+			return s.checkCommitWriter(id, err)
+		}
+	}
+	if _, err := s.recoverCommitChecked(ctx, wc, inspect); err != nil {
+		// Recovery journals HOLD once per cause, with periodic reminders.
 		return
 	}
 	if s.SyncHeld != nil && s.SyncHeld() {
@@ -1158,7 +1175,12 @@ func (s *Service) pollObserved(ctx context.Context, wc, headRevPath string, obse
 	// even at unchanged HEAD/offline, without waiting for the publish debounce.
 	s.reconcileCleanPending(ctx, wc)
 	var headRev, localRev int64
-	if observation != nil && observation.LegacySlot == nil {
+	if !equalAt.IsZero() && time.Since(equalAt) < time.Second && observation.Current() {
+		headRev, localRev = observation.Revision, observation.Revision
+		if observation.LegacySlot != nil && s.OnHeadObservation != nil {
+			s.OnHeadObservation(headRev)
+		}
+	} else if observation != nil && observation.LegacySlot == nil {
 		if observation.Current == nil || !observation.Current() || observation.UUID == "" {
 			return
 		}

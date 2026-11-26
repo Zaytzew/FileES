@@ -386,7 +386,11 @@ func (s *Service) intentPending(wc string) bool {
 	return err != nil || (in != nil && in.Phase != "done")
 }
 
-func (s *Service) recoverCommit(ctx context.Context, wc string) (found bool, resultErr error) {
+func (s *Service) recoverCommit(ctx context.Context, wc string) (bool, error) {
+	return s.recoverCommitChecked(ctx, wc, s.requireIdleCommitWriter)
+}
+
+func (s *Service) recoverCommitChecked(ctx context.Context, wc string, inspect func(context.Context, string) error) (found bool, resultErr error) {
 	if HasPendingLocalMutation(wc) {
 		return true, LocalMutationPendingError(wc) // Not a failed publication, no COMMIT HOLD.
 	}
@@ -405,7 +409,7 @@ func (s *Service) recoverCommit(ctx context.Context, wc string) (found bool, res
 		return true, err
 	}
 	if in == nil || in.Phase == "done" {
-		if err := s.requireIdleCommitWriter(ctx, wc); err != nil {
+		if err := inspect(ctx, wc); err != nil {
 			return true, err
 		}
 		if in != nil {

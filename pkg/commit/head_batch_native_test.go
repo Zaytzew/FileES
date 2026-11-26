@@ -1,6 +1,7 @@
 package commit
 
 import (
+	"context"
 	"filees/internal/svnurl"
 	"filees/pkg/client"
 	"filees/pkg/talk"
@@ -11,6 +12,39 @@ import (
 	"testing"
 	"time"
 )
+
+type countedPollReader struct {
+	client.Client
+	equal              bool
+	combined, separate int
+}
+
+func (r *countedPollReader) InspectWriterAtHead(context.Context, string, string, string, int64) (string, bool, error) {
+	r.combined++
+	return "", r.equal, nil
+}
+func (r *countedPollReader) BoundWorkingRevision(context.Context, string, string, string) (int64, error) {
+	r.separate++
+	return 1, nil
+}
+
+func TestIdleEqualityIsOnePollOnly(t *testing.T) {
+	s, _, _, wc := transactionFixture(t)
+	s.staging = map[string]*stageItem{}
+	r := &countedPollReader{equal: true}
+	s.Cli = r
+	o := HeadObservation{Revision: 1, UUID: "test", Current: func() bool { return true }}
+	head := filepath.Join(wc, ".filees", "state", "head.rev")
+	s.pollObserved(t.Context(), wc, head, &o)
+	if r.combined != 1 || r.separate != 0 {
+		t.Fatal(r)
+	}
+	r.equal = false
+	s.pollObserved(t.Context(), wc, head, &o)
+	if r.combined != 2 || r.separate != 1 {
+		t.Fatal("old equality reused", r)
+	}
+}
 
 func TestHeadBatchNativeRemoteChangeReachesWC(t *testing.T) {
 	helper := os.Getenv("FILEES_SVN_PROBE")

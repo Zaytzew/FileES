@@ -481,7 +481,7 @@ static void info_json_field(const char *name, const char *value)
  * inspection proves identity before adoption, without creating .filees; it
  * does not authorize mutation. Unknown revisions remain null in the receipt. */
 svn_error_t *filees_info(const char *url_arg, const char *wc_arg, svn_boolean_t live,
-                            svn_boolean_t inspect,
+                            svn_boolean_t inspect, svn_boolean_t idle_writer,
                             const char **rels, int n, apr_pool_t *pool)
 {
     const char *wc = NULL, *url = NULL;
@@ -496,6 +496,17 @@ svn_error_t *filees_info(const char *url_arg, const char *wc_arg, svn_boolean_t 
         SVN_ERR(filees_ra_ctx(&ctx, pool));
     } else if (inspect) SVN_ERR(filees_inspect_wc(&wc, &ctx, wc_arg, pool));
     else SVN_ERR(filees_require_wc(&wc, &ctx, wc_arg, live, pool));
+    if (idle_writer) {
+        apr_file_t *writer;
+        const char *pending;
+        SVN_ERR(filees_writer_open(&writer, &pending, wc, pool));
+        if (pending) {
+            printf("{\"schema\":\"" FILEES_SVN_SCHEMA "\",\"ok\":true,\"commit_id\":");
+            filees_json_string(pending);
+            puts("}");
+            return SVN_NO_ERROR;
+        }
+    }
     b.wc = wc;
     b.pool = pool;
     b.rows = apr_array_make(pool, 4, sizeof(struct info_row));
@@ -516,11 +527,19 @@ svn_error_t *filees_info(const char *url_arg, const char *wc_arg, svn_boolean_t 
          * included, opens an RA session. Measured 2026-09-08: passing WORKING
          * made the receiver report repository-relative names and the verb
          * quietly became a network call. */
-        SVN_ERR(svn_client_info4(path, url ? &head : NULL, url ? &head : NULL, svn_depth_empty,
-                                 FALSE, TRUE, FALSE, NULL,
-                                 collect_info, &b, ctx, pool));
+        svn_error_t *info_err = svn_client_info4(path, url ? &head : NULL, url ? &head : NULL, svn_depth_empty,
+                                                FALSE, TRUE, FALSE, NULL, collect_info, &b, ctx, pool);
+        if (idle_writer && info_err) {
+            /* Only the lease was proven. The ordinary separate info read
+             * retains its existing error classification in the client. */
+            svn_error_clear(info_err);
+            puts("{\"schema\":\"" FILEES_SVN_SCHEMA "\",\"ok\":true,\"commit_id\":\"\",\"entries\":[]}");
+            return SVN_NO_ERROR;
+        }
+        SVN_ERR(info_err);
     }
-    printf("{\"schema\":\"" FILEES_SVN_SCHEMA "\",\"ok\":true,\"entries\":[");
+    printf("{\"schema\":\"" FILEES_SVN_SCHEMA "\",\"ok\":true,%s\"entries\":[",
+           idle_writer ? "\"commit_id\":\"\"," : "");
     for (i = 0; i < b.rows->nelts; ++i) {
         struct info_row *row = &APR_ARRAY_IDX(b.rows, i, struct info_row);
         if (!first) putchar(',');

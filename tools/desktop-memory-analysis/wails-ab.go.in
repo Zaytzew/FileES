@@ -17,6 +17,7 @@ import (
 	"unsafe"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 	"github.com/wailsapp/wails/v3/pkg/w32"
 	"golang.org/x/sys/windows"
 )
@@ -162,8 +163,15 @@ func TestIsolatedDashboardAB(t *testing.T) {
 	}
 	root := reflect.TypeOf(*r).PkgPath() + ".ABReadOnly."
 	styleReceipt := make(chan string, 4)
+	liveDone := make(chan struct{}, 1)
 	server := http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
 		switch q.URL.Path {
+		case "/fixture-done":
+			select {
+			case liveDone <- struct{}{}:
+			default:
+			}
+			w.WriteHeader(204)
 		case "/":
 			b, _ := fs.ReadFile(source, "index.html")
 			guard := `<style>body{pointer-events:none}</style><script>
@@ -278,6 +286,27 @@ func TestIsolatedDashboardAB(t *testing.T) {
 				fmt.Printf("AB %s\n", out)
 				return nil
 			}
+			// Live visual comparison for the owner: one visible window with a small
+			// switcher (current CSS / timer at 20 or 15 fps, labelled or blind).
+			// All modes share one time origin, so switching never jumps the angle
+			// and the rotation speed is identical. The server beacon keeps running.
+			// Ends with the switcher's button, closing the window or after 30 min.
+			if os.Getenv("FILEES_AB_ORBIT_LIVE") == "1" {
+				mainwin.OnWindowEvent(events.Common.WindowClosing, func(*application.WindowEvent) {
+					select {
+					case liveDone <- struct{}{}:
+					default:
+					}
+				})
+				mainwin.Show()
+				time.Sleep(2 * time.Second)
+				mainwin.ExecJS(orbitLiveSwitcher)
+				select {
+				case <-liveDone:
+				case <-time.After(30 * time.Minute):
+				}
+				return nil
+			}
 			// Variants of the three decorative rings, in the given order, each one
 			// 20 s on the visible panel. "base" is the product CSS; js* stop the
 			// CSS animation and rotate by a timer at that many frames per second;
@@ -376,3 +405,45 @@ func TestIsolatedDashboardAB(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// orbitLiveSwitcher is injected into the visible fixture panel by
+// FILEES_AB_ORBIT_LIVE. Timer modes use the transform-and-layer method that
+// was measured as jsw20/jsw15; the current mode is the product CSS.
+const orbitLiveSwitcher = `(()=>{
+const sel=[".orbit-a",".orbit-b",".orbit-c"];
+const O=[[18000,1],[12000,-1],[7500,1]].map(([d,k],i)=>[document.querySelector(sel[i]),d,k]);
+const t0=performance.now(),st=document.createElement("style");document.head.append(st);
+const iso=".pulse-card{contain:paint}.pulse-orbit{will-change:transform}";
+const label={css:"Obecna (CSS, 60 kl./s)",20:"Zegar 20 kl./s",15:"Zegar 15 kl./s"};
+let timer=0,cur="css",blind=false,shown=false,order=["css",20,15];
+function set(m){
+ clearInterval(timer);cur=m;O.forEach(([e])=>e.style.removeProperty("transform"));
+ if(m==="css"){
+  st.textContent=".pulse-orbit{animation-name:none!important}";void document.body.offsetWidth;
+  const now=performance.now()-t0;
+  st.textContent=O.map(([e,d],i)=>sel[i]+"{animation-delay:-"+((now%d)/1000).toFixed(3)+"s!important}").join("");
+ }else{
+  st.textContent=iso+".pulse-orbit{animation:none!important}";
+  const tick=()=>{const t=performance.now()-t0;for(const [e,d,k] of O)e.style.transform="rotate("+(k*360*(t%d)/d).toFixed(2)+"deg)"};
+  tick();timer=setInterval(tick,1000/m);
+ }
+ draw();
+}
+const p=document.createElement("div");
+p.style.cssText="position:fixed;left:16px;bottom:16px;z-index:99999;pointer-events:auto;display:grid;gap:8px;padding:12px 14px;border-radius:12px;background:rgba(11,29,58,.94);color:#f5f7fa;font:13px system-ui,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.4);min-width:250px";
+document.body.append(p);
+function btn(text,on,active){const b=document.createElement("button");b.textContent=text;b.onclick=on;
+ b.style.cssText="pointer-events:auto;cursor:pointer;padding:6px 10px;border-radius:8px;border:1px solid "+(active?"#ff6a00":"#56657d")+";background:"+(active?"rgba(255,106,0,.25)":"transparent")+";color:inherit;font:inherit;text-align:left";return b}
+function draw(){
+ p.replaceChildren();
+ const h=document.createElement("strong");h.textContent="Pierścienie — porównanie (klawisze 1, 2, 3)";p.append(h);
+ order.forEach((m,i)=>p.append(btn((i+1)+". "+(blind&&!shown?"Wariant "+"ABC"[i]:label[m])+(blind&&shown?"  ← "+"ABC"[i]:""),()=>set(m),m===cur)));
+ const row=document.createElement("div");row.style.cssText="display:flex;gap:6px;flex-wrap:wrap";
+ row.append(btn(blind?"Tryb z opisem":"Na ślepo (losuj)",()=>{blind=!blind;shown=false;if(blind){order=["css",20,15].sort(()=>Math.random()-.5)}else{order=["css",20,15]}set(order[0])},false));
+ if(blind)row.append(btn(shown?"Ukryj":"Odkryj",()=>{shown=!shown;draw()},false));
+ row.append(btn("Zakończ",()=>{clearInterval(timer);fetch("/fixture-done")},false));
+ p.append(row);
+}
+document.addEventListener("keydown",e=>{const i="123".indexOf(e.key);if(i>=0)set(order[i])});
+set("css");
+})()`

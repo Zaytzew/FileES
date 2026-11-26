@@ -98,4 +98,7 @@ okno bez emisji: trzy dekoracyjne pierścienie w ruchu/zatrzymane/w ruchu.
 w podanej kolejności (Wails z `go.mod`, po 20 s): `base`, `paused`,
 `allpaused`, `steps20`/`steps30`, `isolated`, `isolated+steps20`, obrót
 zegarem `js10`/`js20`/`js30` oraz `jsw10`/`jsw15`/`jsw20`/`jsw30` z osobną warstwą.
+`-OrbitLive` otwiera okno do oceny wzrokiem: obecny CSS, zegar 20 i 15 kl./s
+(klawisze 1–3), ten sam kąt przy przełączaniu, tryb na ślepo z odkryciem;
+zamknięcie okna lub „Zakończ” kończy próbę, najpóźniej po 30 min.
 Krótki test, nie pomiar długookresowego przyrostu pamięci.

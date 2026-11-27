@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"filees/internal/gui/platform"
-	contract "filees/pkg/contract/v1"
 	"filees/pkg/portablepath"
 )
 
@@ -22,8 +21,14 @@ type ConflictReview struct {
 	CaseRenameAvailable, CaseRenamePending bool
 }
 
+type CaseRenameRequest struct{ Action, Path, NewName, PlanID string }
+type CaseRenameResult struct {
+	State, PlanID, Source, Sibling, Destination string
+	BaseRevision                                int64
+}
+
 type CaseRenameResolver interface {
-	CaseRename(context.Context, string, contract.CaseRenameRequest) (*contract.CaseRenameResult, error)
+	CaseRename(context.Context, string, CaseRenameRequest) (*CaseRenameResult, error)
 }
 
 type ConflictReviewRow struct {
@@ -56,7 +61,7 @@ func (c *Controller) startConflictReview(ctx context.Context, serverID, repoID s
 		}
 		title := c.uiText("conflictReview.title", "Konflikty kopii roboczej") + " · " + firstNonBlank(repo.DisplayName, repo.ID)
 		resolver, canRename := c.cfg.ConflictReviewer.(CaseRenameResolver)
-		canRename = canRename && repo.Access == "rw" && result.CaseRenameAvailable && vm.HasCap(contract.CapRepoCaseRename)
+		canRename = canRename && repo.Access == "rw" && result.CaseRenameAvailable && vm.CanCaseRename()
 		if canRename && result.CaseRenamePending {
 			ok, err := c.cfg.Prompter.Confirm(ctx, platform.ConfirmRequest{
 				Title:       title,
@@ -65,7 +70,7 @@ func (c *Controller) startConflictReview(ctx context.Context, serverID, repoID s
 				CancelText:  c.uiText("action.close", "Zamknij"),
 			})
 			if err == nil && ok {
-				c.finishCaseRename(ctx, resolver, repoID, key, title, contract.CaseRenameRequest{Action: "resume"})
+				c.finishCaseRename(ctx, resolver, repoID, key, title, CaseRenameRequest{Action: "resume"})
 			}
 			return
 		}
@@ -87,7 +92,7 @@ func (c *Controller) startConflictReview(ctx context.Context, serverID, repoID s
 		}
 		lines = append(lines, c.uiText("conflictReview.readOnly", "Ten podgląd niczego nie zmienia."))
 		body := strings.Join(lines, "\n\n")
-		if canRename && c.offerCaseRename(ctx, resolver, repoID, key, title, body, result.Rows, vm.HasCap(contract.CapRepoReceivedCaseRename)) {
+		if canRename && c.offerCaseRename(ctx, resolver, repoID, key, title, body, result.Rows, vm.CanReceiveCaseRename()) {
 			return
 		}
 		if c.cfg.HistoryBrowser != nil && vm.CanBrowseHistory() && ownedHistoryRepository(vm, serverID, repoID) {
@@ -140,7 +145,7 @@ func (c *Controller) offerCaseRename(ctx context.Context, resolver CaseRenameRes
 	if discover {
 		closeProgress := c.showProgress(ctx, c.uiText("caseRename.checking", "Sprawdzanie nazwy…"), source)
 		read, cancel := context.WithTimeout(ctx, 95*time.Second)
-		plan, err := resolver.CaseRename(read, repoID, contract.CaseRenameRequest{Action: "discover", Path: source})
+		plan, err := resolver.CaseRename(read, repoID, CaseRenameRequest{Action: "discover", Path: source})
 		cancel()
 		closeProgress()
 		if err != nil || plan == nil || plan.Source != source ||
@@ -155,7 +160,7 @@ func (c *Controller) offerCaseRename(ctx context.Context, resolver CaseRenameRes
 				Text:        fmt.Sprintf(c.uiText("caseRename.received", "W historii serwera potwierdzono zmianę %s → %s. Rozliczyć stary konflikt w tej kopii (r%d)?"), source, plan.Destination, plan.BaseRevision),
 				ConfirmText: c.uiText("caseRename.resume", "Sprawdź i dokończ"), CancelText: c.uiText("action.close", "Zamknij")})
 			if err == nil && ok {
-				c.finishCaseRename(ctx, resolver, repoID, key, title, contract.CaseRenameRequest{Action: "settle_received", PlanID: plan.PlanID})
+				c.finishCaseRename(ctx, resolver, repoID, key, title, CaseRenameRequest{Action: "settle_received", PlanID: plan.PlanID})
 			}
 			return true
 		}
@@ -178,7 +183,7 @@ func (c *Controller) offerCaseRename(ctx context.Context, resolver CaseRenameRes
 	}
 	closeProgress := c.showProgress(ctx, c.uiText("caseRename.checking", "Sprawdzanie nazwy…"), source)
 	read, cancel := context.WithTimeout(ctx, 95*time.Second)
-	plan, err := resolver.CaseRename(read, repoID, contract.CaseRenameRequest{Action: "plan", Path: source, NewName: target})
+	plan, err := resolver.CaseRename(read, repoID, CaseRenameRequest{Action: "plan", Path: source, NewName: target})
 	cancel()
 	closeProgress()
 	if err != nil || plan == nil || plan.State != "planned" || plan.PlanID == "" || plan.BaseRevision < 1 ||
@@ -190,12 +195,12 @@ func (c *Controller) offerCaseRename(ctx context.Context, resolver CaseRenameRes
 		Text:        fmt.Sprintf(c.uiText("caseRename.confirm", "FileES zmieni nazwę na serwerze:\n%s → %s\n\nPlik %s oraz jego lokalne zmiany zostaną zachowane. Zmiana będzie widoczna dla innych osób (stan r%d)."), plan.Source, plan.Destination, plan.Sibling, plan.BaseRevision),
 		ConfirmText: c.uiText("caseRename.publish", "Zmień nazwę na serwerze"), CancelText: c.uiText("action.close", "Zamknij")})
 	if err == nil && ok {
-		c.finishCaseRename(ctx, resolver, repoID, key, title, contract.CaseRenameRequest{Action: "apply", PlanID: plan.PlanID})
+		c.finishCaseRename(ctx, resolver, repoID, key, title, CaseRenameRequest{Action: "apply", PlanID: plan.PlanID})
 	}
 	return true
 }
 
-func (c *Controller) finishCaseRename(ctx context.Context, resolver CaseRenameResolver, repoID, key, title string, req contract.CaseRenameRequest) {
+func (c *Controller) finishCaseRename(ctx context.Context, resolver CaseRenameResolver, repoID, key, title string, req CaseRenameRequest) {
 	closeProgress := c.showProgress(ctx, c.uiText("caseRename.working", "Rozliczanie zmiany nazwy…"), title)
 	op, cancel := context.WithTimeout(ctx, 95*time.Second)
 	result, err := resolver.CaseRename(op, repoID, req)

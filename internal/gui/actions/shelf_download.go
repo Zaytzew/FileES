@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"filees/internal/gui/platform"
-	contract "filees/pkg/contract/v1"
 	"filees/pkg/portablepath"
 	"fmt"
 	"path/filepath"
@@ -33,7 +32,7 @@ func (c *Controller) canFetchShelf() bool {
 		return false
 	}
 	vm := c.cfg.ViewModel()
-	return vm.Connected && !vm.Stale && vm.HasCap(contract.CapRepoShelfFetch)
+	return vm.Connected && !vm.Stale && vm.CanFetchShelf()
 }
 
 func (c *Controller) downloadShelfItem(ctx context.Context, key, serverID, repoID, channelID, uploadID, shelfName string, importing ...bool) (completed bool) {

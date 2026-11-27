@@ -31,6 +31,7 @@ type ABReadOnly struct {
 
 func (r *ABReadOnly) Snapshot() Snapshot           { return r.s.Snapshot() }
 func (r *ABReadOnly) AcknowledgeSnapshot(v uint64) { r.s.AcknowledgeSnapshot(v); r.receipt <- v }
+func (r *ABReadOnly) AcknowledgeClockView(v uint64) { r.s.AcknowledgeClockView(v); r.receipt <- v }
 
 type abCounts struct{ CPU, Write uint64 }
 type abGroup struct {
@@ -190,7 +191,7 @@ func TestIsolatedDashboardAB(t *testing.T) {
 			w.WriteHeader(204)
 		case "/bindings/filees/cmd/filees-gui-wails/guiservice.js":
 			w.Header().Set("Content-Type", "text/javascript")
-			fmt.Fprintf(w, "import { Call } from '/wails/runtime.js'; export const Snapshot=()=>Call.ByName(%q); export const AcknowledgeSnapshot=r=>Call.ByName(%q,r);", root+"Snapshot", root+"AcknowledgeSnapshot")
+			fmt.Fprintf(w, "import { Call } from '/wails/runtime.js'; export const Snapshot=()=>Call.ByName(%q); export const AcknowledgeSnapshot=r=>Call.ByName(%q,r); export const AcknowledgeClockView=r=>Call.ByName(%q,r);", root+"Snapshot", root+"AcknowledgeSnapshot", root+"AcknowledgeClockView")
 		case "/receiver.html":
 			w.Header().Set("Content-Type", "text/html")
 			fmt.Fprint(w, `<script type=module>import { Events } from "/wails/runtime.js"; await Events.Emit("fixture:ready",location.search)</script>`)
@@ -202,10 +203,10 @@ func TestIsolatedDashboardAB(t *testing.T) {
 		}
 	})
 	host := application.New(application.Options{Name: "FileES isolated A/B", Windows: application.WindowsOptions{DisableQuitOnLastWindowClosed: true, WebviewUserDataPath: fixtureProfile}, Services: []application.Service{application.NewService(r)}, Assets: application.AssetOptions{Handler: server, DisableLogging: true}})
-	s.attachEmitter(host.Event)
 	ready := make(chan string, 8)
 	host.Event.On("fixture:ready", func(e *application.CustomEvent) { ready <- fmt.Sprint(e.Data) })
 	mainwin := host.Window.NewWithOptions(application.WebviewWindowOptions{Name: "test-dashboard", Title: "FileES – test wydajności (dane syntetyczne)", URL: "/", Width: 1180, Height: 780, Hidden: true})
+	s.attachEmitter(&dashboardEmitter{global:host.Event, dispatch:mainwin.DispatchWailsEvent})
 	for i := 0; i < 6; i++ {
 		host.Window.NewWithOptions(application.WebviewWindowOptions{Name: fmt.Sprintf("receiver-%d", i), URL: fmt.Sprintf("/receiver.html?i=%d", i), Hidden: true})
 	}

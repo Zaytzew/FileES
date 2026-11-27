@@ -1639,7 +1639,15 @@ async function invoke(button, action) {
 
 const receiveSnapshot = createSnapshotReceiver({
   render,
-  acknowledge: revision => GUIService.AcknowledgeSnapshot(revision),
+  renderClock: snapshot => {
+    currentSnapshot = snapshot; // action intents must use the revision actually displayed
+    $("#last-refresh").textContent = dateTime(snapshot.last_refresh);
+    $("#revision").textContent = t("projection.revision", { revision: snapshot.revision });
+    $("#offline-copy").textContent = snapshot.last_refresh
+      ? t("fresh.cached", { date: shortDateTime(snapshot.last_refresh) }) : t("fresh.noCache");
+  },
+  acknowledge: revision => GUIService.AcknowledgeClockView(revision),
+  recover: () => GUIService.Snapshot(),
   onError: error => console.error("FileES snapshot presentation failed", error),
 });
 Events.On("filees:snapshot", (event) => receiveSnapshot(event?.data ?? event));

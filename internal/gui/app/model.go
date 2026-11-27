@@ -437,6 +437,9 @@ func (vm ViewModel) CanConvertWorkingCopy() bool {
 func (vm ViewModel) CanResolveIntents() bool        { return vm.HasCap(contract.CapRepoIntentResolution) }
 func (vm ViewModel) CanResolveCommitRecovery() bool { return vm.HasCap(contract.CapRepoCommitRecovery) }
 func (vm ViewModel) CanReviewConflicts() bool       { return vm.HasCap(contract.CapRepoConflictReview) }
+func (vm ViewModel) CanCaseRename() bool            { return vm.HasCap(contract.CapRepoCaseRename) }
+func (vm ViewModel) CanReceiveCaseRename() bool     { return vm.HasCap(contract.CapRepoReceivedCaseRename) }
+func (vm ViewModel) CanFetchShelf() bool            { return vm.HasCap(contract.CapRepoShelfFetch) }
 func (vm ViewModel) CanAckNotices() bool            { return vm.HasCap(contract.CapNoticeAck) }
 func (vm ViewModel) SupportsReservationListing() bool {
 	return vm.HasCap(contract.CapRepoReservationList)

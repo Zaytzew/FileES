@@ -25,6 +25,11 @@ export function AcknowledgeSnapshot(revision) {
     return $Call.ByID(1985692882, revision);
 }
 
+/** @param {number} revision */
+export function AcknowledgeClockView(revision) {
+    return $Call.ByID(231001361, revision);
+}
+
 /**
  * Reconnect is a presentation intent used by the offline screen.
  * @returns {$CancellablePromise<void>}

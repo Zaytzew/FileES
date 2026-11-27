@@ -65,14 +65,19 @@ func (a intentResolverAdapter) ReviewConflicts(ctx context.Context, repoID strin
 	return result, nil
 }
 
-func (a intentResolverAdapter) CaseRename(ctx context.Context, repoID string, req contract.CaseRenameRequest) (*contract.CaseRenameResult, error) {
+func (a intentResolverAdapter) CaseRename(ctx context.Context, repoID string, req actions.CaseRenameRequest) (*actions.CaseRenameResult, error) {
 	c, ok := a.client.(interface {
 		RepoCaseRename(context.Context, string, contract.CaseRenameRequest) (*contract.CaseRenameResult, error)
 	})
 	if !ok {
 		return nil, errors.ErrUnsupported
 	}
-	return c.RepoCaseRename(ctx, repoID, req)
+	reply, err := c.RepoCaseRename(ctx, repoID, contract.CaseRenameRequest(req))
+	if err != nil || reply == nil {
+		return nil, err
+	}
+	result := actions.CaseRenameResult(*reply)
+	return &result, nil
 }
 
 func (a intentResolverAdapter) PlanIntents(ctx context.Context, repoID string) (*actions.IntentResolutionPlan, error) {

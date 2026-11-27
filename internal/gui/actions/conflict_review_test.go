@@ -22,7 +22,7 @@ func (reviewOnlyConflictReader) ReviewConflicts(context.Context, string) (action
 type renameConflictReader struct {
 	pending  bool
 	received bool
-	calls    chan contract.CaseRenameRequest
+	calls    chan actions.CaseRenameRequest
 }
 
 func (f renameConflictReader) ReviewConflicts(context.Context, string) (actions.ConflictReview, error) {
@@ -34,17 +34,17 @@ func (f renameConflictReader) ReviewConflicts(context.Context, string) (actions.
 	return view, nil
 }
 
-func (f renameConflictReader) CaseRename(_ context.Context, _ string, req contract.CaseRenameRequest) (*contract.CaseRenameResult, error) {
+func (f renameConflictReader) CaseRename(_ context.Context, _ string, req actions.CaseRenameRequest) (*actions.CaseRenameResult, error) {
 	f.calls <- req
 	if req.Action == "discover" && f.received {
-		return &contract.CaseRenameResult{State: "received", PlanID: "received-plan", Source: req.Path,
+		return &actions.CaseRenameResult{State: "received", PlanID: "received-plan", Source: req.Path,
 			Sibling: "CMP_PZT.dwg", Destination: "already-renamed.dwg", BaseRevision: 3}, nil
 	}
 	if req.Action == "plan" {
-		return &contract.CaseRenameResult{State: "planned", PlanID: "exact-plan", Source: req.Path,
+		return &actions.CaseRenameResult{State: "planned", PlanID: "exact-plan", Source: req.Path,
 			Sibling: "CMP_PZT.dwg", Destination: req.NewName, BaseRevision: 2}, nil
 	}
-	return &contract.CaseRenameResult{State: "completed"}, nil
+	return &actions.CaseRenameResult{State: "completed"}, nil
 }
 
 func TestCaseRenameConsentAndResume(t *testing.T) {
@@ -52,7 +52,7 @@ func TestCaseRenameConsentAndResume(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			pending := mode == "resume"
 			received := mode == "received" || mode == "decline-received"
-			resolver := renameConflictReader{pending: pending, received: received, calls: make(chan contract.CaseRenameRequest, 3)}
+			resolver := renameConflictReader{pending: pending, received: received, calls: make(chan actions.CaseRenameRequest, 3)}
 			caps := []string{contract.CapRepoConflictReview, contract.CapRepoCaseRename}
 			if received {
 				caps = append(caps, contract.CapRepoReceivedCaseRename)
@@ -89,7 +89,7 @@ func TestCaseRenameConsentAndResume(t *testing.T) {
 					t.Fatal(first)
 				}
 				got := awaitCh(t, resolver.calls, "resume request")
-				if got != (contract.CaseRenameRequest{Action: "resume"}) {
+				if got != (actions.CaseRenameRequest{Action: "resume"}) {
 					t.Fatal(got)
 				}
 			} else if received {
@@ -108,7 +108,7 @@ func TestCaseRenameConsentAndResume(t *testing.T) {
 					}
 					return
 				}
-				if r := awaitCh(t, resolver.calls, "settle received move"); r != (contract.CaseRenameRequest{Action: "settle_received", PlanID: "received-plan"}) {
+				if r := awaitCh(t, resolver.calls, "settle received move"); r != (actions.CaseRenameRequest{Action: "settle_received", PlanID: "received-plan"}) {
 					t.Fatal(r)
 				}
 			} else {
@@ -141,7 +141,7 @@ func TestCaseRenameConsentAndResume(t *testing.T) {
 					return
 				}
 				got := awaitCh(t, resolver.calls, "approved decision")
-				if got != (contract.CaseRenameRequest{Action: "apply", PlanID: "exact-plan"}) {
+				if got != (actions.CaseRenameRequest{Action: "apply", PlanID: "exact-plan"}) {
 					t.Fatal(got)
 				}
 			}

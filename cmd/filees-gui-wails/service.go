@@ -39,6 +39,9 @@ type GUIService struct {
 	presentationMu       sync.Mutex
 	presentationPending  bool
 	presentationRevision uint64
+	clockEnabled         bool
+	clockBase, clockSent *clockProof     // guarded by presentationMu; only exact receipts establish a baseline
+	deliveryMeter        *deliveryCounts // guarded by presentationMu; nil during ordinary use
 	actionAdmission      sync.RWMutex
 	recoveringDisplay    bool
 	guiBlobs             guiBlobClient
@@ -68,6 +71,7 @@ type GUIService struct {
 }
 
 type Snapshot struct {
+	connectionEpoch     uint64                            // local delivery lineage, including coalesced reconnects
 	QueueScan           *guiapp.QueueScan                 `json:"queue_scan,omitempty"`
 	SyncPause           contract.SyncPauseStatus          `json:"sync_pause"`
 	MemorySafety        *contract.MemorySafetyStatus      `json:"memory_safety,omitempty"`
@@ -655,6 +659,10 @@ func (service *GUIService) onChange(vm guiapp.ViewModel) {
 		applyLocalAllocation(&next, service.localAllocation)
 	}
 	reconnected := vm.Connected && !service.snapshot.Connected
+	next.connectionEpoch = service.snapshot.connectionEpoch
+	if next.Connected != service.snapshot.Connected || next.Stale != service.snapshot.Stale {
+		next.connectionEpoch++
+	}
 	next.Revision = service.snapshot.Revision + 1
 	service.snapshot = next
 	service.view = vm

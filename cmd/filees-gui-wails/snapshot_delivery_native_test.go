@@ -60,8 +60,14 @@ func TestStormSnapshotNativeWebViews(t *testing.T) {
 		})},
 	})
 	s := newGUIService(nil)
-	e := &nativeStormEmitter{manager: host.Event}
+	e := &nativeStormEmitter{}
 	s.attachEmitter(e)
+	aux := make(chan string, 16)
+	host.Event.On("filees:test-aux-receipt", func(event *application.CustomEvent) {
+		if id, ok := event.Data.(string); ok {
+			aux <- id
+		}
+	})
 	host.Event.On("filees:test-native-ready", func(event *application.CustomEvent) {
 		if id, ok := event.Data.(string); ok {
 			select {
@@ -92,10 +98,13 @@ func TestStormSnapshotNativeWebViews(t *testing.T) {
 		}
 	})
 	for i := 0; i < 7; i++ {
-		host.Window.NewWithOptions(application.WebviewWindowOptions{
+		window := host.Window.NewWithOptions(application.WebviewWindowOptions{
 			Name: fmt.Sprintf("storm-fixture-%d", i), URL: fmt.Sprintf("/?window=%d", i),
 			Hidden: true, Width: 640, Height: 480,
 		})
+		if i == 0 {
+			e.manager = &dashboardEmitter{global: host.Event, dispatch: window.DispatchWailsEvent}
+		}
 	}
 	result := make(chan error, 1)
 	go func() {
@@ -168,6 +177,21 @@ func TestStormSnapshotNativeWebViews(t *testing.T) {
 						return
 					}
 					t.Logf("native JS rendered and acknowledged latest revision %d", latest)
+					e.Emit(actionFeedbackEvent, "probe")
+					seenAux := map[string]bool{}
+					for len(seenAux) < 6 {
+						select {
+						case id := <-aux:
+							seenAux[id] = true
+						case err := <-failed:
+							finish(fmt.Errorf("auxiliary WebView: %s", err))
+							return
+						case <-deadline.C:
+							finish(fmt.Errorf("only %d/6 auxiliary feedback receipts", len(seenAux)))
+							return
+						}
+					}
+					t.Log("all six auxiliary WebViews received action feedback but no full snapshot")
 					finish(nil)
 					return
 				}
@@ -189,12 +213,14 @@ func TestStormSnapshotNativeWebViews(t *testing.T) {
 }
 
 type nativeStormEmitter struct {
-	manager *application.EventManager
+	manager snapshotEmitter
 	calls   atomic.Uint64
 }
 
 func (e *nativeStormEmitter) Emit(name string, data ...any) bool {
-	e.calls.Add(1)
+	if name == snapshotEvent {
+		e.calls.Add(1)
+	}
 	return e.manager.Emit(name, data...)
 }
 
@@ -216,6 +242,10 @@ if (id === "0") {
     onError: report,
   });
   Events.On("filees:snapshot", event => receive(event.data));
+} else {
+  let copies = 0;
+  Events.On("filees:snapshot", () => {copies++;});
+  Events.On("filees:action-feedback", () => copies ? report("unwanted snapshot in window "+id) : Events.Emit("filees:test-aux-receipt", id));
 }
 await Events.Emit("filees:test-native-ready", id);
 </script>`

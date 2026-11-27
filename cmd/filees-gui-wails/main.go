@@ -72,6 +72,8 @@ func main() {
 	activationRoot := flags.String("activation-state", clientprofile.DefaultRoot(), "katalog stanu aktywacji klienta")
 	showVersion := flags.Bool("version", false, "pokaż wersję i zakończ")
 	devtools := flags.Bool("devtools", false, "włącz narzędzia deweloperskie WebView")
+	measureViews := flags.Bool("measure-view-delivery", false, "przez dwie minuty wypisuj na stderr liczniki wysyłki panelu, bez treści")
+	measureFields := flags.Bool("measure-view-fields", false, "przez dwie minuty licz zmienione pola wysłanych widoków, bez wartości")
 	flags.String("explorer-add", "", "dodaj wskazany folder przez menu Eksploratora")
 	flags.String("explorer-detach", "", "odłącz wskazany folder, zachowując pliki")
 	flags.String("explorer-download", "", "pobierz lokalnie folder wirtualny FileES")
@@ -242,7 +244,6 @@ func main() {
 	darkTheme := systemPrefersDark(host.Env.IsDarkMode())
 	themeJS := systemThemeScript(darkTheme) + systemLanguageScript(systemLanguages())
 	themeBackground := systemThemeBackground(darkTheme)
-	gui.attachEmitter(host.Event)
 	settings.attachEmitter(host.Event)
 	repository.attachEmitter(host.Event)
 	prompts.attachEmitter(host.Event)
@@ -267,6 +268,7 @@ func main() {
 			NonClientRegionSupport: true,
 		},
 	})
+	gui.attachEmitter(&dashboardEmitter{global: host.Event, dispatch: mainWindow.DispatchWailsEvent})
 	headBrowser.showProgress = func(ctx context.Context, request platform.ProgressRequest) (func(), error) {
 		close, err := progress.ShowProgress(ctx, request)
 		if err == nil {
@@ -471,6 +473,9 @@ func main() {
 		})
 	})
 	host.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(_ *application.ApplicationEvent) {
+		if *measureViews || *measureFields {
+			gui.startDeliveryMeter(host.Context(), os.Stderr, *measureFields)
+		}
 		go gui.run(host.Context())
 		if actionController != nil {
 			go actionController.Run(host.Context())

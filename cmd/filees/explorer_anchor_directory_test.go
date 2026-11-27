@@ -12,6 +12,20 @@ import (
 	"time"
 )
 
+func TestAnchorSiblingStatusPartition(t *testing.T) {
+	dirs := []string{"a", "ab"}
+	rows := []client.StatusEntry{{Path: "ab"}, {Path: "a"}, {Path: "ab/edit", Props: "modified"}, {Path: "a/new", Item: "unversioned"}}
+	parts, err := anchorSiblingStatusRows(dirs, rows)
+	if err != nil || !slices.Equal(parts[0], []client.StatusEntry{rows[1], rows[3]}) || !slices.Equal(parts[1], []client.StatusEntry{rows[0], rows[2]}) {
+		t.Fatal(parts, err)
+	}
+	for _, bad := range [][]client.StatusEntry{nil, rows[1:], append(slices.Clone(rows), rows[0]), append(slices.Clone(rows), client.StatusEntry{Path: "another/file"}), append(slices.Clone(rows), client.StatusEntry{Path: "a/../ab/bad"})} {
+		if _, err := anchorSiblingStatusRows(dirs, bad); err == nil {
+			t.Fatal("incomplete or ambiguous group accepted")
+		}
+	}
+}
+
 func TestAnchorDirectorySiblingReadBounds(t *testing.T) {
 	node := func(p string) anchorRemoteNode {
 		return anchorRemoteNode{client.HistoryTreeNode{Path: p, Kind: "file"}, p}

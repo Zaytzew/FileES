@@ -5,6 +5,8 @@ package main
 import (
 	"context"
 	"errors"
+	"path"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
@@ -17,6 +19,7 @@ import (
 )
 
 type anchorDirectoryCursor struct {
+	solo  int // isolate a failed group on the next attempts; no cached status
 	after string
 	cache *anchorManifestCache
 }
@@ -105,6 +108,7 @@ func (m *anchorManager) refreshDirectoryStates(ctx context.Context, record local
 	var observed map[string]cfapiAnswer // turn-local; never evidence for another pass
 	for i := start; i < end; i++ {
 		dir := dirs[i]
+		previous, startIndex := cursor.after, i
 		// This cursor records attempts, not successful confirmations. A stale
 		// or unreadable directory must not starve siblings; a later cycle retries
 		// it with fresh evidence and no inferred acknowledgement.
@@ -126,30 +130,50 @@ func (m *anchorManager) refreshDirectoryStates(ctx context.Context, record local
 				observed[paths[j]] = s
 			}
 		}
-		parent := observed[dir]
-		states := observed // singleton probe: no second allocation for a large tree
-		if len(observed) != 1+len(nodes) {
-			states = make(map[string]cfapiAnswer, len(nodes)+1)
-			states[dir] = parent
-			for _, n := range nodes {
-				states[n.Path] = observed[n.Path]
+		// Look ahead only within this already-probed group. Each directory still
+		// needs its own complete CFAPI evidence and its own native ACK.
+		type proof struct {
+			dir    string
+			nodes  []anchorRemoteNode
+			parent cfapiAnswer
+			clean  bool
+		}
+		group := make([]proof, 0, 4)
+		var targets []string
+		for j := i; j < end && j-i < 4; j++ {
+			target := dirs[j]
+			children := nodes
+			if j != i {
+				if cursor.solo > 0 || oversized || dir == "." || target == "." || path.Dir(target) != path.Dir(dir) {
+					break
+				}
+				var e error
+				children, e = anchorDirectorySelection(index.sorted, target)
+				if e != nil || !anchorDirectoryCanReuse(observed, target, children) {
+					break
+				}
 			}
-		}
-		if !parent.OK || !parent.Directory {
-			return errors.New("directory metadata unavailable")
-		}
-		if dir != "." {
-			pos := sort.Search(len(index.sorted), func(i int) bool { return index.sorted[i].Path >= dir })
-			if pos == len(index.sorted) || index.sorted[pos].Path != dir || !anchorDirectoryStateMatches(index.sorted[pos], parent) {
-				return errors.New("directory manifest identity changed")
+			parent := observed[target]
+			valid := parent.OK && parent.Directory
+			if valid && target != "." {
+				pos := sort.Search(len(index.sorted), func(k int) bool { return index.sorted[k].Path >= target })
+				valid = pos < len(index.sorted) && index.sorted[pos].Path == target && anchorDirectoryStateMatches(index.sorted[pos], parent)
 			}
-		}
-		clean := !oversized
-		for _, n := range nodes {
-			if !anchorDirectoryStateMatches(n, states[n.Path]) || !states[n.Path].InSync {
-				clean = false
+			if !valid {
+				if j == i {
+					return errors.New("directory metadata or manifest identity changed")
+				}
 				break
 			}
+			clean := !oversized
+			for _, n := range children {
+				if !anchorDirectoryStateMatches(n, observed[n.Path]) || !observed[n.Path].InSync {
+					clean = false
+					break
+				}
+			}
+			group = append(group, proof{target, children, parent, clean})
+			targets = append(targets, target)
 		}
 		// Observation and writer/ACK have separate bounded deadlines. No WC
 		// writer is held during metadata reads; the native proof rechecks USNs.
@@ -162,24 +186,76 @@ func (m *anchorManager) refreshDirectoryStates(ctx context.Context, record local
 			return errors.New("directory observation baseline changed")
 		}
 		turn, cancel := context.WithTimeout(ctx, 2*time.Second)
+		// The service writer covers FileES, not external SVN clients. These
+		// hints can only invalidate a real recursive read, never authorize one.
+		stamp := func() [3]anchorMetadataStamp {
+			db := filepath.Join(record.LocalPath, ".svn", "wc.db")
+			return [3]anchorMetadataStamp{anchorMetadataHint(db), anchorMetadataHint(db + "-wal"), anchorMetadataHint(db + "-journal")}
+		}
+		var baseline [3]anchorMetadataStamp
+		if len(group) > 1 {
+			baseline = stamp()
+		}
+		entered := false
 		confirm := func(rows []client.StatusEntry) error {
-			clean = clean && anchorDirectorySVNClean(record.LocalPath, dir, rows, states)
-			// Even an already-green parent needs the helper's complete physical
-			// listing proof: SVN can omit children below an unversioned folder.
-			if !clean && !parent.InSync {
-				return nil
+			parts := [][]client.StatusEntry{rows}
+			if len(group) > 1 {
+				var e error
+				parts, e = anchorSiblingStatusRows(targets, rows)
+				if e != nil {
+					return e
+				}
 			}
-			if e := m.currentReleaseRecord(record); e != nil {
-				return e
+			entered = true
+			for k, p := range group {
+				if k > 0 && !time.Now().Before(until) {
+					break
+				}
+				if e := turn.Err(); e != nil {
+					return e
+				}
+				if len(group) > 1 {
+					if baseline[0] == (anchorMetadataStamp{}) || stamp() != baseline || commit.HasPendingLocalMutation(record.LocalPath) {
+						cursor.solo = len(group) - k
+						if k == 0 {
+							cursor.after = previous
+						}
+						return errors.New("sibling observation invalidated")
+					}
+					if k > 0 {
+						current, e := readAnchorManifest(record, anchorReleaseID(root), anchorTreePath(record.LocalPath), cursor.cache)
+						if e != nil || !reflect.DeepEqual(tree, current) {
+							return errors.New("directory observation baseline changed")
+						}
+					}
+				}
+				cursor.after = p.dir
+				i = startIndex + k
+				clean := p.clean && anchorDirectorySVNClean(record.LocalPath, p.dir, parts[k], observed)
+				if !clean && !p.parent.InSync {
+					continue
+				}
+				if e := m.currentReleaseRecord(record); e != nil {
+					return e
+				}
+				if e := bridge.setDirectoryState(turn, p.dir, p.parent, clean, p.nodes, observed); e != nil {
+					return e
+				}
 			}
-			return bridge.setDirectoryState(turn, dir, parent, clean, nodes, states)
+			return nil
 		}
 		if oversized {
-			// Clearing only the parent needs no descendant publication proof,
-			// but must still share the real WC writer guard and lifecycle fence.
 			err = repo.WithLocalMetadataGuard(turn, func() error { return confirm(nil) })
 		} else {
-			err = repo.WithLocalSubtreeStatus(turn, dir, confirm)
+			err = repo.WithLocalSubtreeStatus(turn, targets, confirm)
+		}
+		if err != nil && len(group) > 1 && !entered {
+			// A failed combined read proves nothing. Retry one by one on a
+			// later turn so an unreadable sibling cannot starve a healthy one.
+			cursor.solo = len(group)
+			cursor.after = previous
+		} else if len(group) == 1 && cursor.solo > 0 {
+			cursor.solo--
 		}
 		cancel()
 		unlock()

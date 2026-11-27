@@ -254,7 +254,7 @@ func TestAnchorFileDeleteCoordinatorNativeEndToEnd(t *testing.T) {
 			state.SetLocalStatusFunc(func(ctx context.Context, paths []string, confirm func([]client.StatusEntry) error) error {
 				return service.WithLocalStatus(ctx, point, paths, confirm)
 			})
-			state.SetLocalSubtreeStatusFunc(func(ctx context.Context, path string, confirm func([]client.StatusEntry) error) error {
+			state.SetLocalSubtreeStatusFunc(func(ctx context.Context, path []string, confirm func([]client.StatusEntry) error) error {
 				return service.WithLocalSubtreeStatus(ctx, point, path, confirm)
 			})
 			state.SetLocalMetadataGuardFunc(func(ctx context.Context, op func() error) error {

@@ -178,6 +178,9 @@ func TestAnchorBatchNativeDownloadsPastAutomaticGuard(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(source, "folder"), 0700); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Mkdir(filepath.Join(source, "folder-b"), 0700); err != nil {
+		t.Fatal(err)
+	}
 	for i := range 24 {
 		if err := os.WriteFile(filepath.Join(source, "folder", fmt.Sprintf("file-%02d.txt", i)), []byte("approved bytes"), 0600); err != nil {
 			t.Fatal(err)
@@ -234,7 +237,7 @@ func TestAnchorBatchNativeDownloadsPastAutomaticGuard(t *testing.T) {
 		}
 		return service.WithLocalStatus(ctx, point, paths, confirm)
 	})
-	state.SetLocalSubtreeStatusFunc(func(ctx context.Context, rel string, confirm func([]client.StatusEntry) error) error {
+	state.SetLocalSubtreeStatusFunc(func(ctx context.Context, rel []string, confirm func([]client.StatusEntry) error) error {
 		return service.WithLocalSubtreeStatus(ctx, point, rel, confirm)
 	})
 	state.SetLocalMetadataGuardFunc(func(ctx context.Context, operation func() error) error {
@@ -389,26 +392,49 @@ func TestAnchorBatchNativeDownloadsPastAutomaticGuard(t *testing.T) {
 		t.Fatal(err)
 	}
 	// A refused parent cannot trap the cursor indefinitely before its peers.
-	state.SetLocalSubtreeStatusFunc(func(context.Context, string, func([]client.StatusEntry) error) error {
+	state.SetLocalSubtreeStatusFunc(func(context.Context, []string, func([]client.StatusEntry) error) error {
 		return errors.New("isolated writer temporarily unavailable")
 	})
 	directoryCursor := &anchorDirectoryCursor{}
-	if err := m.refreshDirectoryStates(t.Context(), record, bridge, directoryCursor); err == nil || directoryCursor.after != "folder" {
-		t.Fatal("failed directory did not rotate", err, directoryCursor.after)
+	if err := m.refreshDirectoryStates(t.Context(), record, bridge, directoryCursor); err == nil || directoryCursor.after != "" || directoryCursor.solo != 2 {
+		t.Fatal("failed group did not schedule isolated retries", err, directoryCursor)
 	}
 	if readFolder().InSync {
 		t.Fatal("refused writer falsely acknowledged parent")
 	}
-	state.SetLocalSubtreeStatusFunc(func(ctx context.Context, rel string, confirm func([]client.StatusEntry) error) error {
-		return service.WithLocalSubtreeStatus(ctx, point, rel, confirm)
+	groupReads := 0
+	changeAfterRead := false
+	state.SetLocalSubtreeStatusFunc(func(ctx context.Context, rel []string, confirm func([]client.StatusEntry) error) error {
+		if len(rel) > 1 {
+			groupReads++
+		}
+		return service.WithLocalSubtreeStatus(ctx, point, rel, func(rows []client.StatusEntry) error {
+			if changeAfterRead && len(rel) > 1 {
+				changeAfterRead = false
+				probeRun(t, point, cli, "propset", "filees:directory-probe", "pending", "folder/file-00.txt")
+			}
+			return confirm(rows)
+		})
 	})
 	if err := m.refreshDirectoryStates(t.Context(), record, bridge, directoryCursor); err != nil || directoryCursor.after != "" {
 		t.Fatal("remaining directory/cycle did not progress", err, directoryCursor.after)
 	}
 	observeFolder(true)
+	if groupReads == 0 {
+		t.Fatal("expected a combined native recursive status")
+	}
 	// A descendant SVN property has no file-byte USN signal. The recursive
 	// native status, kept under the writer through ACK, must still find it.
-	probeRun(t, point, cli, "propset", "filees:directory-probe", "pending", "folder/file-00.txt")
+	// External SVN is not serialized by the FileES writer. Force a property
+	// edit between the merged read and its first ACK, without editing file bytes.
+	if err := bridge.setDirectoryState(t.Context(), "folder", readFolder(), false, nil, nil); err != nil {
+		t.Fatal(err)
+	}
+	changeAfterRead = true
+	raced := &anchorDirectoryCursor{}
+	if err := m.refreshDirectoryStates(t.Context(), record, bridge, raced); err == nil || changeAfterRead || raced.after != "" || raced.solo != 2 || readFolder().InSync {
+		t.Fatal("external change was acknowledged or lost", err, raced)
+	}
 	observeFolder(false)
 	rows, err := svn.(client.LocalSubtreeStatuser).LocalSubtreeStatus(t.Context(), point, "folder")
 	if err != nil || len(rows) < 25 {

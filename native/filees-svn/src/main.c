@@ -22,7 +22,7 @@ static const char *const k_verbs[] = {
 #ifdef _WIN32
     "reconcile-case-shadow",
 #endif
-    "record-move", "unschedule-move", "unschedule-add", "reconcile-empty-incoming-delete", "checkout", "update", "commit", "lock", "unlock", "cat",
+    "idle-writer-batch", "record-move", "unschedule-move", "unschedule-add", "reconcile-empty-incoming-delete", "checkout", "update", "commit", "lock", "unlock", "cat",
     "log", "status", "info", "add", "delete", "propget", "propset",
     "propdel", "cleanup", "revert", "resolve", "recover-commit", "writer-release", "writer-inspect", "list",
     "fetch-file", "list-tree", "fetch-tree", "exclude-retained", "exclude-bound", "resume-bound", "inspect-excluded", "remote-tree-move", "remote-file-delete", "local-tree", "local-file-delete", NULL
@@ -42,6 +42,7 @@ static void print_ok_version(void)
     printf("],\"features\":[\"update_changes\",\"commit_targets_stdin_v1\",\"info_inspect_remote_v1\",\"status_remote_locks_v1\",\"recover_plain_add_v1\",\"writer_lease_v1\",\"sparse_checkout_v1\",\"sparse_update_parents_v1\",\"sparse_set_depth_v1\",\"sparse_adopt_v1\",\"history_list_v1\",\"history_raw_file_v1\",\"history_dated_log_v1\",\"history_tree_v1\",\"commit_progress_v1\",\"commit_not_sent_v1\",\"writer_release_v1\",\"writer_inspect_v1\",\"status_conflicted_v1\",\"sparse_exclude_retained_v1\",\"sparse_inspect_excluded_v1\",\"sparse_inspect_excluded_idle_v1\"");
     printf(",\"remote_tree_move_bound_v1\"");
     printf(",\"idle_writer_info_v1\"");
+    printf(",\"idle_writer_batch_v1\"");
     printf(",\"remote_file_delete_bound_v1\"");
     printf(",\"local_tree_metadata_bound_v1\"");
     printf(",\"local_file_delete_metadata_bound_v1\"");
@@ -583,6 +584,31 @@ static svn_error_t *run_verb(int argc, const char **argv, apr_pool_t *pool)
     verb = argv[1];
     if (!strcmp(verb, "--version") || !strcmp(verb, "verbs")) {
         print_ok_version();
+        return SVN_NO_ERROR;
+    }
+    /* Only explicit managed local roots, no inherited target/options. Each
+     * nested result is the ordinary lease + libsvn info (including errors).
+     * Destroy the child pool before touching another WC: never nest leases. */
+    if (!strcmp(verb, "idle-writer-batch")) {
+        if (argc < 5 || argc > 11 || strcmp(argv[2], "--"))
+            return filees_refuse("idle-writer-batch requires 2 to 8 absolute roots");
+        for (i = 3; i < argc; ++i)
+            if (!svn_dirent_is_absolute(svn_dirent_internal_style(argv[i], pool)) ||
+                strstr(argv[i], "://")) return filees_refuse("expected absolute local WC");
+        printf("{\"schema\":\"" FILEES_SVN_SCHEMA "\",\"ok\":true,\"rows\":[");
+        for (i = 3; i < argc; ++i) {
+            apr_pool_t *item = svn_pool_create(pool);
+            svn_error_t *e;
+            if (i != 3) putchar(',');
+            printf("{\"wc\":");
+            filees_json_string(argv[i]);
+            printf(",\"info\":");
+            e = filees_info(NULL, argv[i], TRUE, FALSE, TRUE, NULL, 0, item);
+            if (e) filees_failure(e);
+            svn_pool_destroy(item);
+            putchar('}');
+        }
+        puts("]}");
         return SVN_NO_ERROR;
     }
     if (!strcmp(verb, "record-move")) {

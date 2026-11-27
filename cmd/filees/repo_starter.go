@@ -578,7 +578,7 @@ func startReadWrite(ctx context.Context, runtimeRepo repoRuntime, svn client.Cli
 	runtimeRepo.state.SetLocalStatusFunc(func(ctx context.Context, paths []string, confirm func([]client.StatusEntry) error) error {
 		return service.WithLocalStatus(ctx, wc, paths, confirm)
 	})
-	runtimeRepo.state.SetLocalSubtreeStatusFunc(func(ctx context.Context, rel string, confirm func([]client.StatusEntry) error) error {
+	runtimeRepo.state.SetLocalSubtreeStatusFunc(func(ctx context.Context, rel []string, confirm func([]client.StatusEntry) error) error {
 		return service.WithLocalSubtreeStatus(ctx, wc, rel, confirm)
 	})
 	runtimeRepo.state.SetLocalMetadataGuardFunc(func(ctx context.Context, operation func() error) error {
@@ -1201,7 +1201,7 @@ func (s *daemonRepoStarter) startReadOnly(lifecycle context.Context, runtime rep
 	runtime.state.SetLocalStatusFunc(func(ctx context.Context, paths []string, confirm func([]client.StatusEntry) error) error {
 		return guard.WithLocalStatus(ctx, wc, paths, confirm)
 	})
-	runtime.state.SetLocalSubtreeStatusFunc(func(ctx context.Context, rel string, confirm func([]client.StatusEntry) error) error {
+	runtime.state.SetLocalSubtreeStatusFunc(func(ctx context.Context, rel []string, confirm func([]client.StatusEntry) error) error {
 		return guard.WithLocalSubtreeStatus(ctx, wc, rel, confirm)
 	})
 	runtime.state.SetLocalMetadataGuardFunc(func(ctx context.Context, operation func() error) error {

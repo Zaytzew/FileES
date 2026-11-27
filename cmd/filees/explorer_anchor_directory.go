@@ -119,6 +119,37 @@ func anchorDirectoryStateMatches(n anchorRemoteNode, s cfapiAnswer) bool {
 	return s.Identity == n.Identity
 }
 
+// Partition the native helper's WC-relative rows without dropping unknown
+// rows. Never let a missing target or a sibling's rows stand in for proof.
+func anchorSiblingStatusRows(dirs []string, rows []client.StatusEntry) ([][]client.StatusEntry, error) {
+	parts := make([][]client.StatusEntry, len(dirs))
+	seen := make(map[string]bool, len(rows))
+	for _, row := range rows {
+		rel := filepath.ToSlash(row.Path)
+		if !anchorBatchSafePath(rel) || seen[rel] {
+			return nil, errors.New("invalid or duplicate sibling status path")
+		}
+		seen[rel] = true
+		found := false
+		for i, dir := range dirs {
+			if dir == rel || strings.HasPrefix(rel, dir+"/") {
+				parts[i] = append(parts[i], row)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, errors.New("status outside sibling observation")
+		}
+	}
+	for _, dir := range dirs {
+		if !seen[dir] {
+			return nil, errors.New("missing sibling directory status")
+		}
+	}
+	return parts, nil
+}
+
 // No missing status row is publication proof. Remote-only nodes can lack WC
 // metadata, but they must have exact, clean manifest-bound CFAPI metadata.
 func anchorDirectorySVNClean(root, dir string, rows []client.StatusEntry, states map[string]cfapiAnswer) bool {

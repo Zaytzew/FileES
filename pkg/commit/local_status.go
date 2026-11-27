@@ -95,16 +95,25 @@ func (s *Service) WithLocalStatus(ctx context.Context, wc string, paths []string
 
 // Separate entry for directory aggregation: an empty-depth Status row must
 // never hide a descendant's pending properties, deletion or conflict.
-func (s *Service) WithLocalSubtreeStatus(ctx context.Context, wc, rel string, confirm func([]client.StatusEntry) error) error {
-	if rel == "" || confirm == nil {
+func (s *Service) WithLocalSubtreeStatus(ctx context.Context, wc string, dirs []string, confirm func([]client.StatusEntry) error) error {
+	if len(dirs) == 0 || len(dirs) > 4 || dirs[0] == "" || confirm == nil {
 		return errors.New("invalid subtree observation")
 	}
 	return s.withLocalStatus(ctx, wc, func() ([]client.StatusEntry, error) {
+		if len(dirs) > 1 {
+			reader, ok := s.Cli.(interface {
+				LocalSiblingStatuses(context.Context, string, []string) ([]client.StatusEntry, error)
+			})
+			if !ok {
+				return nil, errors.ErrUnsupported
+			}
+			return reader.LocalSiblingStatuses(ctx, wc, dirs)
+		}
 		reader, ok := s.Cli.(client.LocalSubtreeStatuser)
 		if !ok {
 			return nil, errors.ErrUnsupported
 		}
-		return reader.LocalSubtreeStatus(ctx, wc, rel)
+		return reader.LocalSubtreeStatus(ctx, wc, dirs[0])
 	}, confirm)
 }
 

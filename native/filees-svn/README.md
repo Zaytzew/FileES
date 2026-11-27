@@ -636,6 +636,14 @@ the local root's ordinary info in that process; missing entries prove no
 revision. No network, release, change to WC contents or cross-poll cache.
 Ordinary info and older runtimes keep their existing semantics.
 
+Optional `idle_writer_batch_v1`: `idle-writer-batch -- ABS_WC ABS_WC ...`
+performs the identical managed-root inspection for 2–8 roots, in order. The
+outer receipt contains `rows`, each with the exact argv spelling in `wc` and
+a complete single-WC success or failure in `info`. The outer success is
+not evidence for any individual root. Each lease ends before the next one.
+Windows combines concurrent callers only; it does not cache results or mix
+remote operations, and old images continue to use ordinary single-WC info.
+
 `writer-inspect` / `writer_inspect_v1` returns `commit_id` under the existing
 nonblocking OS lease without clearing the durable owner. A busy or malformed
 record refuses. Desktop commit/recovery requires this feature in the selected

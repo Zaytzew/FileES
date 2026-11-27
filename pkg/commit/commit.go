@@ -1157,9 +1157,10 @@ func (s *Service) pollObserved(ctx context.Context, wc, headRevPath string, obse
 	}); ok && observation != nil && observation.Current != nil && observation.Current() &&
 		(observation.LegacySlot != nil || observation.UUID != "") && s.stagingLen() == 0 {
 		inspect = func(ctx context.Context, wc string) error {
+			started := time.Now() // include admission and any sibling WC observations in the freshness bound
 			id, equal, err := reader.InspectWriterAtHead(ctx, wc, s.RepoURL, observation.UUID, observation.Revision)
 			if equal && id == "" && err == nil {
-				equalAt = time.Now()
+				equalAt = started
 			}
 			return s.checkCommitWriter(id, err)
 		}

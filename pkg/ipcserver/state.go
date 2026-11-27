@@ -88,7 +88,7 @@ type RepoState struct {
 	depthFn                  func(ctx context.Context, rel, depth string) error
 	adoptFn                  func(ctx context.Context, rel string, revision int64) error
 	localStatusFn            func(context.Context, []string, func([]client.StatusEntry) error) error
-	localSubtreeStatusFn     func(context.Context, string, func([]client.StatusEntry) error) error
+	localSubtreeStatusFn     func(context.Context, []string, func([]client.StatusEntry) error) error
 	localMetadataGuardFn     func(context.Context, func() error) error
 	recoveryResolutionFn     func(context.Context, func() error, []string) error
 	fileReleaseFn            func(context.Context, string, bool, func() error, func() error) error
@@ -226,12 +226,12 @@ func (rs *RepoState) WithRecoveryResolution(ctx context.Context, operation func(
 }
 
 // Internal recursive observer only, not an IPC capability or server command.
-func (rs *RepoState) SetLocalSubtreeStatusFunc(fn func(context.Context, string, func([]client.StatusEntry) error) error) {
+func (rs *RepoState) SetLocalSubtreeStatusFunc(fn func(context.Context, []string, func([]client.StatusEntry) error) error) {
 	rs.mu.Lock()
 	rs.localSubtreeStatusFn = fn
 	rs.mu.Unlock()
 }
-func (rs *RepoState) WithLocalSubtreeStatus(ctx context.Context, rel string, confirm func([]client.StatusEntry) error) error {
+func (rs *RepoState) WithLocalSubtreeStatus(ctx context.Context, rel []string, confirm func([]client.StatusEntry) error) error {
 	rs.mu.RLock()
 	fn := rs.localSubtreeStatusFn
 	rs.mu.RUnlock()

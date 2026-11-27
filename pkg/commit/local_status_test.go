@@ -18,6 +18,13 @@ func (c *subtreeStatusClient) LocalSubtreeStatus(_ context.Context, _, _ string)
 	return c.entries, c.err
 }
 
+func (c *subtreeStatusClient) LocalSiblingStatuses(_ context.Context, _ string, dirs []string) ([]client.StatusEntry, error) {
+	if len(dirs) != 2 {
+		return nil, errors.New("expected a pair")
+	}
+	return c.entries, c.err
+}
+
 func TestLocalSubtreeStatusKeepsWriterThroughACKAndRefusesUnprovenState(t *testing.T) {
 	wc := t.TempDir()
 	cli := &subtreeStatusClient{statusClient: &statusClient{entries: []client.StatusEntry{{Path: "folder/child", Props: "modified"}}}}
@@ -33,37 +40,40 @@ func TestLocalSubtreeStatusKeepsWriterThroughACKAndRefusesUnprovenState(t *testi
 		}
 		return nil
 	}
-	if err := s.WithLocalSubtreeStatus(t.Context(), wc, "folder", confirm); err != nil {
+	if err := s.WithLocalSubtreeStatus(t.Context(), wc, []string{"folder"}, confirm); err != nil {
 		t.Fatal(err)
 	}
 	called := false
 	unexpected := func([]client.StatusEntry) error { called = true; return nil }
+	if err := s.WithLocalSubtreeStatus(t.Context(), wc, []string{"folder", "sibling"}, confirm); err != nil {
+		t.Fatal(err)
+	}
 	s.wcOpMu.Lock()
-	err := s.WithLocalSubtreeStatus(t.Context(), wc, "folder", unexpected)
+	err := s.WithLocalSubtreeStatus(t.Context(), wc, []string{"folder", "sibling"}, unexpected)
 	s.wcOpMu.Unlock()
 	if !errors.Is(err, ErrLocalStatusBusy) {
 		t.Fatal("busy writer accepted", err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	if err := s.WithLocalSubtreeStatus(ctx, wc, "folder", unexpected); !errors.Is(err, context.Canceled) {
+	if err := s.WithLocalSubtreeStatus(ctx, wc, []string{"folder"}, unexpected); !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
 	cli.err = errors.New("inspection failed")
-	if err := s.WithLocalSubtreeStatus(t.Context(), wc, ".", unexpected); err == nil {
+	if err := s.WithLocalSubtreeStatus(t.Context(), wc, []string{"."}, unexpected); err == nil {
 		t.Fatal("failed subtree accepted")
 	}
 	cli.err = nil
 	s.commitWriterBlocked = true
-	if err := s.WithLocalSubtreeStatus(t.Context(), wc, "folder", unexpected); !errors.Is(err, ErrLocalStatusBusy) {
+	if err := s.WithLocalSubtreeStatus(t.Context(), wc, []string{"folder"}, unexpected); !errors.Is(err, ErrLocalStatusBusy) {
 		t.Fatal(err)
 	}
 	s.commitWriterBlocked = false
-	if err := s.WithLocalSubtreeStatus(t.Context(), wc+"-other", "folder", unexpected); !errors.Is(err, ErrLocalStatusBusy) {
+	if err := s.WithLocalSubtreeStatus(t.Context(), wc+"-other", []string{"folder"}, unexpected); !errors.Is(err, ErrLocalStatusBusy) {
 		t.Fatal(err)
 	}
 	s.Cli = cli.statusClient
-	if err := s.WithLocalSubtreeStatus(t.Context(), wc, "folder", unexpected); !errors.Is(err, errors.ErrUnsupported) {
+	if err := s.WithLocalSubtreeStatus(t.Context(), wc, []string{"folder"}, unexpected); !errors.Is(err, errors.ErrUnsupported) {
 		t.Fatal("non-recursive fallback accepted", err)
 	}
 	if called {

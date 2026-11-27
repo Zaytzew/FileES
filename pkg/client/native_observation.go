@@ -17,11 +17,16 @@ func (c *execClient) SupportsBoundHead() bool { return nativeWCOps(c) }
 // process. Equality is useful only within the caller's current idle poll;
 // a mismatch, a different binding or an older helper requires ordinary info.
 func (c *execClient) InspectWriterAtHead(ctx context.Context, wc, url, uuid string, head int64) (string, bool, error) {
-	if !nativeWCOps(c) || c.nativeRequireFeature(ctx, "idle_writer_info_v1") != nil {
+	if !nativeWCOps(c) {
 		id, err := c.InspectCommitWriter(ctx, wc)
 		return id, false, err
 	}
-	raw, err := c.nativeRun(ctx, wc, "info", "--wc", wc, "--idle-writer")
+	features, featureErr := c.nativeFeatureSet(ctx)
+	if featureErr != nil || !features["idle_writer_info_v1"] {
+		id, err := c.InspectCommitWriter(ctx, wc)
+		return id, false, err
+	}
+	raw, err := c.idleWriterInfo(ctx, wc, features["idle_writer_batch_v1"])
 	if err != nil {
 		return "", false, err // never retry or reinterpret a live/failed lease
 	}

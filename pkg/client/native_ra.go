@@ -250,14 +250,18 @@ func (c *execClient) nativeRequireUpdateChanges(ctx context.Context) error {
 	return c.nativeRequireFeature(ctx, "update_changes")
 }
 
-func (c *execClient) nativeRequireFeature(ctx context.Context, feature string) error {
+func (c *execClient) nativeFeatureSet(ctx context.Context) (map[string]bool, error) {
 	cache := c.featureCache
 	if cache == nil {
 		cache = nativeFeatures
 	}
-	features, e := cache.get(ctx, c.nativeSVNPath, func(ctx context.Context) (map[string]any, error) {
+	return cache.get(ctx, c.nativeSVNPath, func(ctx context.Context) (map[string]any, error) {
 		return c.nativeCommand(ctx, "", c.timeout, "--version")
 	})
+}
+
+func (c *execClient) nativeRequireFeature(ctx context.Context, feature string) error {
+	features, e := c.nativeFeatureSet(ctx)
 	if e != nil {
 		return e
 	}

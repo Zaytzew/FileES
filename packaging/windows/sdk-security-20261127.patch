@@ -1,0 +1,87 @@
+diff --git a/ports/openssl/portfile.cmake b/ports/openssl/portfile.cmake
+index 813b8f4..8bf25de 100644
+--- a/ports/openssl/portfile.cmake
++++ b/ports/openssl/portfile.cmake
+@@ -7,11 +7,13 @@ if(VCPKG_TARGET_IS_EMSCRIPTEN)
+     vcpkg_check_linkage(ONLY_STATIC_LIBRARY)
+ endif()
+ 
+-vcpkg_from_github(
+-    OUT_SOURCE_PATH SOURCE_PATH
+-    REPO openssl/openssl
+-    REF "openssl-${VERSION}"
+-    SHA512 40f0b346a9a5cf4cb37f1ecebdc74750c39a95783710061bfac58964883b0831543ecee0aee9f747ea093781b13c58a543b0b935d222519e3cb19648d77a0276
++vcpkg_download_distfile(ARCHIVE
++    URLS "https://github.com/openssl/openssl/releases/download/openssl-${VERSION}/openssl-${VERSION}.tar.gz"
++    FILENAME "openssl-${VERSION}.tar.gz"
++    SHA512 c4c8136fd2c98d13bb85a57bfb0def25c906f47f1fe97675cd114594944eab957b5b81a3e0f48826e1a0f093afff5e83766b539d49768f6db68310fd678d7de6
++)
++vcpkg_extract_source_archive(SOURCE_PATH
++    ARCHIVE "${ARCHIVE}"
+     PATCHES
+         cmake-config.patch
+         command-line-length.patch
+diff --git a/ports/openssl/vcpkg.json b/ports/openssl/vcpkg.json
+index c316ea3..71bd112 100644
+--- a/ports/openssl/vcpkg.json
++++ b/ports/openssl/vcpkg.json
+@@ -1,7 +1,6 @@
+ {
+   "name": "openssl",
+-  "version": "3.6.5",
+-  "port-version": 2,
++  "version": "3.5.9",
+   "description": "OpenSSL is an open source project that provides a robust, commercial-grade, and full-featured toolkit for the Transport Layer Security (TLS) and Secure Sockets Layer (SSL) protocols. It is also a general-purpose cryptography library.",
+   "homepage": "https://www.openssl.org",
+   "license": "Apache-2.0",
+diff --git a/ports/apr-util/portfile.cmake b/ports/apr-util/portfile.cmake
+index 52b3c6c..a57f4a4 100644
+--- a/ports/apr-util/portfile.cmake
++++ b/ports/apr-util/portfile.cmake
+@@ -1,7 +1,7 @@
+ vcpkg_download_distfile(ARCHIVE
+   URLS "https://archive.apache.org/dist/apr/apr-util-${VERSION}.tar.bz2"
+     FILENAME "apr-util-${VERSION}.tar.bz2"
+-    SHA512 8050a481eeda7532ef3751dbd8a5aa6c48354d52904a856ef9709484f4b0cc2e022661c49ddf55ec58253db22708ee0607dfa7705d9270e8fee117ae4f06a0fe
++    SHA512 ffec6453480f78787cfc2f953c7f55aa592e0db0477f2d601a4f0715a8c35e0a980d6e48107ee652cf22ac079aa5b0781e6919203245e8e3f5344a40110e913c
+ )
+ 
+ vcpkg_check_features(OUT_FEATURE_OPTIONS FEATURE_OPTIONS
+diff --git a/ports/apr-util/use-vcpkg-expat.patch b/ports/apr-util/use-vcpkg-expat.patch
+index 6c9fa28..2534cb6 100644
+--- a/ports/apr-util/use-vcpkg-expat.patch
++++ b/ports/apr-util/use-vcpkg-expat.patch
+@@ -78,17 +78,9 @@ index fcbfc58..7781131 100644
+  
+  IF(APR_BUILD_TESTAPR)
+    ENABLE_TESTING()
+-@@ -283,13 +286,13 @@ IF(APR_BUILD_TESTAPR)
+-   ADD_CUSTOM_TARGET(check COMMAND ${CMAKE_CTEST_COMMAND} --verbose)
+- 
+-   # copy data files to build directory so that we can run programs from there
+--  EXECUTE_PROCESS(COMMAND ${CMAKE_COMMAND} -E make_directory 
+-+  EXECUTE_PROCESS(COMMAND ${CMAKE_COMMAND} -E make_directory
+-                   ${PROJECT_BINARY_DIR}/data)
+--  EXECUTE_PROCESS(COMMAND ${CMAKE_COMMAND} -E copy_if_different 
+-+  EXECUTE_PROCESS(COMMAND ${CMAKE_COMMAND} -E copy_if_different
+-                   ${PROJECT_SOURCE_DIR}/test/data/billion-laughs.xml
+-                   ${PROJECT_BINARY_DIR}/data/billion-laughs.xml)
++@@ -293,7 +296,7 @@ IF(APR_BUILD_TESTAPR)
++                   ${PROJECT_SOURCE_DIR}/test/data/nesting.xml
++                   ${PROJECT_BINARY_DIR}/data/nesting.xml)
+  
+ -  IF(TEST_STATIC_LIBS)
+ +  IF(NOT BUILD_SHARED_LIBS)
+diff --git a/ports/apr-util/vcpkg.json b/ports/apr-util/vcpkg.json
+index f1c815b..84cf93d 100644
+--- a/ports/apr-util/vcpkg.json
++++ b/ports/apr-util/vcpkg.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "apr-util",
+-  "version": "1.6.3",
++  "version": "1.6.6",
+   "description": "Apache Portable Runtime (APR) project  mission is to create and maintain software libraries that provide a predictable and consistent interface to underlying platform-specific implementation",
+   "homepage": "https://apr.apache.org/",
+   "license": "Apache-2.0",
+

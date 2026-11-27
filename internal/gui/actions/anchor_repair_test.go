@@ -2,6 +2,7 @@ package actions
 
 import (
 	"context"
+	"path/filepath"
 	"reflect"
 	"sync/atomic"
 	"testing"
@@ -44,7 +45,7 @@ func (r *scriptedAnchorRepairer) RepairAnchor(_ context.Context, root string, re
 }
 
 func TestRepairAnchorAsksFirstAndReportsWhatWindowsDid(t *testing.T) {
-	const root = `F:\work\ZUGA`
+	root := t.TempDir()
 	damaged := app.RepoViewModel{ID: "repo", ServerID: "s", DisplayName: "ZUGA", Attached: true, LocalPath: root, AnchorDamage: &contract.AnchorDamage{Entries: 10}}
 	for _, test := range []struct {
 		name     string
@@ -84,7 +85,7 @@ func TestRepairAnchorAsksFirstAndReportsWhatWindowsDid(t *testing.T) {
 			fake := &platformtest.Fake{
 				ConfirmFunc: func(_ context.Context, request platform.ConfirmRequest) (bool, error) {
 					confirms = append(confirms, request.PresentationKey)
-					if request.PresentationArgs["count"] != "10" || request.PresentationArgs["volume"] != "F:" || request.PresentationArgs["path"] != root || request.PresentationArgs["name"] != "ZUGA" {
+					if request.PresentationArgs["count"] != "10" || request.PresentationArgs["volume"] != filepath.VolumeName(root) || request.PresentationArgs["path"] != root || request.PresentationArgs["name"] != "ZUGA" {
 						t.Errorf("arguments: %v", request.PresentationArgs)
 					}
 					answer := answers[0]
@@ -119,7 +120,7 @@ func TestRepairAnchorAsksFirstAndReportsWhatWindowsDid(t *testing.T) {
 }
 
 func TestRepairAnchorDoesNotElevateOnStaleState(t *testing.T) {
-	const root = `F:\work\ZUGA`
+	root := t.TempDir()
 	vm := app.ViewModel{Connected: true, Repos: []app.RepoViewModel{{ID: "repo", ServerID: "s", Attached: true, LocalPath: root, AnchorDamage: &contract.AnchorDamage{Entries: 2}}}}
 	repairer := &scriptedAnchorRepairer{outcomes: []AnchorRepairOutcome{AnchorRepairDone}}
 	fake := &platformtest.Fake{ConfirmFunc: func(context.Context, platform.ConfirmRequest) (bool, error) {
@@ -138,7 +139,7 @@ func TestRepairAnchorDoesNotElevateOnStaleState(t *testing.T) {
 // "Repaired" is said when the card can show it: the result window waits for
 // the daemon's next look at the folder, with the spinner on until then.
 func TestRepairAnchorKeepsTheSpinnerUntilTheFolderShowsClean(t *testing.T) {
-	const root = `F:\work\ZUGA`
+	root := t.TempDir()
 	var cleared atomic.Bool
 	view := func() app.ViewModel {
 		repo := app.RepoViewModel{ID: "repo", ServerID: "s", DisplayName: "ZUGA", Attached: true, LocalPath: root}

@@ -102,6 +102,7 @@ try {
     foreach ($name in $notices.Keys) {
         Copy-Item -LiteralPath $notices[$name] -Destination (Join-Path $stage "notices/$name")
     }
+    & (Join-Path $PSScriptRoot 'check-native-security-baseline.ps1') -RuntimeDir $stage
     $nativeSource = Join-Path $source 'native/filees-svn'
     $sourceFiles = @((Get-Item -LiteralPath (Join-Path $nativeSource 'CMakeLists.txt')))
     $sourceFiles += @(Get-ChildItem -LiteralPath (Join-Path $nativeSource 'src') -Recurse -File | Where-Object { $_.Extension -in @('.c','.h') })

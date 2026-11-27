@@ -14,9 +14,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"filees/pkg/client"
@@ -51,6 +53,7 @@ import (
 //   - fetching, adopting and reverting take as long as they take; each runs in
 //     its own goroutine, so a slow one never delays the next request.
 type anchorBridge struct {
+	treeProbe atomic.Pointer[anchorTreeLane]
 	// Experimental Shell mode retains adopted files as fully local CFAPI
 	// placeholders. Only the daemon's SVN/USN observer may confirm clean.
 	retainLocal bool
@@ -129,6 +132,7 @@ const (
 // anchorHelperStreams is how a helper process is started. Tests hand over
 // plain pipes; the daemon hands over the real process.
 type anchorHelperStreams struct {
+	tree        *anchorTreeLane
 	trace       *anchorFetchSession
 	providerPID uint32
 	stdout      io.Reader
@@ -137,7 +141,21 @@ type anchorHelperStreams struct {
 	abort       func()
 }
 
+// Only Windows installs the optional private read-only lane. No callback
+// or mutation travels over it, and older providers do not advertise it.
+type anchorTreeLane struct {
+	broken atomic.Bool
+	probe  func(context.Context, []string) (cfapiAnswer, error)
+	close  func()
+}
+
+var prepareAnchorTreeLane = func(*exec.Cmd, string) (*anchorTreeLane, func()) { return nil, func() {} }
+
 func startAnchorHelper(ctx context.Context, helper, root string, traces ...*anchorFetchSession) (*anchorHelperStreams, error) {
+	return startAnchorWithTreeLane(ctx, helper, root, prepareAnchorTreeLane, traces...)
+}
+
+func startAnchorWithTreeLane(ctx context.Context, helper, root string, prepare func(*exec.Cmd, string) (*anchorTreeLane, func()), traces ...*anchorFetchSession) (*anchorHelperStreams, error) {
 	if !filepath.IsAbs(helper) || !filepath.IsAbs(root) {
 		return nil, errors.New("explorer anchor needs absolute helper and anchor paths")
 	}
@@ -170,9 +188,20 @@ func startAnchorHelper(ctx context.Context, helper, root string, traces ...*anch
 	}
 	// A lifecycle stop lets the native provider disconnect cleanly. If its
 	// callbacks cannot drain, exec still kills/reaps it after this bounded wait.
-	command.Cancel = stdin.Close
+	tree, childEnds := prepare(command, root)
+	defer childEnds()
+	command.Cancel = func() error {
+		if tree != nil {
+			// A blocked Windows read must not delay exec's kill deadline.
+			go tree.close()
+		}
+		return stdin.Close()
+	}
 	command.WaitDelay = 10 * time.Second
 	if err := command.Start(); err != nil {
+		if tree != nil {
+			tree.close()
+		}
 		_ = stdout.Close()
 		_ = output.Close()
 		_ = stdin.Close()
@@ -185,8 +214,15 @@ func startAnchorHelper(ctx context.Context, helper, root string, traces ...*anch
 	_ = output.Close()
 	exited := make(chan struct{})
 	var waitErr error
-	go func() { waitErr = command.Wait(); close(exited) }()
+	go func() {
+		waitErr = command.Wait()
+		if tree != nil {
+			tree.close()
+		}
+		close(exited)
+	}()
 	return &anchorHelperStreams{
+		tree:        tree,
 		trace:       diagnostic,
 		providerPID: uint32(command.Process.Pid),
 		stdout:      stdout, stdin: stdin,
@@ -301,9 +337,20 @@ func (bridge *anchorBridge) serve(ctx context.Context, streams *anchorHelperStre
 			}
 			if !connected && receipt.OK && receipt.Detail == "connected" {
 				connected = true
+				if streams.tree != nil {
+					if slices.Contains(receipt.Features, "tree_channel_v1") {
+						bridge.treeProbe.Store(streams.tree)
+					} else {
+						streams.tree.close()
+					}
+				}
 				if bridge.onConnected != nil {
 					work(func() { bridge.onConnected(ctx) })
 				}
+			}
+			if receipt.OK && receipt.Detail == "tree_channel_closing" && streams.tree != nil {
+				bridge.treeProbe.Store(nil)
+				go streams.tree.close()
 			}
 		}
 	}
@@ -311,6 +358,10 @@ func (bridge *anchorBridge) serve(ctx context.Context, streams *anchorHelperStre
 	// closed; that is harmless, and waiting for them keeps the goroutines from
 	// outliving the anchor.
 	cancel()
+	if streams.tree != nil {
+		bridge.treeProbe.Store(nil)
+		streams.tree.close()
+	}
 	pending.Wait()
 	bridge.queueMu.Lock()
 	bridge.closed = true

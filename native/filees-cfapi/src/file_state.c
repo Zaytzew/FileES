@@ -8,6 +8,9 @@
 #include <shlobj.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <io.h>
+#include <fcntl.h>
+#include <process.h>
 #include <string.h>
 
 static const WCHAR k_local_identity[] = L"filees.local/v1";
@@ -444,16 +447,16 @@ static HRESULT read_state(const WCHAR *root, const WCHAR *relative, struct state
     return read_state_mode(root, relative, state, 0);
 }
 
-static void print_state(const struct state *state)
+static void print_state(FILE *out, const struct state *state)
 {
-    printf("{\"ok\":true,\"directory\":%s,\"placeholder\":%s,\"partial\":%s,\"in_sync\":%s,\"local\":%s,\"usn\":\"%lld\",\"size\":%lld,\"on_disk\":%lld,\"modified\":%lld,\"identity\":",
+    fprintf(out,"{\"ok\":true,\"directory\":%s,\"placeholder\":%s,\"partial\":%s,\"in_sync\":%s,\"local\":%s,\"usn\":\"%lld\",\"size\":%lld,\"on_disk\":%lld,\"modified\":%lld,\"identity\":",
            state->directory ? "true" : "false",
            state->placeholder ? "true" : "false", state->partial ? "true" : "false",
            state->clean ? "true" : "false", state->local ? "true" : "false", state->usn, state->size, state->on_disk, state->modified);
-    filees_cfapi_json_string(state->identity);
-    printf(",\"file_id\":");
-    filees_cfapi_json_string(state->file_id);
-    putchar('}');
+    filees_cfapi_fjson_string(out,state->identity);
+    fputs(",\"file_id\":",out);
+    filees_cfapi_fjson_string(out,state->file_id);
+    fputc('}',out);
 }
 
 /* Only the connected provider may prepare an adopted file for SVN exclusion.
@@ -725,12 +728,27 @@ int filees_cfapi_file_state(const WCHAR *root, const WCHAR *relative)
  * No bytes, hydration or
  * mutation; failed rows keep their position and never imply a clean file.
  * Validate the complete bounded input before opening any file. */
+static void write_states(FILE *out, const WCHAR *root, const WCHAR relatives[][FILEES_CFAPI_MAX_PATH], int count, int tree)
+{
+    int i;
+    fprintf(out,"{\"schema\":\"" FILEES_CFAPI_SCHEMA "\",\"ok\":true,\"states\":[");
+    for (i = 0; i < count; ++i) {
+        struct state state;
+        HRESULT hr = read_state_mode(root, relatives[i], &state, tree);
+        if (i) fputc(',',out);
+        if (SUCCEEDED(hr)) print_state(out,&state);
+        else fprintf(out,"{\"ok\":false,\"hresult\":\"0x%08lx\"}", (unsigned long)hr);
+    }
+    fputs("]}\n",out);
+    fflush(out);
+}
+
 static int states(const WCHAR *root, int tree)
 {
     unsigned limit = tree ? FILEES_CFAPI_MAX_ENTRIES + 1 : 64;
     WCHAR (*relatives)[FILEES_CFAPI_MAX_PATH] = calloc(limit, sizeof *relatives);
     char line[FILEES_CFAPI_MAX_LINE];
-    int count = 0, i;
+    int count = 0;
     if (!relatives) { filees_cfapi_fail("file_states_memory", E_OUTOFMEMORY); return 2; }
     while (fgets(line, sizeof line, stdin)) {
         size_t length = strlen(line);
@@ -753,15 +771,7 @@ static int states(const WCHAR *root, int tree)
         filees_cfapi_fail("file_states_input", E_FAIL);
         return 2;
     }
-    printf("{\"schema\":\"" FILEES_CFAPI_SCHEMA "\",\"ok\":true,\"states\":[");
-    for (i = 0; i < count; ++i) {
-        struct state state;
-        HRESULT hr = read_state_mode(root, relatives[i], &state, tree);
-        if (i) putchar(',');
-        if (SUCCEEDED(hr)) print_state(&state);
-        else printf("{\"ok\":false,\"hresult\":\"0x%08lx\"}", (unsigned long)hr);
-    }
-    puts("]}");
+    write_states(stdout,root,relatives,count,tree);
     free(relatives);
     fflush(stdout);
     return 0;
@@ -769,6 +779,81 @@ static int states(const WCHAR *root, int tree)
 
 int filees_cfapi_file_states(const WCHAR *root) { return states(root, 0); }
 int filees_cfapi_tree_states(const WCHAR *root) { return states(root, 1); }
+
+/* Private read-only lane. Never use the callback reader, callback stdout or
+ * a WC writer. A truncated frame ends this lane, not the filter connection. */
+struct tree_lane { FILE *in, *out; WCHAR root[FILEES_CFAPI_MAX_PATH]; };
+
+static unsigned __stdcall tree_worker(void *arg)
+{
+    struct tree_lane *lane = arg;
+    WCHAR (*paths)[FILEES_CFAPI_MAX_PATH] = NULL;
+    char line[FILEES_CFAPI_MAX_LINE];
+    int n, i;
+    while (fgets(line,sizeof line,lane->in)) {
+        size_t digits = strspn(line,"0123456789");
+        if (!digits || digits > 2 || strcmp(line+digits,"\n")) break;
+        n = atoi(line);
+        if (!n || n>64) break;
+        paths = calloc(n,sizeof *paths);
+        if (!paths) break;
+        for (i=0;i<n;++i) {
+            size_t len;
+            if (!fgets(line,sizeof line,lane->in)) goto done;
+            len = strcspn(line,"\r\n\t");
+            if (!len || strcmp(line+len,"\n")) goto done;
+            line[len]=0;
+            if (!filees_cfapi_widen(line,paths[i],FILEES_CFAPI_MAX_PATH)) goto done;
+        }
+        write_states(lane->out,lane->root,paths,n,1);
+        free(paths); paths=NULL;
+        if (ferror(lane->out)) break;
+    }
+done:
+    free(paths); fclose(lane->in); fclose(lane->out); free(lane);
+    return 0;
+}
+
+static HANDLE tree_pipe(const char *s)
+{
+    HANDLE h;
+    if (!s || !*s || strlen(s)>16 || s[strspn(s,"0123456789abcdef")]) return NULL;
+    h = (HANDLE)(uintptr_t)_strtoui64(s,NULL,16);
+    if (!h || h==GetStdHandle(STD_INPUT_HANDLE) || h==GetStdHandle(STD_OUTPUT_HANDLE) ||
+        h==GetStdHandle(STD_ERROR_HANDLE) || GetFileType(h)!=FILE_TYPE_PIPE) return NULL;
+    return h;
+}
+
+static FILE *tree_stream(HANDLE h, int flags, const char *mode)
+{
+    int fd = _open_osfhandle((intptr_t)h,flags|_O_BINARY);
+    FILE *f;
+    if (fd<0) { CloseHandle(h); return NULL; }
+    f = _fdopen(fd,mode);
+    if (!f) _close(fd);
+    return f;
+}
+
+int filees_tree_channel(const WCHAR *root, const char *input, const char *output)
+{
+    HANDLE in = tree_pipe(input), out = tree_pipe(output);
+    struct tree_lane *lane;
+    uintptr_t thread;
+    if (!in || !out || in==out) return 0;
+    if (!SetHandleInformation(in,HANDLE_FLAG_INHERIT,0) || !SetHandleInformation(out,HANDLE_FLAG_INHERIT,0)) {
+        CloseHandle(in); CloseHandle(out); return 0;
+    }
+    lane = calloc(1,sizeof *lane);
+    if (!lane) { CloseHandle(in); CloseHandle(out); return 0; }
+    lane->in=tree_stream(in,_O_RDONLY,"rb"); lane->out=tree_stream(out,_O_WRONLY,"wb");
+    if (lane->in && lane->out && !wcscpy_s(lane->root,FILEES_CFAPI_MAX_PATH,root)) {
+        thread = _beginthreadex(NULL,0,tree_worker,lane,0,NULL);
+        if (thread) { CloseHandle((HANDLE)thread); return 1; }
+    }
+    if (lane->in) fclose(lane->in);
+    if (lane->out) fclose(lane->out);
+    free(lane); return 0;
+}
 
 /* Confirm ONE directory, never its descendants. The daemon supplies the exact
  * complete bounded subtree observed before SVN inspection. Attribute-only handles

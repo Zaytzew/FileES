@@ -1,5 +1,13 @@
 # filees-cfapi — punkt zaczepienia w Eksploratorze
 
+Opcjonalne `connect --tree-in <hex> --tree-out <hex>` przyjmuje dwie
+odziedziczone końcówki anonimowych potoków. Dopiero `tree_channel_v1`
+w odpowiedzi „connected” potwierdza kanał dla danego połączenia. Osobny
+wątek odczytuje liczbę 1–64 i tyle ścieżek (UTF-8, LF); zwraca jeden
+wiersz JSON identyczny jak `tree-states`. Jedna partia w locie na korzeń.
+Utrata odpowiedzi nie potwierdza stanu. Kanał nie obsługuje pobierania
+treści, poleceń zapisu ani dowodów z wcześniejszych tur.
+
 ## Opcjonalny ślad pobrań — 2026-10-27
 
 Aktualizacja 2026-11-04: opt-in obejmuje również etapy tree-set, otwarcia,

@@ -526,11 +526,11 @@ static void revert_request(char *rest)
     filees_bridge_say_reverted(rest, hr);
 }
 
-int filees_cfapi_connect(const WCHAR *root)
+int filees_cfapi_connect(const WCHAR *root, const char *input, const char *output)
 {
     char line[FILEES_CFAPI_MAX_LINE];
     HRESULT hr;
-    int protocol_error = 0;
+    int protocol_error = 0, tree_channel = 0;
 
     g_root = root;
     g_trace = GetEnvironmentVariableW(L"FILEES_CFAPI_TRACE", NULL, 0) > 0;
@@ -555,7 +555,11 @@ int filees_cfapi_connect(const WCHAR *root)
 
     /* The caller learns the anchor is live before anything is read from
      * stdin, so a daemon waiting for this line is never waiting on a click. */
-    filees_cfapi_ok("connected");
+    tree_channel = filees_tree_channel(root, input, output);
+    if (tree_channel) {
+        puts("{\"schema\":\"" FILEES_CFAPI_SCHEMA "\",\"ok\":true,\"detail\":\"connected\",\"features\":[\"tree_channel_v1\"]}");
+        fflush(stdout);
+    } else filees_cfapi_ok("connected");
     filees_bridge_trace_fetch(NULL,"ready",0,0,0,0,0,S_OK);
 
     /* From here this thread is the reader: every line is an answer for a
@@ -771,6 +775,9 @@ int filees_cfapi_connect(const WCHAR *root)
     }
 
 disconnect:
+    /* On a malformed callback frame stdin may still be open. Let the
+     * supervisor close the metadata pipes before process/CRT teardown. */
+    if (tree_channel) filees_cfapi_ok("tree_channel_closing");
     hr = CfDisconnectSyncRoot(g_connection);
     if (FAILED(hr)) {
         filees_cfapi_fail("disconnect_sync_root", hr);

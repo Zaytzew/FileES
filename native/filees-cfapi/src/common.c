@@ -6,21 +6,26 @@
 
 void filees_cfapi_json_string(const char *value)
 {
+    filees_cfapi_fjson_string(stdout, value);
+}
+
+void filees_cfapi_fjson_string(FILE *out, const char *value)
+{
     const unsigned char *p = (const unsigned char *)value;
-    putchar('"');
+    fputc('"',out);
     for (; *p; ++p) {
         switch (*p) {
-        case '"': fputs("\\\"", stdout); break;
-        case '\\': fputs("\\\\", stdout); break;
-        case '\n': fputs("\\n", stdout); break;
-        case '\r': fputs("\\r", stdout); break;
-        case '\t': fputs("\\t", stdout); break;
+        case '"': fputs("\\\"", out); break;
+        case '\\': fputs("\\\\", out); break;
+        case '\n': fputs("\\n", out); break;
+        case '\r': fputs("\\r", out); break;
+        case '\t': fputs("\\t", out); break;
         default:
-            if (*p < 0x20) printf("\\u%04x", *p);
-            else putchar(*p);
+            if (*p < 0x20) fprintf(out,"\\u%04x", *p);
+            else fputc(*p,out);
         }
     }
-    putchar('"');
+    fputc('"',out);
 }
 
 void filees_cfapi_ok(const char *detail)

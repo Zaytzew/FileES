@@ -9,6 +9,7 @@
 #define FILEES_CFAPI_H
 
 #include <windows.h>
+#include <stdio.h>
 #include <cfapi.h>
 
 #ifdef __cplusplus
@@ -45,6 +46,7 @@ struct filees_entry {
 void filees_cfapi_ok(const char *detail);
 void filees_cfapi_fail(const char *code, HRESULT hr);
 void filees_cfapi_json_string(const char *value);
+void filees_cfapi_fjson_string(FILE *out, const char *value);
 
 /* Optional metadata-only stderr evidence. No registration repair or authority. */
 int filees_registration_trace_enabled(void);
@@ -117,7 +119,8 @@ int filees_cfapi_info(const WCHAR *root);
 int filees_cfapi_revert(const WCHAR *path);
 HRESULT filees_revert_placeholder(const WCHAR *path);
 int filees_cfapi_placeholders(const WCHAR *root, const WCHAR *relative);
-int filees_cfapi_connect(const WCHAR *root);
+int filees_cfapi_connect(const WCHAR *root, const char *input, const char *output);
+int filees_tree_channel(const WCHAR *root, const char *input, const char *output);
 
 /* Windows Runtime is isolated behind this C ABI; no network or SVN access. */
 int filees_cfapi_shell_register(const WCHAR *root, const WCHAR *identity, const WCHAR *icon, BOOL visible);

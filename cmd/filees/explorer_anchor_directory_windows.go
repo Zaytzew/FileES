@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"reflect"
 	"sort"
-	"strings"
 	"time"
 
 	"filees/pkg/client"
@@ -120,7 +119,7 @@ func (m *anchorManager) refreshDirectoryStates(ctx context.Context, record local
 		if !anchorDirectoryCanReuse(observed, dir, nodes) {
 			paths := anchorDirectoryProbePaths(index.sorted, dirs[i:end], nodes, oversized)
 			turn, cancel := context.WithTimeout(ctx, 2*time.Second)
-			a, e := m.call(turn, strings.Join(paths, "\n")+"\n", "tree-states", "--root", record.LocalPath)
+			a, e := m.observeDirectoryRows(turn, bridge, record.LocalPath, paths)
 			cancel()
 			if e != nil || !a.OK || len(a.States) != len(paths) {
 				return errors.New("directory metadata unavailable")

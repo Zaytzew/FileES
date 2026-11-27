@@ -5,6 +5,7 @@ package main
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -15,7 +16,200 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/windows"
 )
+
+// Matched warm runs: process CPU (not just elapsed time) for starting the
+// exact same verb, then for the same start plus a real 16-row NTFS probe.
+func TestAnchorTreeProcessCost(t *testing.T) {
+	root := t.TempDir()
+	p := newLocalStateProbe(t, root, "", "f\t4096\tremote.bin\tremote.bin\n")
+	const rounds = 24
+	var cpu, wall [2]time.Duration
+	for i := 0; i < rounds; i++ {
+		for j := 0; j < 2; j++ {
+			k := (i + j) % 2
+			cmd := exec.CommandContext(t.Context(), p.helper, "tree-states", "--root", root)
+			cmd.Stdin = strings.NewReader(strings.Repeat("remote.bin\n", 16*k))
+			start := time.Now()
+			raw, err := cmd.Output()
+			wall[k] += time.Since(start)
+			var a cfapiAnswer
+			if err != nil || json.Unmarshal(raw, &a) != nil || !a.OK || len(a.States) != 16*k {
+				t.Fatal(err, string(raw))
+			}
+			for _, s := range a.States {
+				if !s.OK || !s.Partial || s.Identity != "remote.bin" {
+					t.Fatal(s)
+				}
+			}
+			cpu[k] += cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()
+		}
+	}
+	t.Logf("mean (n=%d each), empty: cpu=%v wall=%v; 16 rows: cpu=%v wall=%v", rounds, cpu[0]/rounds, wall[0]/rounds, cpu[1]/rounds, wall[1]/rounds)
+}
+
+func TestAnchorTreeConnectedReadAndBlockedProbe(t *testing.T) {
+	root := t.TempDir()
+	var seed strings.Builder
+	paths := []string{".", "absent"}
+	for i := 0; i < 14; i++ {
+		p := fmt.Sprintf("test-%d.bin", i)
+		fmt.Fprintf(&seed, "f\t4096\t%s\t%s\n", p, p)
+		paths = append(paths, p)
+	}
+	p := newLocalStateProbe(t, root, "", seed.String())
+	p.stop()
+	data := strings.Repeat("A", 4096)
+	source := filepath.Join(t.TempDir(), "source")
+	if e := os.WriteFile(source, []byte(data), 0600); e != nil {
+		t.Fatal(e)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var send, recv *os.File
+	prepare := func(cmd *exec.Cmd, root string) (*anchorTreeLane, func()) {
+		in, w, e := os.Pipe()
+		if e != nil {
+			t.Fatal(e)
+		}
+		r, out, e := os.Pipe()
+		if e != nil {
+			t.Fatal(e)
+		}
+		send, recv = w, r
+		return bindAnchorTreePipes(cmd, root, in, w, r, out)
+	}
+	streams, err := startAnchorWithTreeLane(ctx, p.helper, root, prepare)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready, done := make(chan struct{}), make(chan struct{})
+	bridge := &anchorBridge{root: root, retainLocal: true, onConnected: func(context.Context) { close(ready) },
+		materialize: func(ctx context.Context, id string) (string, int64, error) {
+			if id != paths[2] {
+				return "", 0, errors.New("unexpected hydration")
+			}
+			return source, 1, nil
+		},
+		readyToAdopt: func(context.Context, string, *int64) (bool, error) { return false, nil }}
+	go func() { defer close(done); _ = bridge.serve(ctx, streams) }()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			streams.abort()
+			t.Error("provider did not drain")
+		}
+	}()
+	select {
+	case <-ready:
+	case <-time.After(5 * time.Second):
+		t.Fatal("connect timed out")
+	}
+	if bridge.treeProbe.Load() == nil {
+		t.Fatal("missing negotiated metadata lane")
+	}
+	m := &anchorManager{helper: p.helper}
+	h, e := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, streams.providerPID)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer windows.CloseHandle(h)
+	cpu := func() time.Duration {
+		var c, x, k, u windows.Filetime
+		if e := windows.GetProcessTimes(h, &c, &x, &k, &u); e != nil {
+			t.Fatal(e)
+		}
+		return time.Duration(uint64(k.HighDateTime)<<32|uint64(k.LowDateTime))*100 +
+			time.Duration(uint64(u.HighDateTime)<<32|uint64(u.LowDateTime))*100
+	}
+	const rounds = 24
+	var cold, hot, childCPU, providerCPU time.Duration
+	for i := 0; i < rounds; i++ {
+		var a, b cfapiAnswer
+		one := func() {
+			cmd := exec.CommandContext(ctx, p.helper, "tree-states", "--root", root)
+			cmd.Stdin = strings.NewReader(strings.Join(paths, "\n") + "\n")
+			s := time.Now()
+			raw, e := cmd.Output()
+			cold += time.Since(s)
+			if e != nil || json.Unmarshal(raw, &a) != nil || !a.OK {
+				t.Fatal(e, string(raw))
+			}
+			childCPU += cmd.ProcessState.UserTime() + cmd.ProcessState.SystemTime()
+		}
+		live := func() {
+			start := time.Now()
+			c := cpu()
+			var e error
+			b, e = m.observeDirectoryRows(ctx, bridge, root, paths)
+			providerCPU += cpu() - c
+			hot += time.Since(start)
+			if e != nil {
+				t.Fatal(e)
+			}
+		}
+		if i%2 == 0 {
+			one()
+			live()
+		} else {
+			live()
+			one()
+		}
+		if !reflect.DeepEqual(a.States, b.States) || len(b.States) != 16 || !b.States[0].Directory || b.States[1].OK || !b.States[2].Partial || b.States[2].Identity != paths[2] {
+			t.Fatal("metadata mismatch", b)
+		}
+	}
+	t.Logf("%d matched rounds, 16 rows: one-shot wall=%v CPU=%v; connected wall=%v CPU=%v", rounds, cold/rounds, childCPU/rounds, hot/rounds, providerCPU/rounds)
+	// Hold an incomplete metadata frame open. A provider which shares its
+	// callback reader with this lane will not deliver the cold file's bytes.
+	if _, err = io.WriteString(send, "2\n.\n"); err != nil {
+		t.Fatal(err)
+	}
+	read := make(chan error, 1)
+	start := time.Now()
+	go func() {
+		b, e := os.ReadFile(filepath.Join(root, paths[2]))
+		if e == nil && string(b) != data {
+			e = errors.New("incorrect placeholder bytes")
+		}
+		read <- e
+	}()
+	select {
+	case e := <-read:
+		if e != nil {
+			t.Fatal(e)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("cold open stalled behind observation")
+	}
+	t.Logf("cold open with metadata frame held: %v", time.Since(start))
+	if _, err = io.WriteString(send, "absent\n"); err != nil {
+		t.Fatal(err)
+	}
+	response := bufio.NewReader(recv)
+	line, err := response.ReadBytes('\n')
+	var a cfapiAnswer
+	if err != nil || json.Unmarshal(line, &a) != nil || !a.OK || len(a.States) != 2 || a.States[1].OK {
+		t.Fatal("wrong resumed frame", err)
+	}
+	if _, err = io.WriteString(send, "65\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, e = response.ReadByte(); e != io.EOF && !errors.Is(e, windows.ERROR_BROKEN_PIPE) {
+		t.Fatal("bad frame must close only metadata", e)
+	}
+	if _, e = m.observeDirectoryRows(ctx, bridge, root, paths); e == nil {
+		t.Fatal("dead channel accepted evidence")
+	}
+	a, err = m.observeDirectoryRows(ctx, bridge, root, paths)
+	if err != nil || !a.OK || len(a.States) != 16 {
+		t.Fatal("next turn fallback", err)
+	}
+}
 
 func TestAnchorDirectoryNativeSiblingProbe(t *testing.T) {
 	root := t.TempDir()

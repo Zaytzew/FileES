@@ -179,7 +179,7 @@ invalid_verify:
         }
         return filees_cfapi_placeholders(root, relative);
     }
-    if (!strcmp(verb, "connect")) return filees_cfapi_connect(root);
+    if (!strcmp(verb, "connect")) return filees_cfapi_connect(root, option(argc, argv, "--tree-in"), option(argc, argv, "--tree-out"));
 
     filees_cfapi_fail("verb_unknown", E_INVALIDARG);
     return 2;

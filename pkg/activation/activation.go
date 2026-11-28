@@ -37,8 +37,10 @@ const (
 )
 
 type Config struct {
-	Root              string
-	ServerDisplayName string
+	// GalleryReaderRealm is set only by a build that serves the reader.
+	GalleryReaderRealm string
+	Root               string
+	ServerDisplayName  string
 	// SessionRoot is private runtime state for per-SSH-session leases. It
 	// must be outside every SVN working copy and repository. Empty is kept
 	// only as a migration fallback to Root/sessions for installations created
@@ -902,6 +904,13 @@ func (m *Manager) publishServiceFiles(ctx context.Context, record Record, activa
 		}
 	}
 	paths := []string{formatPath, realmPath, clientPath, viewPath, auditPath}
+	if record.RealmID != "" && record.RealmID == m.config.GalleryReaderRealm && (record.Kind == "" || record.Kind == onboarding.KindDesktop) {
+		path := filepath.Join(filepath.Dir(viewPath), clientview.GalleryFileName)
+		if err := atomicWriteJSON(path, clientview.GalleryAnnouncement{Schema: clientview.GallerySchema, Reader: []string{clientview.GalleryReader}, Index: []string{}}, 0o600); err != nil {
+			return 0, err
+		}
+		paths = append(paths, path)
+	}
 	if m.config.DemoRealmTTL > 0 {
 		// Same commit as the first view: the client never sees its realm
 		// without also seeing when it ends.

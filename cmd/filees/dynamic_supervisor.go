@@ -527,6 +527,7 @@ func runDynamicSupervisedRepositories(ctx context.Context, repos []config.Repo, 
 			tracked.Track(serverID)
 		}
 		monitorCtx, cancelMonitor := context.WithCancel(ctx)
+		observeGallery := ipc.BeginGalleryWatch(monitorCtx, serverID)
 		monitorMu.Lock()
 		monitorCancels[serverID] = cancelMonitor
 		monitorMu.Unlock()
@@ -629,6 +630,7 @@ func runDynamicSupervisedRepositories(ctx context.Context, repos []config.Repo, 
 		freshnessPublishers[serverID] = publishFreshness
 		freshnessMu.Unlock()
 		views := clientview.Monitor(monitorCtx, updater, clientview.MonitorConfig{Sync: syncConfig, Interval: interval, OnError: func(err error) {
+			observeGallery("", "", "unavailable", nil, nil)
 			if isDetachedClient(err) {
 				// The view and reservation commands use the same client proof.
 				// One authoritative refusal ends both retry loops; activation is
@@ -640,6 +642,9 @@ func runDynamicSupervisedRepositories(ctx context.Context, repos []config.Repo, 
 			publishFreshness()
 			talk.With("projection:"+serverID).Warnf("sync failed: %v", err)
 		}, OnSync: func(view clientview.View) {
+			dir := filepath.Dir(filepath.Join(syncConfig.WorkingCopy, syncConfig.RelativeViewPath))
+			state, reader, index := clientview.ObserveGallery(dir)
+			observeGallery(view.ClientID, view.RealmID, state, reader, index)
 			alertView(view)
 			// Every successful sync, not only one that brought a new
 			// generation: a quiet server that changes nothing must not look

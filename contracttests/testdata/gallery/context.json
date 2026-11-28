@@ -1,0 +1,32 @@
+{
+  "protocol": "filees.contract/v1",
+  "request_id": "context",
+  "status": "ok",
+  "result": {
+    "servers": [
+      {
+        "server_id": "srv-1",
+        "display_name": "Example 1",
+        "gallery": "supported",
+        "reader": [
+          "galeria.reader/v1"
+        ],
+        "index": []
+      },
+      {
+        "server_id": "srv-2",
+        "display_name": "Example 2",
+        "gallery": "unsupported",
+        "reader": [],
+        "index": []
+      },
+      {
+        "server_id": "srv-3",
+        "display_name": "Example 3",
+        "gallery": "unavailable",
+        "reader": [],
+        "index": []
+      }
+    ]
+  }
+}

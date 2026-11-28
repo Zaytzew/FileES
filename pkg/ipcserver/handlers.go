@@ -38,6 +38,8 @@ func (s *Server) dispatchAdmitted(req contract.Request) contract.Response {
 	switch req.Command {
 	case contract.CmdSystemHello:
 		return s.handleHello(req)
+	case contract.CmdGalleryContext:
+		return contract.OKResponse(req.RequestID, s.galleryContext())
 	case contract.CmdSystemStatus:
 		return s.handleSystemStatus(req)
 	case contract.CmdVirtualFolders:

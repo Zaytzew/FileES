@@ -221,6 +221,7 @@ const (
 // AllCapabilities is the set of capabilities the running daemon actually supports.
 // Clients must not call commands not listed here.
 var AllCapabilities = []string{
+	CmdGalleryContext,
 	CapEventsSubscribe,
 	CapRepoLock,
 	CapRepoUnlock,

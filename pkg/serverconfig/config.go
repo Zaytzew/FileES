@@ -21,6 +21,7 @@ import (
 	"filees/pkg/repositoryurl"
 	"filees/pkg/smtpsubmit"
 	"filees/public-shares/storage"
+	"github.com/google/uuid"
 	"golang.org/x/crypto/ssh"
 )
 
@@ -32,6 +33,8 @@ type GalleryFile struct {
 	RealmID string `json:"realm_id"`
 	MaxCut  string `json:"max_cut"`
 }
+
+var galleryReaderBuilt bool // set only alongside the preview SSH entry point
 
 type File struct {
 	Schema               string               `json:"schema"`
@@ -431,6 +434,13 @@ func load(path string, secrets Secrets) (Config, error) {
 		RepositoryName:    file.Activation.RepositoryName, ClientEntryPath: file.Activation.ClientEntryPath,
 		MobileEntryPath: file.Activation.MobileEntryPath,
 		SVNBinary:       file.Activation.SVNBinary, SVNServeBinary: file.Activation.SVNServeBinary,
+	}
+	if galleryReaderBuilt && file.Gallery != nil && file.Gallery.Enabled {
+		u, e := uuid.Parse(file.Gallery.RealmID)
+		budget, d := time.ParseDuration(file.Gallery.MaxCut)
+		if e == nil && u != uuid.Nil && u.String() == file.Gallery.RealmID && d == nil && budget > 0 {
+			activationConfig.GalleryReaderRealm = file.Gallery.RealmID
+		}
 	}
 	demo, err := resolveDemo(file)
 	if err != nil {

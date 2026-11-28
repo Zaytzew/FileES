@@ -41,6 +41,7 @@ type Server struct {
 	mu                   sync.RWMutex
 	repos                map[string]*RepoState // keyed by repo ID
 	activations          map[string]contract.ActivationStatus
+	galleryWatches       map[string]*galleryWatch
 	brokerServerNames    map[string]string
 	activation           ActivationService
 	realmAlias           RealmAliasService
@@ -817,6 +818,7 @@ func (s *Server) SetBrokerServerDisplayName(serverID, name string) {
 func (s *Server) RemoveServer(serverID string) {
 	s.mu.Lock()
 	delete(s.activations, serverID)
+	delete(s.galleryWatches, serverID)
 	delete(s.brokerServerNames, serverID)
 	delete(s.lockReleaseRequests, serverID)
 	for id, repo := range s.repos {

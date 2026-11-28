@@ -113,6 +113,33 @@ func TestActivationStagesProofAndPublishesOneServiceRevision(t *testing.T) {
 	}
 }
 
+func TestGalleryAnnouncementOnlyForSelectedDesktopRealm(t *testing.T) {
+	m, cfg := newActivationTestManager(t)
+	first := testActivationGrant(t, time.Now().Add(time.Hour))
+	m.config.GalleryReaderRealm = first.RealmID
+	for i := 0; i < 2; i++ {
+		g := first
+		if i == 1 {
+			g = testActivationGrant(t, time.Now().Add(time.Hour))
+		}
+		if err := m.Stage(g); err != nil {
+			t.Fatal(err)
+		}
+		if err := m.RecordProof(g.OperationID, g.ClientID); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.Publish(t.Context(), g); err != nil {
+			t.Fatal(err)
+		}
+		dest := filepath.Join(t.TempDir(), "projection")
+		runActivationCommand(t, cfg.SVNBinary, "checkout", svnurl.File(cfg.ServiceRepository)+"/clients/"+g.ClientID, dest)
+		state, _, index := clientview.ObserveGallery(dest)
+		if (i == 0 && state != "supported") || (i == 1 && state != "unsupported") || len(index) != 0 {
+			t.Fatal(i, state, index)
+		}
+	}
+}
+
 func TestParseSVNRevisionOutputWithSandboxNotice(t *testing.T) {
 	for _, output := range []string{
 		"58\n",

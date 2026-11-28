@@ -71,6 +71,9 @@ func (lifecycle *daemonLifecycle) Restart() {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "gallery-exec" {
+		os.Exit(galleryExecMain(os.Args[2:], os.Stdin, os.Stdout, os.Stderr))
+	}
 	// Subversion's svn+ssh tunnel (SVN_SSH, pkg/client): FileES's own SSH
 	// client, so nothing here needs the system OpenSSH (pkg/sshexec).
 	if len(os.Args) > 1 && os.Args[1] == "ssh-exec" {
@@ -191,6 +194,7 @@ func runDaemon() {
 	// IPC contract server
 	ipc := ipcserver.New(ipcserver.DefaultSocketPath())
 	ipc.SetVersion(version)
+	ipc.SetGalleryExecutable(galleryExecutable())
 	if err := ipc.SyncPause().LoadRepoPauses(filepath.Join(clientprofile.DefaultRoot(), "repo-pauses.json")); err != nil {
 		lg.Errorf("working-copy pauses: %v", err)
 		os.Exit(1)

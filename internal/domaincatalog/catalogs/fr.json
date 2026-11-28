@@ -4,6 +4,12 @@
   "name": "Français",
   "dictionary_version": "1",
   "messages": {
+    "gallery.contract_unsupported": "Demande non prise en charge par le lecteur de galerie",
+    "gallery.daemon_unavailable": "Démarrez FileES pour ouvrir la galerie",
+    "gallery.server_unknown": "Serveur de galerie inconnu",
+    "gallery.profile_inactive": "Aucune activation de galerie en cours pour ce profil",
+    "gallery.reader_unavailable": "La disponibilité du lecteur de galerie ne peut pas être confirmée pour le moment",
+    "gallery.reader_unsupported": "Lecteur de galerie non pris en charge",
     "sync.conflict_review_unavailable": "Impossible de lire les conflits actuels de la copie de travail",
     "sync.conflict_review_busy": "FileES utilise encore cette copie de travail. Rouvrez la liste des conflits dans un instant.",
     "sync.conflict_review_local_recovery": "Une opération locale précédente doit se terminer avant l’affichage des conflits.",

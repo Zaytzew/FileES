@@ -13,6 +13,15 @@ import (
 	"filees/pkg/ipcserver"
 )
 
+func TestGalleryStoreHasNoExecutable(t *testing.T) {
+	previous := injectedClientUpdateMode
+	t.Cleanup(func() { injectedClientUpdateMode = previous })
+	injectedClientUpdateMode = "store"
+	if galleryExecutable() != "" {
+		t.Fatal("Store advertised an external reader executable")
+	}
+}
+
 func TestStoreRefusesChannelSelectionWithoutWritingConfig(t *testing.T) {
 	previous := injectedClientUpdateMode
 	defer func() { injectedClientUpdateMode = previous }()

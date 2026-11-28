@@ -4,6 +4,12 @@
   "name": "Deutsch",
   "dictionary_version": "1",
   "messages": {
+    "gallery.contract_unsupported": "Nicht unterstützte Galerieanfrage",
+    "gallery.daemon_unavailable": "Starten Sie FileES, um die Galerie zu öffnen",
+    "gallery.server_unknown": "Unbekannter Galerieserver",
+    "gallery.profile_inactive": "Keine aktuelle Galerieaktivierung für dieses Profil",
+    "gallery.reader_unavailable": "Die Verfügbarkeit des Galerielesers kann derzeit nicht bestätigt werden",
+    "gallery.reader_unsupported": "Galerieleser nicht unterstützt",
     "sync.conflict_review_unavailable": "Aktuelle Konflikte der Arbeitskopie konnten nicht gelesen werden",
     "sync.conflict_review_busy": "FileES verwendet diese Arbeitskopie noch. Öffnen Sie die Konfliktübersicht gleich erneut.",
     "sync.conflict_review_local_recovery": "Ein früherer lokaler Vorgang muss abgeschlossen werden, bevor die Konflikte angezeigt werden können.",

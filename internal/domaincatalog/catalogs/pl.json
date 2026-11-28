@@ -4,6 +4,12 @@
   "name": "Polski",
   "dictionary_version": "1",
   "messages": {
+    "gallery.contract_unsupported": "Nieobsługiwane żądanie czytnika galerii",
+    "gallery.daemon_unavailable": "Uruchom FileES, aby otworzyć galerię",
+    "gallery.server_unknown": "Nieznany serwer galerii",
+    "gallery.profile_inactive": "Brak aktualnej aktywacji galerii dla tego profilu",
+    "gallery.reader_unavailable": "Nie można teraz potwierdzić dostępności czytnika galerii",
+    "gallery.reader_unsupported": "Czytnik galerii nie jest obsługiwany",
     "sync.conflict_review_unavailable": "Nie można odczytać aktualnych konfliktów kopii roboczej",
     "sync.conflict_review_busy": "FileES nadal pracuje na tej kopii roboczej. Otwórz podgląd ponownie za chwilę.",
     "sync.conflict_review_local_recovery": "Ta kopia czeka na dokończenie wcześniejszej operacji lokalnej. Podgląd pozostaje zablokowany do jej rozliczenia.",

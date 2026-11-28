@@ -40,13 +40,14 @@ import (
 
 // Options is the pinned connection policy the flags carry.
 type Options struct {
-	Identity      string
-	KnownHosts    string
-	Port          int
-	HostName      string // where to connect; the destination host when empty
-	HostKeyAlias  string // name the host key is pinned under; host[:port] form
-	AliveInterval time.Duration
-	AliveCountMax int
+	Identity        string
+	KnownHosts      string
+	Port            int
+	HostName        string // where to connect; the destination host when empty
+	HostKeyAlias    string // name the host key is pinned under; host[:port] form
+	AliveInterval   time.Duration
+	AliveCountMax   int
+	CloseOnInputEOF bool // reader bridge only; SVN retains normal half-close semantics
 }
 
 const dialTimeout = 30 * time.Second
@@ -84,6 +85,26 @@ func Main(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 // Run connects, runs command and bridges the streams until the remote side
 // exits. A non-nil error is a failure of the connection, reported with 255.
 func Run(ctx context.Context, opts Options, destination, command string, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+	if opts.CloseOnInputEOF {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		// Start observing the input before connecting. Backpressure is bounded
+		// by io.Copy's buffer; parent monitoring covers blocked output too.
+		r, w := io.Pipe()
+		defer r.Close()
+		src := stdin
+		go func() {
+			_, err := io.Copy(w, src)
+			_ = w.CloseWithError(err)
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Second):
+				cancel()
+			}
+		}()
+		stdin = r
+	}
 	user, host, ok := strings.Cut(destination, "@")
 	if !ok || user == "" || host == "" {
 		return 255, fmt.Errorf("ssh: destination %q has no user", destination)
@@ -129,12 +150,16 @@ func Run(ctx context.Context, opts Options, destination, command string, stdin i
 		return 255, fmt.Errorf("ssh: connect to host %s port %s: %w", host, port, err)
 	}
 	_ = conn.SetDeadline(time.Now().Add(dialTimeout))
+	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
+	defer stopClose()
 	clientConn, channels, requests, err := ssh.NewClientConn(conn, address, config)
 	if err != nil {
 		_ = conn.Close()
 		return 255, handshakeError(user, host, err)
 	}
-	_ = conn.SetDeadline(time.Time{})
+	if !opts.CloseOnInputEOF {
+		_ = conn.SetDeadline(time.Time{})
+	}
 	client := ssh.NewClient(clientConn, channels, requests)
 	defer client.Close()
 
@@ -158,7 +183,14 @@ func Run(ctx context.Context, opts Options, destination, command string, stdin i
 	}()
 	session.Stdout = stdout
 	session.Stderr = stderr
-	err = session.Run(command)
+	// For a gallery stream the setup deadline includes channel allocation and
+	// acceptance of the fixed reader command, but never the session lifetime.
+	if err = session.Start(command); err == nil {
+		if opts.CloseOnInputEOF {
+			_ = conn.SetDeadline(time.Time{})
+		}
+		err = session.Wait()
+	}
 	var exit *ssh.ExitError
 	switch {
 	case err == nil:

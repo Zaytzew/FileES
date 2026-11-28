@@ -141,6 +141,15 @@ func (c *Client) Do(ctx context.Context, req contract.Request) (contract.Respons
 
 // --- typed helpers ---
 
+func (c *Client) GalleryContext(ctx context.Context) (*contract.GalleryContextResult, error) {
+	resp, err := c.do(ctx, contract.CmdGalleryContext, "", nil)
+	if err != nil {
+		return nil, err
+	}
+	var r contract.GalleryContextResult
+	return &r, contract.DecodeResult(resp.Result, &r)
+}
+
 func (c *Client) Hello(ctx context.Context) (*contract.HelloResult, error) {
 	resp, err := c.do(ctx, contract.CmdSystemHello, "", nil)
 	if err != nil {

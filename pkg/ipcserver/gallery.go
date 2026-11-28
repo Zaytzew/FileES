@@ -2,6 +2,7 @@ package ipcserver
 
 import (
 	"context"
+	"path/filepath"
 	"slices"
 	"sort"
 
@@ -35,17 +36,31 @@ func (s *Server) BeginGalleryWatch(ctx context.Context, serverID string) func(cl
 	}
 }
 
+// SetGalleryExecutable is configured locally before serving requests.
+func (s *Server) SetGalleryExecutable(path string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.galleryExecPath = ""
+	if filepath.IsAbs(path) {
+		s.galleryExecPath = path
+	}
+}
+
 func (s *Server) galleryContext() contract.GalleryContextResult {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	out := contract.GalleryContextResult{Servers: []contract.GalleryServer{}}
+	out := contract.GalleryContextResult{Exec: s.galleryExecPath, Servers: []contract.GalleryServer{}}
 	for id, a := range s.activations {
 		entry := contract.GalleryServer{ServerID: id, DisplayName: a.DisplayName, Gallery: "unavailable", Reader: []string{}, Index: []string{}}
 		w := s.galleryWatches[id]
+		entry.Detached = a.Detached
 		if w != nil && w.ctx.Err() == nil && w.realmID != "" && a.RealmID == w.realmID && (a.ClientID == "" || a.ClientID == w.clientID) &&
 			!a.Detached && a.ViewSyncedAt != "" && a.ViewSyncError == "" && a.ViewSyncFailures == 0 && a.ServerViewGeneration <= a.ViewGeneration {
 			switch w.state {
 			case "supported":
+				if s.galleryExecPath != "" && a.ClientID == w.clientID {
+					entry.ClientID = w.clientID
+				}
 				entry.Gallery = w.state
 				entry.Reader = append(entry.Reader, w.reader...)
 				entry.Index = append(entry.Index, w.index...)

@@ -4,6 +4,12 @@
   "name": "English",
   "dictionary_version": "1",
   "messages": {
+    "gallery.contract_unsupported": "Unsupported gallery reader request",
+    "gallery.daemon_unavailable": "Start FileES to open the gallery",
+    "gallery.server_unknown": "Unknown gallery server",
+    "gallery.profile_inactive": "No current gallery activation for this profile",
+    "gallery.reader_unavailable": "Gallery reader availability cannot be confirmed right now",
+    "gallery.reader_unsupported": "Gallery reader not supported",
     "sync.conflict_review_unavailable": "Could not read the current working copy conflicts",
     "sync.conflict_review_busy": "FileES is still using this working copy. Open conflict review again in a moment.",
     "sync.conflict_review_local_recovery": "A previous local operation needs to finish before conflicts can be reviewed.",

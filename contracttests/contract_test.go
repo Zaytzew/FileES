@@ -233,6 +233,7 @@ func TestAdvertisedCapabilitiesMatchImplementedV1Subset(t *testing.T) {
 		// validated by the build, so there is nothing to wire at runtime.
 		contract.CapMessagesCatalog: true,
 		contract.CapRepoPause:       true,
+		contract.CmdGalleryContext:  true, // discovery is always available, execution is not
 	}
 	if len(contract.AllCapabilities) != len(want) {
 		t.Fatalf("AllCapabilities = %#v", contract.AllCapabilities)
@@ -248,6 +249,7 @@ func TestAdvertisedCapabilitiesMatchImplementedV1Subset(t *testing.T) {
 		seen[capability] = true
 	}
 	reserved := []string{
+		contract.CapGalleryExec, // only advertised if this installation can be launched by the add-on
 		contract.CapRepoSyncNow,
 		contract.CapConflictDecide,
 	}

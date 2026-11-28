@@ -106,6 +106,12 @@ var detailField = Field{"detail", ParamDiagnostic}
 func detailOnly() []Field { return []Field{detailField} }
 
 var specs = []Spec{
+	{"GAL-1001", "gallery.contract_unsupported", SevWarn, HintRequireAction, nil, "Unsupported gallery reader request"},
+	{"GAL-1002", "gallery.daemon_unavailable", SevWarn, HintRetryLocal, nil, "FileES daemon unavailable"},
+	{"GAL-1003", "gallery.server_unknown", SevWarn, HintRequireAction, nil, "Unknown gallery server"},
+	{"GAL-1004", "gallery.profile_inactive", SevWarn, HintRequireAction, nil, "Gallery activation missing, detached or replaced"},
+	{"GAL-1005", "gallery.reader_unavailable", SevWarn, HintRetryBackoff, nil, "No current gallery reader announcement"},
+	{"GAL-1006", "gallery.reader_unsupported", SevWarn, HintRequireAction, nil, "Gallery reader not supported"},
 	{"COMMIT-3113", KeyForeignPlaceholderWait, SevWarn, HintRequireAction, detailOnly(), "Publication deferred: another provider's placeholder has no local content"},
 	// Existing lock-release IPC pairs, now covered by the shared dictionary.
 	{"LOCK-2201", "lock_release.unavailable", SevError, HintRetry, nil, "Lock release service is unavailable"},

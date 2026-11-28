@@ -4,6 +4,12 @@
   "name": "Español",
   "dictionary_version": "1",
   "messages": {
+    "gallery.contract_unsupported": "Solicitud no compatible con el lector de la galería",
+    "gallery.daemon_unavailable": "Inicie FileES para abrir la galería",
+    "gallery.server_unknown": "Servidor de galería desconocido",
+    "gallery.profile_inactive": "Este perfil no tiene una activación de galería vigente",
+    "gallery.reader_unavailable": "No se puede confirmar ahora la disponibilidad del lector de la galería",
+    "gallery.reader_unsupported": "Lector de galería no compatible",
     "sync.conflict_review_unavailable": "No se pudieron leer los conflictos actuales de la copia de trabajo",
     "sync.conflict_review_busy": "FileES aún está usando esta copia de trabajo. Vuelve a abrir la revisión de conflictos en un momento.",
     "sync.conflict_review_local_recovery": "Debe terminar una operación local anterior antes de poder revisar los conflictos.",

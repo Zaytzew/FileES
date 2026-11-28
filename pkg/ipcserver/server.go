@@ -42,6 +42,7 @@ type Server struct {
 	repos                map[string]*RepoState // keyed by repo ID
 	activations          map[string]contract.ActivationStatus
 	galleryWatches       map[string]*galleryWatch
+	galleryExecPath      string
 	brokerServerNames    map[string]string
 	activation           ActivationService
 	realmAlias           RealmAliasService
@@ -372,6 +373,11 @@ func (s *Server) updateService() UpdateService {
 
 func (s *Server) capabilities() []string {
 	caps := append([]string(nil), contract.AllCapabilities...)
+	s.mu.RLock()
+	if s.galleryExecPath != "" {
+		caps = append(caps, contract.CapGalleryExec)
+	}
+	s.mu.RUnlock()
 	if _, ok := s.repositoryLifecycleService().(ArchiveCreator); ok {
 		caps = append(caps, contract.CapRepoCreateArchive)
 	}

@@ -3,6 +3,7 @@ package contracttests
 import (
 	"encoding/json"
 	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -74,6 +75,31 @@ func TestGalleryDiscoveryWire(t *testing.T) {
 		if got := query()[0]; got.Gallery != want || (len(got.Reader) != 0) != (want == "supported") {
 			t.Fatal(got, want)
 		}
+	}
+	// Only a local absolute path enables execution. Keep the discovery-only
+	// fixture for old clients and normalize OS-specific paths in this example.
+	executable := filepath.Join(t.TempDir(), "filees")
+	s.SetGalleryExecutable(executable)
+	v, err := client.GalleryContext(t.Context())
+	if err != nil || v.Exec != executable {
+		t.Fatal(v, err)
+	}
+	raw, err := os.ReadFile("testdata/gallery/context-exec.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var want contract.GalleryContextResult
+	if err = json.Unmarshal(raw, &want); err != nil {
+		t.Fatal(err)
+	}
+	want.Exec = executable
+	if !reflect.DeepEqual(*v, want) {
+		t.Fatalf("got %+v, want %+v", *v, want)
+	}
+	s.SetGalleryExecutable("relative")
+	v, err = client.GalleryContext(t.Context())
+	if err != nil || v.Exec != "" || v.Servers[0].ClientID != "" {
+		t.Fatalf("relative exec: %+v, %v", v, err)
 	}
 	s.RemoveServer("srv-1")
 	if got := query(); len(got) != 2 || got[0].ServerID != "srv-2" {

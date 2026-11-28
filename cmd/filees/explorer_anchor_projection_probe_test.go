@@ -266,7 +266,7 @@ func TestAnchorRecoveryRemoveNativePinsObjectAndExcludesWriters(t *testing.T) {
 // Real SVN creates and retains its own file-remove work item. Neither fixture
 // nor product inserts/deletes SQL rows. Only a disposable point is registered.
 func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
-	for _, scenario := range []string{"resume", "lost-ack", "resident", "resident-lost-ack", "partial", "dirty", "replacement", "busy", "restore-obstruction", "local", "local-lost-ack", "local-dirty", "local-edited-clean", "local-no-proof", "local-after-adopt-pause", "local-remote-removed", "local-remote-changed", "local-replacement", "local-no-proof-preserve", "local-remote-removed-preserve", "local-remote-removed-preserve-ordinary", "local-no-proof-preserve-reverted"} {
+	for _, scenario := range []string{"resume", "lost-ack", "resident", "resident-lost-ack", "partial", "dirty", "replacement", "busy", "restore-obstruction", "local", "local-lost-ack", "local-dirty", "local-edited-clean", "local-no-proof", "local-after-adopt-pause", "local-remote-removed", "local-remote-changed", "local-replacement", "local-no-proof-preserve", "local-remote-removed-preserve", "local-remote-removed-preserve-ordinary", "local-remote-removed-preserve-unlisted", "local-no-proof-preserve-reverted"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
 			defer cancel()
@@ -495,6 +495,11 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 			tree := anchorRemoteTree{Schema: "filees.anchor-tree/v1", Operation: r.OperationID, URL: authority, Root: root, Revision: 1,
 				Nodes: []anchorRemoteNode{{HistoryTreeNode: client.HistoryTreeNode{Path: rel, Kind: "file", Size: firstSize}, Identity: identity}}}
 			tree.Nodes = append(tree.Nodes, anchorRemoteNode{HistoryTreeNode: client.HistoryTreeNode{Path: second, Kind: "file", Size: 4}, Identity: secondIdentity})
+			unlisted := scenario == "local-remote-removed-preserve-unlisted"
+			if unlisted {
+				tree.Nodes = tree.Nodes[1:] // Manifest already reflects the remote removal.
+				tree.Revision = 2
+			}
 			for _, path := range []string{"mobile", "mobile/Camera"} {
 				id, _ := anchorRemoteIdentity(path, 1, 0)
 				tree.Nodes = append(tree.Nodes, anchorRemoteNode{HistoryTreeNode: client.HistoryTreeNode{Path: path, Kind: "dir"}, Identity: id})
@@ -644,13 +649,24 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 			}
 			_, err = service.RecoverWorkingCopy(ctx, point)
 			if strings.Contains(scenario, "-preserve") {
-				if err == nil || !commit.HasPendingWorkingCopyRecovery(point) || (countQueue() != "0/0") != ordinary || ordinary && recoveryPhase != "decision_required" {
+				blockedRemoval := ordinary || unlisted
+				if err == nil || !commit.HasPendingWorkingCopyRecovery(point) || (countQueue() != "0/0") != blockedRemoval || blockedRemoval && recoveryPhase != "decision_required" {
 					t.Fatal("recovery did not retain local file/decision", err, countQueue())
+				}
+				if unlisted {
+					var conflict *client.ProjectionConflictError
+					if !errors.As(err, &conflict) || len(conflict.Files) != 1 || conflict.Files[0] != (client.ProjectionConflict{Path: rel, Reason: client.ProjectionUnlistedLocal}) {
+						t.Fatal("missing decision for the native removal", err)
+					}
+					m.obstructedWork.Delete(r.OperationID) // No in-memory binding survives restart.
+					if _, err := service.RecoverWorkingCopy(ctx, point); !errors.As(err, &conflict) {
+						t.Fatal("failed to rebind pending removal", err)
+					}
 				}
 				a := anchorBatchAdapter{manager: m}
 				selection := contract.RepoAnchorPlanPayload{ServerID: "lab", RepoID: "repo", Path: ".", Action: "preserve"}
 				plan, err := a.Plan(ctx, selection)
-				if err != nil || plan.Files != 1 {
+				if err != nil || plan.Files != 1 || len(plan.PreservePaths) != 1 || plan.PreservePaths[0] != rel {
 					t.Fatal("preserve preview", plan, err)
 				}
 				if _, err := a.Execute(ctx, contract.RepoAnchorBatchPayload{RepoAnchorPlanPayload: selection, Fingerprint: strings.Repeat("0", 64)}); err == nil {
@@ -758,6 +774,14 @@ func TestAnchorSVNWorkQueueProjectionNative(t *testing.T) {
 					}
 					if raw, err := exec.CommandContext(ctx, cli, "cat", uri+"/moved.pdf").Output(); err != nil || !bytes.Equal(raw, firstData) {
 						t.Fatal("server file changed", err)
+					}
+				}
+				if unlisted {
+					if after, err := reader.Revision(ctx, authority); err != nil || after != head {
+						t.Fatal("preservation wrote to the server", after, err)
+					}
+					if _, err := os.Lstat(filepath.Join(point, rel)); !os.IsNotExist(err) {
+						t.Fatal("retired path reappeared in the working copy", err)
 					}
 				}
 				if countQueue() != "0/0" || fetches.Load() != 0 {

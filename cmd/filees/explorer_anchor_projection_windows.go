@@ -100,12 +100,12 @@ func (m *anchorManager) projectSVNWorkItemHeld(ctx context.Context, record local
 	if err != nil {
 		return err
 	}
-	m.ordinaryWork.Delete(record.OperationID)
+	m.obstructedWork.Delete(record.OperationID)
 	if request.Ordinary {
 		if err := rememberSVNProjection(record, root, tree, request); err != nil {
 			return err
 		}
-		m.ordinaryWork.Store(record.OperationID, ordinaryRecoveryWork{root, request.Path, request.FileID})
+		m.obstructedWork.Store(record.OperationID, projectionObstruction{Root: root, Path: request.Path, FileID: request.FileID})
 		return client.NewProjectionConflict(tree.Revision, []client.ProjectionConflict{{Path: request.Path, Reason: client.ProjectionOrdinary}})
 	}
 	state, err := inspectAnchorDeleteFileState(ctx, m.helper, record.LocalPath, request.Path)
@@ -135,6 +135,13 @@ func (m *anchorManager) projectSVNWorkItemHeld(ctx context.Context, record local
 		}
 	}
 	if selected == nil {
+		if local {
+			// The local marker carries no historical path. Only the live native
+			// request binds this object to the obstructed removal. Keep it
+			// in place until the owner confirms a separate, verified copy.
+			m.obstructedWork.Store(record.OperationID, projectionObstruction{Root: root, Path: request.Path, FileID: request.FileID, LocalPlaceholder: true})
+			return client.NewProjectionConflict(tree.Revision, []client.ProjectionConflict{{Path: request.Path, Reason: client.ProjectionUnlistedLocal}})
+		}
 		return errors.New("SVN projection path is absent from the bound manifest")
 	}
 	// This ACK only retains the exact resident object. Historical points may
@@ -239,7 +246,7 @@ func (m *anchorManager) completeSVNWorkItems(ctx context.Context, repo config.Re
 	}
 	defer closeAnchorReleaseGuards(guards)
 	// SVN has drained its queue. Any earlier ordinary obstruction is now stale.
-	m.ordinaryWork.Delete(record.OperationID)
+	m.obstructedWork.Delete(record.OperationID)
 	hints, err := loadAnchorRemoteTreeAt(record, root, anchorReprojectionPath(record.LocalPath))
 	if err != nil {
 		return err

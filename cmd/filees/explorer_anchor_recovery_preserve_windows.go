@@ -31,9 +31,10 @@ const recoveryPreserveLimit = 256
 
 func (anchorBatchAdapter) RecoveryPreservationSupported() {}
 
-type ordinaryRecoveryWork struct {
-	Root         anchorReleaseFileID
-	Path, FileID string
+type projectionObstruction struct {
+	Root             anchorReleaseFileID
+	Path, FileID     string
+	LocalPlaceholder bool
 }
 
 type anchorRecoveryFile struct {
@@ -46,8 +47,8 @@ func (f anchorRecoveryFile) matchesOrdinary(st cfapiAnswer) bool {
 	return st.OK && !st.Placeholder && !st.Directory && !st.Local && !st.Partial && st.Identity == "" && st.Size != nil && *st.Size == f.Node.Size && st.FileID == f.FileID && st.USN == f.USN && st.USN != "" && st.USN != "0"
 }
 
-// Bind preview to the live native obstruction and the bytes of the exact opened object.
-func (m *anchorManager) ordinaryRecoveryFile(ctx context.Context, r localrepo.Record, w ordinaryRecoveryWork) (anchorRecoveryFile, error) {
+// Bind the preview to the native file-remove and the current file generation.
+func (m *anchorManager) obstructingRecoveryFile(ctx context.Context, r localrepo.Record, w projectionObstruction) (anchorRecoveryFile, error) {
 	var f anchorRecoveryFile
 	path := filepath.Join(r.LocalPath, filepath.FromSlash(w.Path))
 	parents, err := guardAnchorReleaseDirectories(filepath.Dir(path), r.LocalPath)
@@ -55,6 +56,18 @@ func (m *anchorManager) ordinaryRecoveryFile(ctx context.Context, r localrepo.Re
 		return f, err
 	}
 	defer closeAnchorReleaseGuards(parents)
+	if w.LocalPlaceholder {
+		st, err := inspectAnchorDeleteFileState(ctx, m.helper, r.LocalPath, w.Path)
+		if err != nil {
+			return f, err
+		}
+		if !anchorProjectionLocalState(st) || st.FileID != w.FileID {
+			return f, ipcserver.ErrAnchorSelectionChanged
+		}
+		f.FileID, f.USN = st.FileID, st.USN
+		f.Node.Path, f.Node.Kind, f.Node.Size = w.Path, "file", *st.Size
+		return f, nil
+	}
 	src, info, err := openAnchorReleaseFile(path, false)
 	if err != nil {
 		return f, err
@@ -82,6 +95,7 @@ type anchorRecoverySelection struct {
 	Revision                               int64
 	Files                                  []anchorRecoveryFile
 	Pending                                *anchorRecoveryPreservation
+	Obstruction                            *projectionObstruction `json:",omitempty"`
 }
 type anchorRecoveryPreservation struct {
 	Schema, Operation, Fingerprint string
@@ -247,16 +261,16 @@ func (a anchorBatchAdapter) recoverySelection(ctx context.Context, p contract.Re
 		if err != nil || s.Pending != nil {
 			return err
 		}
-		if value, ok := m.ordinaryWork.Load(r.OperationID); ok {
-			work := value.(ordinaryRecoveryWork)
+		if value, ok := m.obstructedWork.Load(r.OperationID); ok {
+			work := value.(projectionObstruction)
 			if work.Root != root {
 				return ipcserver.ErrAnchorSelectionChanged
 			}
-			file, err := m.ordinaryRecoveryFile(ctx, r, work)
+			file, err := m.obstructingRecoveryFile(ctx, r, work)
 			if err != nil {
 				return err
 			}
-			s.Files = []anchorRecoveryFile{file}
+			s.Obstruction, s.Files = &work, []anchorRecoveryFile{file}
 			return ctx.Err()
 		}
 		tree, err := loadAnchorRemoteTree(r, root)
@@ -389,14 +403,16 @@ func (a anchorBatchAdapter) recoveryPreserveExecute(ctx context.Context, p contr
 			return ipcserver.ErrAnchorSelectionChanged
 		}
 		if pending == nil {
+			if s.Obstruction != nil {
+				work, ok := m.obstructedWork.Load(r.OperationID)
+				if !ok || work.(projectionObstruction) != *s.Obstruction {
+					return ipcserver.ErrAnchorSelectionChanged
+				}
+			}
 			pending = &anchorRecoveryPreservation{Schema: "filees.recovery-preserve/v1", Operation: r.OperationID, Root: root, Fingerprint: p.Fingerprint}
 			// Revalidate ALL selected objects before creating any intent/effect.
 			for _, f := range s.Files {
 				if f.SHA256 != "" {
-					w, ok := m.ordinaryWork.Load(r.OperationID)
-					if !ok || w.(ordinaryRecoveryWork) != (ordinaryRecoveryWork{root, f.Node.Path, f.FileID}) {
-						return ipcserver.ErrAnchorSelectionChanged
-					}
 					continue // prepareAnchorPreservation verifies ID, USN and the approved digest under a read guard.
 				}
 				st, err := inspectAnchorDeleteFileState(ctx, m.helper, r.LocalPath, f.Node.Path)
@@ -424,7 +440,7 @@ func (a anchorBatchAdapter) recoveryPreserveExecute(ctx context.Context, p contr
 				if err != nil {
 					return err
 				}
-				if moveObjectID(retained.Source) != f.FileID || retained.Size != f.Node.Size {
+				if moveObjectID(retained.Source) != f.FileID || retained.USN != f.USN || retained.Size != f.Node.Size {
 					return ipcserver.ErrAnchorSelectionChanged
 				}
 				pending.Records = append(pending.Records, retained)
@@ -481,7 +497,7 @@ func (a anchorBatchAdapter) recoveryPreserveExecute(ctx context.Context, p contr
 			if err := retireRecoveryPreservation(ctx, r, pending); err != nil {
 				return err
 			}
-			m.ordinaryWork.Delete(r.OperationID)
+			m.obstructedWork.Delete(r.OperationID)
 			return nil
 		})
 	}

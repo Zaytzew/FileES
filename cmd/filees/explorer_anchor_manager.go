@@ -143,10 +143,10 @@ type anchorManager struct {
 	shellQueue            anchorShellQueue
 	shellWaiters          atomic.Int32 // bounded FIFO admission; observers yield, user moves win
 
-	ordinaryWork sync.Map // attachment operation -> most recent obstructed native file-remove
-	mu           sync.Mutex
-	running      map[string]anchorConnection
-	damage       map[string]*contract.AnchorDamage
+	obstructedWork sync.Map // attachment operation -> most recent obstructed native file-remove
+	mu             sync.Mutex
+	running        map[string]anchorConnection
+	damage         map[string]*contract.AnchorDamage
 	// damagePublished: the repository state each anchor's damage source was
 	// last handed to; a recreated state gets it again.
 	damagePublished map[string]*ipcserver.RepoState

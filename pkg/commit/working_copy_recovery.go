@@ -152,7 +152,7 @@ func (s *Service) recoverWorkingCopy(ctx context.Context, wc string) (out string
 	if HasUnresolvedCommit(wc) || HasPendingLocalTransaction(wc) {
 		return "", ErrWorkingCopyRecoveryPending
 	}
-	if prior := readRetainedDecision(wc); prior != nil && prior.Retained[0].Reason != client.ProjectionOrdinary {
+	if prior := readRetainedDecision(wc); prior != nil && prior.Retained[0].Reason != client.ProjectionOrdinary && prior.Retained[0].Reason != client.ProjectionUnlistedLocal {
 		// Recheck under this writer, without another cleanup/update or a flash
 		// of fictitious "running" progress. New server files are never discarded.
 		if projection, ok := s.Cli.(client.LocalProjectionCompleter); ok {

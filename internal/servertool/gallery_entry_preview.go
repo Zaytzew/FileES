@@ -52,10 +52,21 @@ func runPreviewGallery(c serverconfig.Config, m *activation.Manager, op, client 
 	raw, e := io.ReadAll(io.LimitReader(f, 65537))
 	f.Close()
 	var paths struct {
-		Root string `json:"root"`
+		Root     string `json:"root"`
+		ViewRoot string `json:"view_root"`
 	}
 	if e != nil || len(raw) > 65536 || json.Unmarshal(raw, &paths) != nil {
 		return ExitConfig, errors.New("invalid Gallery configuration")
+	}
+	view, e := c.GalleryViewRoot()
+	if e != nil || paths.ViewRoot != view {
+		return ExitConfig, errors.New("Gallery reader and publisher view_root differ")
+	}
+	if e = checkGalleryStorage(paths.Root, view, c.Gallery.RealmID); e != nil {
+		return ExitConfig, e
+	}
+	if e = checkPreparedGalleryRealm(view, c.Gallery.RealmID); e != nil {
+		return ExitConfig, e
 	}
 	i, ok := stdin.(*os.File)
 	o, ok2 := stdout.(*os.File)

@@ -15,7 +15,19 @@ import (
 	"path/filepath"
 )
 
+var prepareGalleryView func() error // explicit OpenBSD preview only
+
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--prepare-gallery-view" {
+		if prepareGalleryView == nil {
+			die(fmt.Errorf("Gallery preparation requires an OpenBSD preview build"))
+		}
+		if err := prepareGalleryView(); err != nil {
+			die(err)
+		}
+		fmt.Println("Gallery directories ready; service not activated")
+		return
+	}
 	// Bootstrap scripts have already installed the accounts and binaries. This
 	// narrow mode requires no release/network configuration and only repairs cron.
 	if len(os.Args) == 4 && os.Args[1] == "--ensure-capacity-cron" {

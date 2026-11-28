@@ -34,11 +34,13 @@ type watermark struct {
 	Revision int64  `json:"source_rev"`
 }
 
+var canonicalDirectory = filepath.EvalSymlinks
+
 func trustedDir(path string) error {
 	if path == "/" || !filepath.IsAbs(path) || filepath.Clean(path) != path {
 		return errors.New("gallery root must be canonical and absolute")
 	}
-	real, e := filepath.EvalSymlinks(path)
+	real, e := canonicalDirectory(path)
 	if e != nil {
 		return e
 	}

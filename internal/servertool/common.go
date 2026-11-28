@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 
@@ -74,6 +75,7 @@ type toolAccess struct {
 	svnAdminBinary        string
 	svnLookBinary         string
 	gallerySVNMuccBinary  string
+	galleryViewRoot       string
 	rotationArchiveRoot   string
 	// needDemoCapacity lets a demo onboarding statfs the repositories volume.
 	// It unveils the root read-only and only on a server with a demo section.
@@ -125,6 +127,7 @@ func openFiles(configPath string, access toolAccess) (*onboarding.Files, serverc
 		if access.name == "filees-operation/recover" && config.Gallery != nil && config.Gallery.Enabled && config.Activation.GalleryReaderRealm != "" && config.Activation.GalleryReaderRealm == config.Gallery.RealmID && previewGalleryRecovery != nil {
 			access.needRepoInspection = true // rebuild reads one pinned service revision with svnlook
 			access.gallerySVNMuccBinary = config.Repositories.EffectiveSVNMuccBinary()
+			access.galleryViewRoot = externalGalleryDirectory(config)
 		}
 		access.repositoryRoot = config.Repositories.Root
 		access.repositoryAuthz = config.Repositories.DataAuthzFile
@@ -268,6 +271,12 @@ func repositoryProfile(root string, access toolAccess, activationConfig activati
 		paths = append(paths, obsandbox.Path{Label: "repository-authz", Name: access.repositoryAuthz, Perms: "rwc"})
 		if access.needRepoInspection && access.svnLookBinary != "" {
 			if access.gallerySVNMuccBinary != "" {
+				if deletionArchiveNeedsOwnUnveil(repositoryResultsRoot, access.galleryViewRoot) {
+					paths = append(paths, obsandbox.Path{Label: "gallery-view", Name: access.galleryViewRoot, Perms: "rwc"})
+				}
+				if galleryCanonicalPathTool != "" {
+					paths = append(paths, obsandbox.Path{Label: "gallery-canonical-path", Name: galleryCanonicalPathTool, Perms: "rx"})
+				}
 				paths = append(paths, obsandbox.Path{Label: "gallery-declaration-writer", Name: access.gallerySVNMuccBinary, Perms: "rx"})
 			}
 			paths = append(paths, obsandbox.Path{Label: "svnlook", Name: access.svnLookBinary, Perms: "rx"})
@@ -319,6 +328,25 @@ func repositoryProfile(root string, access toolAccess, activationConfig activati
 		)
 	}
 	return obsandbox.Profile{Name: access.name, Promises: access.promises(), Paths: paths}
+}
+
+// Only grant a verified, existing external directory. Missing or malformed
+// Gallery configuration is reported by the Gallery handler, not by every
+// unrelated repository-control request during its bootstrap.
+func externalGalleryDirectory(c serverconfig.Config) string {
+	dir, err := c.GalleryViewRoot()
+	if err != nil || !deletionArchiveNeedsOwnUnveil(c.Repositories.ResultsRoot, dir) {
+		return ""
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil || real != dir {
+		return ""
+	}
+	st, err := os.Stat(dir)
+	if err != nil || !st.IsDir() || st.Mode().Perm()&0022 != 0 {
+		return ""
+	}
+	return dir
 }
 
 func deletionArchiveNeedsOwnUnveil(resultsRoot, archiveRoot string) bool {

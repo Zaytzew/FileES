@@ -28,6 +28,47 @@ func TestGalleryRecoveryInServer(t *testing.T) {
 	if path := os.Getenv(child); path != "" {
 		os.Exit(RunOperation([]string{"-config", path, "recover"}, os.Stdout, os.Stderr))
 	}
+	for _, external := range []bool{false, true} {
+		t.Run(fmt.Sprintf("external=%t", external), func(t *testing.T) { testGalleryRecoveryLayout(t, child, external) })
+	}
+}
+
+func TestGalleryWorkerRequiresSinglePreparedRealm(t *testing.T) {
+	parent := t.TempDir()
+	c := serverconfig.Config{Gallery: &serverconfig.GalleryFile{ViewRoot: filepath.Join(parent, "gallery-view")}}
+	c.Repositories.ResultsRoot = filepath.Join(parent, "private")
+	if externalGalleryDirectory(c) != "" {
+		t.Fatal("granted a missing external directory")
+	}
+	if err := os.Symlink(parent, c.Gallery.ViewRoot); err != nil {
+		t.Fatal(err)
+	}
+	if externalGalleryDirectory(c) != "" {
+		t.Fatal("granted an alias")
+	}
+	root := t.TempDir()
+	a, b := uuid.NewString(), uuid.NewString()
+	if err := checkPreparedGalleryRealm(root, a); err == nil {
+		t.Fatal("adopted empty root")
+	}
+	if err := os.Mkdir(filepath.Join(root, a), 0750); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPreparedGalleryRealm(root, a); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPreparedGalleryRealm(root, b); err == nil {
+		t.Fatal("adopted different realm")
+	}
+	if err := os.Mkdir(filepath.Join(root, b), 0750); err != nil {
+		t.Fatal(err)
+	}
+	if err := checkPreparedGalleryRealm(root, a); err == nil {
+		t.Fatal("shared group spans realms")
+	}
+}
+
+func testGalleryRecoveryLayout(t *testing.T, child string, external bool) {
 	f := newS3WorkerFixture(t, "gallery-restart@example.test")
 	c, e := serverconfig.LoadFor(f.configPath, serverconfig.SecretActivation)
 	if e != nil {
@@ -41,7 +82,10 @@ func TestGalleryRecoveryInServer(t *testing.T) {
 	base := filepath.Dir(f.configPath)
 	results := filepath.Join(base, "repo-results")
 	pub := filepath.Join(results, "gallery-view", owner.RealmID)
-	for _, dir := range []string{pub, filepath.Join(base, "repos"), filepath.Join(c.Activation.Root, "gallery-publication")} {
+	if external {
+		pub = filepath.Join(base, "published", "gallery-view", owner.RealmID)
+	}
+	for _, dir := range []string{results, pub, filepath.Join(base, "repos"), filepath.Join(c.Activation.Root, "gallery-publication")} {
 		if e = os.MkdirAll(dir, 0700); e != nil {
 			t.Fatal(e)
 		}
@@ -55,6 +99,9 @@ func TestGalleryRecoveryInServer(t *testing.T) {
 		t.Fatal(e)
 	}
 	cfg["gallery"] = map[string]any{"enabled": true, "realm_id": owner.RealmID, "max_cut": "1m"}
+	if external {
+		cfg["gallery"].(map[string]any)["view_root"] = filepath.Dir(pub)
+	}
 	r := cfg["repositories"].(map[string]any)
 	r["root"] = filepath.Join(base, "repos")
 	r["results_root"] = results

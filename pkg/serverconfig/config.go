@@ -29,12 +29,37 @@ const Schema = "filees.server-toolchain/v2"
 
 // GalleryFile admits one operator-selected realm in a preview build only.
 type GalleryFile struct {
-	Enabled bool   `json:"enabled"`
-	RealmID string `json:"realm_id"`
-	MaxCut  string `json:"max_cut"`
+	ViewRoot string `json:"view_root,omitempty"`
+	Enabled  bool   `json:"enabled"`
+	RealmID  string `json:"realm_id"`
+	MaxCut   string `json:"max_cut"`
 }
 
 var galleryReaderBuilt bool // set only alongside the preview SSH entry point
+
+// GalleryViewRoot selects only a dedicated directory. A misplaced option
+// must not turn a private service directory into a reader-visible one.
+func (c Config) GalleryViewRoot() (string, error) {
+	if c.Gallery == nil {
+		return "", fmt.Errorf("Gallery is not configured")
+	}
+	root := c.Gallery.ViewRoot
+	if root == "" {
+		root = filepath.Join(c.Repositories.ResultsRoot, "gallery-view")
+	}
+	if !filepath.IsAbs(root) || filepath.Clean(root) != root || filepath.Base(root) != "gallery-view" {
+		return "", fmt.Errorf("Gallery view_root must be an absolute dedicated gallery-view directory")
+	}
+	if r := c.Repositories.ResultsRoot; r != "" && (root == r || strings.HasPrefix(r, root+string(filepath.Separator)) || (strings.HasPrefix(root, r+string(filepath.Separator)) && root != filepath.Join(r, "gallery-view"))) {
+		return "", fmt.Errorf("Gallery view_root overlaps private results")
+	}
+	for _, private := range []string{c.Activation.Root, c.Activation.ServiceRepository, c.Activation.ServiceWorkingCopy, c.Repositories.Root} {
+		if private != "" && (root == private || strings.HasPrefix(root, private+string(filepath.Separator)) || strings.HasPrefix(private, root+string(filepath.Separator))) {
+			return "", fmt.Errorf("Gallery view_root overlaps a private directory")
+		}
+	}
+	return root, nil
+}
 
 type File struct {
 	Schema               string               `json:"schema"`

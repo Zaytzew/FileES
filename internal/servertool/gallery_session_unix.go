@@ -31,11 +31,32 @@ type galleryReaderBinding struct {
 
 // RunClientGallerySessionChild is an internal process mode, not an SSH
 // command. Neither an executable nor a config path is accepted from argv.
+var prepareGalleryChild func(config, realm string) error
+
 func RunClientGallerySessionChild(args []string, stderr io.Writer) int {
 	if previewGalleryEntry == nil {
 		return ExitUnavailable
 	}
-	err := execGalleryReader("/usr/local/libexec/filees/galeria", "/etc/filees/galeria.json", args)
+	config := "/etc/filees/galeria.json"
+	if prepareGalleryChild != nil {
+		if len(args) != 3 || !galleryUUID(args[0]) || !galleryUUID(args[1]) {
+			return ExitUsage
+		}
+		// Resolve the operator's fixed entry before dropping the state UID.
+		// The target may be in a dedicated readable configuration directory;
+		// no reader traversal into private /etc/filees is necessary.
+		resolved, err := filepath.EvalSymlinks(config)
+		if err != nil {
+			report(stderr, "Gallery configuration path", err)
+			return ExitUnavailable
+		}
+		config = resolved
+		if err := prepareGalleryChild(config, args[1]); err != nil {
+			report(stderr, "Gallery reader permissions", err)
+			return ExitUnavailable
+		}
+	}
+	err := execGalleryReader("/usr/local/libexec/filees/galeria", config, args)
 	report(stderr, "filees-client-entry Gallery child", err)
 	return ExitUnavailable
 }

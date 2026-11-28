@@ -46,6 +46,7 @@ type clientSessionSupervisor func(serverconfig.Config, string, *activation.Manag
 
 // Deliberately nil in an ordinary distribution until native acceptance.
 var previewGalleryEntry func(serverconfig.Config, *activation.Manager, string, string, io.Reader, io.Writer, io.Writer) (int, error)
+var galleryCanonicalPathTool string
 
 func runClientEntry(configPath string, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv func(string) string, superviseSVN, superviseWhale clientSessionSupervisor) int {
 	originalCommand := getenv("SSH_ORIGINAL_COMMAND")
@@ -137,6 +138,12 @@ func runClientEntry(configPath string, args []string, stdin io.Reader, stdout, s
 		if svnlook := r.EffectiveSVNLookBinary(); svnlook != "" {
 			if previewGalleryTicket != nil && config.Gallery != nil && config.Gallery.Enabled && config.Activation.GalleryReaderRealm == config.Gallery.RealmID {
 				profile.Paths = append(profile.Paths, obsandbox.Path{Label: "gallery-declaration-writer", Name: r.EffectiveSVNMuccBinary(), Perms: "rx"})
+				if root := externalGalleryDirectory(config); root != "" {
+					profile.Paths = append(profile.Paths, obsandbox.Path{Label: "gallery-view", Name: root, Perms: "rwc"})
+				}
+				if galleryCanonicalPathTool != "" {
+					profile.Paths = append(profile.Paths, obsandbox.Path{Label: "gallery-canonical-path", Name: galleryCanonicalPathTool, Perms: "rx"})
+				}
 			}
 			profile.Paths = append(profile.Paths, obsandbox.Path{Label: "svnlook", Name: svnlook, Perms: "rx"})
 		}

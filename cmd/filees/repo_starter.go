@@ -322,6 +322,7 @@ func recoverReadWriteWorkingCopy(ctx context.Context, svn client.Client, wc stri
 		}
 		return false
 	}
+	service.ReconcileOfflineFiles(ctx, wc, status)
 	for _, record := range received {
 		record(out)
 	}
@@ -510,6 +511,7 @@ func startReadWrite(ctx context.Context, runtimeRepo repoRuntime, svn client.Cli
 	// it only after confirmed publication. Recovery must not checkpoint later
 	// edits or unrelated files, nor replay queued events already acknowledged.
 	service.CapturePublication = scanner.CapturePublication
+	service.RedetectFileModification = scanner.RedetectFileModification
 	service.AcknowledgePublication = scanner.AcknowledgePublication
 	service.EventAcknowledged = scanner.EventAcknowledged
 	service.FenceFileRelease = scanner.WithCleanFileMutation
@@ -529,21 +531,23 @@ func startReadWrite(ctx context.Context, runtimeRepo repoRuntime, svn client.Cli
 	if !commit.HasPendingLocalMutation(wc) && !scanner.ChangeStormPaused() {
 		migrationDeferred = applyEditingPolicyMigration(ctx, repo, svn, wc, stateDir, clientUUID, manager != nil, sink, logger)
 	}
-	// A deferred migration is retried after each confirmed publication rather
-	// than only at the next start: the change that blocked it has just gone
-	// out (owner's production, 2026-09-25).
+	// The dirty file can become clean through a publication or through local
+	// reconciliation against the server, which produces no commit receipt.
 	var migrationWake chan struct{}
 	if migrationDeferred {
 		migrationWake = make(chan struct{}, 1)
+		service.OnLocalChangesReconciled = func() {
+			select {
+			case migrationWake <- struct{}{}:
+			default:
+			}
+		}
 		previous := service.OnBatchPublished
 		service.OnBatchPublished = func() {
 			if previous != nil {
 				previous()
 			}
-			select {
-			case migrationWake <- struct{}{}:
-			default:
-			}
+			service.OnLocalChangesReconciled()
 		}
 	}
 	if recovered {
@@ -1030,8 +1034,8 @@ func applyEditingPolicyMigration(ctx context.Context, repo config.Repo, svn clie
 	return false
 }
 
-// retryEditingPolicyMigration runs a deferred migration again each time a
-// publication is confirmed. The WC guard must surround host/repo acquisition,
+// retryEditingPolicyMigration runs again after publication or reconciliation.
+// The WC guard must surround host/repo acquisition,
 // exactly as publication does: taking repo first can deadlock with the next
 // batch already holding WC. Each attempt releases all guards before waiting
 // for another confirmed publication, and cancellation preserves deferred work.

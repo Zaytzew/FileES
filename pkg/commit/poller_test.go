@@ -252,7 +252,7 @@ func TestReconcileUpdateConflictsPreservesLocalCopy(t *testing.T) {
 	if len(cli.resolved) != 1 || cli.resolved[0] != rel || cli.accept != "theirs-full" {
 		t.Fatalf("Resolve = paths %v accept %q", cli.resolved, cli.accept)
 	}
-	matches, err := filepath.Glob(filepath.Join(wc, kolizjeDir, "*_lokalne", "docs", "report.txt"))
+	matches, err := filepath.Glob(filepath.Join(wc, kolizjeDir, "*_lokalne", "docs", "report (* UTC).txt"))
 	if err != nil || len(matches) != 1 {
 		t.Fatalf("saved copies = %v, err = %v", matches, err)
 	}

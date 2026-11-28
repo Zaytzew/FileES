@@ -54,7 +54,7 @@ func TestReconcileUsesMetadataNotMineSuffix(t *testing.T) {
 			if len(cli.resolved) != 1 {
 				t.Fatal("not resolved")
 			}
-			paths, _ := filepath.Glob(filepath.Join(wc, kolizjeDir, "*_lokalne", "file"))
+			paths, _ := filepath.Glob(filepath.Join(wc, kolizjeDir, "*_lokalne", "file (* UTC)"))
 			if len(paths) != 1 {
 				t.Fatal("missing backup", paths)
 			}

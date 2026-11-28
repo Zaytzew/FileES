@@ -168,6 +168,20 @@ func (s *Scanner) EventAcknowledged(ev Event) bool {
 	return false
 }
 
+// RedetectFileModification is called before scanning starts, after SVN and a
+// fresh hash confirmed an edit invisible to the timestamp/size fast path.
+// Only the in-memory comparison is invalidated; the normal scan, ignore rules,
+// storm detection and publication remain authoritative.
+func (s *Scanner) RedetectFileModification(rel string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if m, ok := s.cur[rel]; ok && !m.IsDir {
+		m.Size = -1
+		m.MD5 = ""
+		s.cur[rel] = m
+	}
+}
+
 func publicationPath(p string) bool {
 	if p == "" || p == "." || p == ".." || strings.HasPrefix(p, "../") || strings.ContainsAny(p, "\\:\x00\r\n") || filepath.IsAbs(p) || filepath.ToSlash(filepath.Clean(p)) != p {
 		return false

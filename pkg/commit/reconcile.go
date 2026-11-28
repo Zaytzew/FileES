@@ -115,12 +115,14 @@ func (s *Service) reconcile(ctx context.Context, wc string, conflicted []string)
 			continue
 		}
 
-		if _, err := os.Stat(src); err != nil {
+		sourceInfo, err := os.Stat(src)
+		if err != nil || !sourceInfo.Mode().IsRegular() {
 			// Can't find local copy — leave conflict unresolved so the user can act.
 			s.Logger.Warnf("reconcile: cannot find local copy for %s — leaving conflict unresolved", rel)
 			continue
 		}
-		if err := saveConflictCopy(src, rel, kolizjeBase, ts); err != nil {
+		savedRel := datedConflictName(rel, sourceInfo.ModTime())
+		if err := saveConflictCopyAs(src, rel, savedRel, kolizjeBase, ts); err != nil {
 			// Save failed — do NOT resolve; preserve local copy by leaving the conflict in WC.
 			s.Logger.Warnf("reconcile: save %s failed (%v) — leaving conflict unresolved", rel, err)
 			continue
@@ -134,10 +136,10 @@ func (s *Service) reconcile(ctx context.Context, wc string, conflicted []string)
 			s.Logger.Warnf("reconcile: svn resolve %s: %v\n%s", rel, err, out)
 			continue
 		}
-		if sameFileContents(filepath.Join(kolizjeBase, filepath.FromSlash(rel)), absFile) {
+		if sameFileContents(filepath.Join(kolizjeBase, filepath.FromSlash(savedRel)), absFile) {
 			// The server holds exactly these bytes: nothing of the local
 			// version is lost, so no copy is kept and nobody is told to look.
-			removeConflictCopy(kolizjeBase, rel)
+			removeConflictCopy(kolizjeBase, savedRel)
 			identical++
 			s.Logger.Infof("reconcile: %s — identical on both sides, resolved", rel)
 			continue
@@ -227,12 +229,27 @@ func (s *Service) revertAddedOverAdded(ctx context.Context, wc, rel string) bool
 }
 
 func sameFileContents(a, b string) bool {
-	left, err := os.ReadFile(a)
+	left, err := os.Open(a)
 	if err != nil {
 		return false
 	}
-	right, err := os.ReadFile(b)
-	return err == nil && bytes.Equal(left, right)
+	defer left.Close()
+	right, err := os.Open(b)
+	if err != nil {
+		return false
+	}
+	defer right.Close()
+	var x, y [32 * 1024]byte
+	for {
+		n, ex := io.ReadFull(left, x[:])
+		m, ey := io.ReadFull(right, y[:])
+		if n != m || ex != ey || !bytes.Equal(x[:n], y[:m]) {
+			return false
+		}
+		if ex != nil {
+			return ex == io.EOF || ex == io.ErrUnexpectedEOF
+		}
+	}
 }
 
 // removeConflictCopy drops a copy that turned out identical to the server's,
@@ -251,7 +268,11 @@ func removeConflictCopy(kolizjeBase, rel string) {
 
 // saveConflictCopy copies src to <kolizjeBase>/<rel> and writes a .meta file alongside.
 func saveConflictCopy(src, rel, kolizjeBase, ts string) error {
-	dst := filepath.Join(kolizjeBase, filepath.FromSlash(rel))
+	return saveConflictCopyAs(src, rel, rel, kolizjeBase, ts)
+}
+
+func saveConflictCopyAs(src, rel, savedRel, kolizjeBase, ts string) error {
+	dst := filepath.Join(kolizjeBase, filepath.FromSlash(savedRel))
 	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 		return err
 	}
@@ -279,7 +300,7 @@ func saveConflictCopy(src, rel, kolizjeBase, ts string) error {
 	}
 
 	// relative path of saved file inside !kolizje tree (for the meta record)
-	savedRel := filepath.ToSlash(rel)
+	savedRel = filepath.ToSlash(savedRel)
 
 	meta := conflictMeta{
 		OrigRel:   rel,

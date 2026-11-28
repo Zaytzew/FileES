@@ -60,6 +60,9 @@ func (s *Service) cleanObservedPaths(ctx context.Context, wc string, paths []str
 
 // A proven no-op must not erase a preceding receipt or claim a new commit.
 func (s *Service) recordReconciled(rel string, op watcher.OpType) {
+	if s.OnLocalChangesReconciled != nil {
+		s.OnLocalChangesReconciled()
+	}
 	if source, ok := s.Activity.(interface{ List() []activity.Entry }); ok {
 		for _, entry := range source.List() {
 			if entry.RepoID == s.repoID && entry.Path == rel && (entry.Stage == activity.Received || entry.Stage == activity.Published || entry.Stage == activity.Reconciled) {

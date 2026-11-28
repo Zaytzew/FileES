@@ -78,12 +78,17 @@ func TestCleanPendingRequiresPositiveUnchangedFileEvidence(t *testing.T) {
 			}
 			recorder := &activityRecorder{}
 			s := &Service{Cli: cli, wc: wc, repoID: "repo", Activity: recorder, staging: make(map[string]*stageItem), cachePath: filepath.Join(wc, "cache.json")}
+			wakes := 0
+			s.OnLocalChangesReconciled = func() { wakes++ }
 			s.acceptEvent(watcher.Event{Rel: "file.txt", Path: path, Type: watcher.EntryFile, Op: tc.op})
 			s.wcOpMu.Lock()
 			s.reconcileCleanPending(t.Context(), wc)
 			s.wcOpMu.Unlock()
 			if got := s.stagingLen() != 0; got != tc.keep {
 				t.Fatalf("pending=%v want %v", got, tc.keep)
+			}
+			if (wakes == 1) == tc.keep {
+				t.Fatalf("migration wakes=%d keep=%v", wakes, tc.keep)
 			}
 			if !tc.keep {
 				if len(recorder.entries) == 0 || recorder.entries[len(recorder.entries)-1].Stage != activity.Reconciled {

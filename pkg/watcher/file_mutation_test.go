@@ -44,6 +44,35 @@ func TestCleanFileMutationFencesOnlySelectedPriorEvents(t *testing.T) {
 	}
 }
 
+func TestRedetectOfflineEditWithSameSizeAndTime(t *testing.T) {
+	wc := t.TempDir()
+	s := publicationScanner(t, wc)
+	publicationScan(t, s)
+	p := filepath.Join(wc, "file")
+	if err := os.WriteFile(p, []byte("base"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	publicationScan(t, s)
+	info, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte("edit"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(p, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	s.RedetectFileModification("file")
+	events := publicationScan(t, s)
+	if len(events) != 1 || events[0].Op != Modified || events[0].Rel != "file" {
+		t.Fatal(events)
+	}
+	if again := publicationScan(t, s); len(again) != 0 {
+		t.Fatal(again)
+	}
+}
+
 func TestFileMutationAlsoFencesBackgroundHashing(t *testing.T) {
 	s := publicationScanner(t, t.TempDir())
 	s.backlog = []backlogItem{{Rel: "missing", Size: 10, Mtime: 1}}

@@ -111,7 +111,7 @@ func TestAddAddConflictWithDifferentFileKeepsTheLocalCopy(t *testing.T) {
 	if got, _ := os.ReadFile(filepath.Join(cli.wc, "plan.dwg")); string(got) != "server" {
 		t.Fatalf("working file = %q, want the server version", got)
 	}
-	copies, _ := filepath.Glob(filepath.Join(cli.wc, kolizjeDir, "*_lokalne", "plan.dwg"))
+	copies, _ := filepath.Glob(filepath.Join(cli.wc, kolizjeDir, "*_lokalne", "plan (* UTC).dwg"))
 	if len(copies) != 1 {
 		t.Fatalf("local copy not kept: %v", copies)
 	}

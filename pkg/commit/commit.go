@@ -175,16 +175,18 @@ type Service struct {
 	// may replay it. It is not a durable watcher checkpoint. Production wiring
 	// uses the checked Capture/Acknowledge callbacks below: only observations
 	// selected before mutation are persisted, never unrelated or later edits.
-	OnBatchPublished       func()
-	CapturePublication     func([]string) (*watcher.PublicationSnapshot, error)
-	AcknowledgePublication func(*watcher.PublicationSnapshot) error
-	EventAcknowledged      func(watcher.Event) bool
-	FenceFileRelease       func(context.Context, string, func() error) error
-	FenceRecoveryPreserve  func(context.Context, []string, func() error) error
-	FenceTreeMove          func(context.Context, string, string, func(*watcher.TreeMoveSnapshot) error) error
-	RecoverTreeMove        func(context.Context, *watcher.TreeMoveSnapshot, func() error) error
-	FenceFileDelete        func(context.Context, string, func(*watcher.FileDeleteSnapshot) error) error
-	RecoverFileDelete      func(context.Context, *watcher.FileDeleteSnapshot, func() error) error
+	RedetectFileModification func(string)
+	OnLocalChangesReconciled func() // Local no-op queue retired, no server commit implied.
+	OnBatchPublished         func()
+	CapturePublication       func([]string) (*watcher.PublicationSnapshot, error)
+	AcknowledgePublication   func(*watcher.PublicationSnapshot) error
+	EventAcknowledged        func(watcher.Event) bool
+	FenceFileRelease         func(context.Context, string, func() error) error
+	FenceRecoveryPreserve    func(context.Context, []string, func() error) error
+	FenceTreeMove            func(context.Context, string, string, func(*watcher.TreeMoveSnapshot) error) error
+	RecoverTreeMove          func(context.Context, *watcher.TreeMoveSnapshot, func() error) error
+	FenceFileDelete          func(context.Context, string, func(*watcher.FileDeleteSnapshot) error) error
+	RecoverFileDelete        func(context.Context, *watcher.FileDeleteSnapshot, func() error) error
 	// Emit, if non-nil, is called to publish IPC events (commit.completed, sync.completed, etc.).
 	// The closure supplied by main.go wraps ipcserver.Server.Emit with the repo ID.
 	Emit func(evType string, payload any)

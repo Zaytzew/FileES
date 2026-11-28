@@ -217,6 +217,127 @@ type nativeStormEmitter struct {
 	calls   atomic.Uint64
 }
 
+// Opt-in separate process. Real native hide/show and real browser receipts;
+// only fixture snapshots, no daemon, installed profile, tray or repositories.
+func TestDashboardVisibilityNative(t *testing.T) {
+	profile := os.Getenv("FILEES_TEST_DASHBOARD_PROFILE")
+	if profile == "" {
+		t.Skip("standalone opt-in only")
+	}
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	if hr := w32.CoInitializeEx(w32.COINIT_APARTMENTTHREADED); hr != 0 && hr != 1 {
+		t.Fatalf("COM: %x", hr)
+	}
+	defer w32.CoUninitialize()
+	s := newGUIService(nil)
+	host := application.New(application.Options{Name: "FileES synthetic cadence", Windows: application.WindowsOptions{DisableQuitOnLastWindowClosed: true, WebviewUserDataPath: profile}, Assets: application.AssetOptions{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, `<!doctype html><script type="module">import {Events} from "/wails/runtime.js";Events.On("filees:snapshot",e=>Events.Emit("lab:receipt",JSON.stringify([e.data.revision,"clock_base" in e.data]))); await Events.Emit("lab:ready")</script>`)
+	})}})
+	ready := make(chan struct{}, 1)
+	receipt := make(chan string, 32)
+	host.Event.On("lab:ready", func(*application.CustomEvent) { ready <- struct{}{} })
+	host.Event.On("lab:receipt", func(e *application.CustomEvent) { receipt <- fmt.Sprint(e.Data) })
+	w := host.Window.NewWithOptions(application.WebviewWindowOptions{Name: "cadence", Title: "FileES isolated fixture", URL: "/", Hidden: true, Width: 64, Height: 64, InitialPosition: application.WindowXY, X: -20000, Y: -20000, Windows: application.WindowsWindow{HiddenOnTaskbar: true}})
+	e := &nativeStormEmitter{manager: &dashboardEmitter{global: host.Event, dispatch: w.DispatchWailsEvent}}
+	s.attachEmitter(e)
+	s.trackDashboard(host, w)
+	result := make(chan error, 1)
+	go func() {
+		defer host.Quit()
+		result <- func() error {
+			select {
+			case <-ready:
+			case <-time.After(12 * time.Second):
+				return fmt.Errorf("no fixture page")
+			}
+			awaitHidden := func(want bool) error {
+				until := time.Now().Add(4 * time.Second)
+				for time.Now().Before(until) {
+					s.presentationMu.Lock()
+					hidden := s.cadence.hidden
+					s.presentationMu.Unlock()
+					if hidden == want {
+						return nil
+					}
+					time.Sleep(10 * time.Millisecond)
+				}
+				return fmt.Errorf("missing native visibility: want hidden=%t visible=%t minimized=%t", want, w.IsVisible(), w.IsMinimised())
+			}
+			send := func(r uint64, stale bool) {
+				s.mu.Lock()
+				s.snapshot.Revision = r
+				s.snapshot.Connected = true
+				s.snapshot.Stale = stale
+				s.mu.Unlock()
+				s.emitSnapshot()
+			}
+			ack := func(r uint64) error {
+				select {
+				case got := <-receipt:
+					if got != fmt.Sprintf("[%d,false]", r) {
+						return fmt.Errorf("expected full %d got %s", r, got)
+					}
+					s.AcknowledgeClockView(r)
+					return nil
+				case <-time.After(3 * time.Second):
+					return fmt.Errorf("no receipt %d", r)
+				}
+			}
+			if err := awaitHidden(true); err != nil {
+				return err
+			}
+			for i := uint64(1); i <= 2002; i++ {
+				send(i, i%2 != 0)
+			}
+			if n := e.calls.Load(); n != 0 {
+				return fmt.Errorf("hidden views dispatched: %d", n)
+			}
+			w.Show()
+			if err := awaitHidden(false); err != nil {
+				return err
+			}
+			if err := ack(2002); err != nil {
+				return err
+			}
+			send(2003, false)
+			if err := ack(2003); err != nil {
+				return err
+			}
+			send(2004, false)
+			send(2005, true)
+			if err := ack(2005); err != nil {
+				return err
+			}
+			w.Minimise()
+			if err := awaitHidden(true); err != nil {
+				return err
+			}
+			send(2006, false)
+			send(2007, true)
+			if n := e.calls.Load(); n != 3 {
+				return fmt.Errorf("unexpected deliveries before restore: %d", n)
+			}
+			w.UnMinimise()
+			if err := awaitHidden(false); err != nil {
+				return err
+			}
+			if err := ack(2007); err != nil {
+				return err
+			}
+			w.Hide()
+			return awaitHidden(true)
+		}()
+	}()
+	if err := host.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-result; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func (e *nativeStormEmitter) Emit(name string, data ...any) bool {
 	if name == snapshotEvent {
 		e.calls.Add(1)

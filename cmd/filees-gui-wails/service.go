@@ -39,6 +39,7 @@ type GUIService struct {
 	presentationMu       sync.Mutex
 	presentationPending  bool
 	presentationRevision uint64
+	cadence              dashboardCadence // presentationMu; never a daemon or action receipt
 	clockEnabled         bool
 	clockBase, clockSent *clockProof     // guarded by presentationMu; only exact receipts establish a baseline
 	deliveryMeter        *deliveryCounts // guarded by presentationMu; nil during ordinary use

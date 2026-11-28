@@ -11,7 +11,80 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 )
+
+// Hidden dashboards need no pushes. While visible, only proven clock deltas
+// may wait. Always resume from the current snapshot, not a saved payload.
+type dashboardCadence struct {
+	interval                     time.Duration
+	hidden, deferred, fullOnShow bool
+	last                         time.Time
+	timer                        *time.Timer
+}
+
+func (c *dashboardCadence) stop() {
+	if c.timer != nil {
+		c.timer.Stop()
+		c.timer = nil
+	}
+}
+
+func (s *GUIService) trackDashboard(host *application.App, w *application.WebviewWindow) {
+	s.presentationMu.Lock()
+	s.cadence.interval = 5 * time.Second
+	s.cadence.hidden = true // until the first native visibility observation
+	s.presentationMu.Unlock()
+	// Re-read actual native state on the UI thread: delayed show/hide events
+	// are hints, never authoritative and never queried per daemon update.
+	update := func() { application.InvokeAsync(func() { s.dashboardHidden(!w.IsVisible() || w.IsMinimised()) }) }
+	for _, id := range []events.WindowEventType{events.Common.WindowRuntimeReady, events.Common.WindowShow, events.Common.WindowHide, events.Common.WindowMinimise, events.Common.WindowRestore, events.Common.WindowUnMinimise} {
+		w.OnWindowEvent(id, func(*application.WindowEvent) { update() })
+	}
+	// WebKitGTK does not map every window-manager transition to a common event.
+	host.Event.On("filees:dashboard-visibility", func(*application.CustomEvent) { update() })
+}
+
+func (s *GUIService) dashboardHidden(hidden bool) {
+	s.presentationMu.Lock()
+	defer s.presentationMu.Unlock()
+	c := &s.cadence
+	if c.hidden == hidden {
+		return
+	}
+	c.hidden = hidden
+	if hidden {
+		c.stop()
+		return
+	}
+	if c.deferred || (s.presentationPending && s.Snapshot().Revision > s.presentationRevision) {
+		c.fullOnShow = true
+		s.emitSnapshotLocked()
+	}
+}
+
+func (s *GUIService) deferClockLocked() bool {
+	c := &s.cadence
+	wait := time.Until(c.last.Add(c.interval))
+	if wait <= 0 {
+		return false
+	}
+	c.deferred = true
+	if c.timer == nil {
+		var timer *time.Timer
+		timer = time.AfterFunc(wait, func() {
+			s.presentationMu.Lock()
+			defer s.presentationMu.Unlock()
+			if c.timer != timer {
+				return
+			}
+			c.timer = nil
+			s.emitSnapshotLocked()
+		})
+		c.timer = timer
+	}
+	return true
+}
 
 // EmitEvent on a Wails window sets Sender, not the destination. Dispatch the
 // full projection to the dashboard itself; other events retain their hooks
@@ -182,6 +255,14 @@ func clockPayload(s Snapshot, base *clockProof) (any, *clockProof) {
 func (service *GUIService) emitSnapshot() {
 	service.presentationMu.Lock()
 	defer service.presentationMu.Unlock()
+	service.emitSnapshotLocked()
+}
+
+func (service *GUIService) emitSnapshotLocked() {
+	if service.cadence.hidden {
+		service.cadence.deferred = true
+		return // no hashing, dispatch or synthetic ACK; the tray observes Go state independently
+	}
 	if service.presentationPending {
 		if m := service.deliveryMeter; m != nil {
 			m.coalesced++
@@ -194,12 +275,21 @@ func (service *GUIService) emitSnapshot() {
 	if emitter == nil {
 		return
 	}
-	service.presentationPending = true
-	service.presentationRevision = next.Revision
 	var payload any = next
+	var proof *clockProof
 	if service.clockEnabled {
-		payload, service.clockSent = clockPayload(next, service.clockBase)
+		base := service.clockBase
+		if service.cadence.fullOnShow {
+			base = nil
+		}
+		payload, proof = clockPayload(next, base)
+		if _, delta := payload.(clockUpdate); delta {
+			if service.deferClockLocked() {
+				return
+			}
+		}
 	}
+	service.startDeliveryLocked(next.Revision, proof)
 	// Wails returns true when a hook CANCELLED the event, not when the
 	// renderer received it. An ordinary false must retain the slot until ACK.
 	if cancelled := emitter.Emit(snapshotEvent, payload); cancelled {
@@ -226,6 +316,32 @@ func (service *GUIService) emitSnapshot() {
 			m.sizeErrors++
 		}
 	}
+}
+
+func (s *GUIService) startDeliveryLocked(revision uint64, proof *clockProof) {
+	c := &s.cadence
+	c.stop()
+	c.last = time.Now()
+	c.deferred, c.fullOnShow = false, false
+	s.presentationRevision, s.presentationPending, s.clockSent = revision, true, proof
+}
+
+// PullDashboardClock returns a presentation update only if the gesture's
+// displayed revision is our exact ACKed base and clocks are the ONLY change.
+// This is a real delivery, not an ACK. It cannot rebase a stale mutation.
+func (s *GUIService) PullDashboardClock(displayed uint64) any {
+	s.presentationMu.Lock()
+	defer s.presentationMu.Unlock()
+	if s.cadence.hidden || !s.cadence.deferred || s.presentationPending || s.clockBase == nil || s.clockBase.revision != displayed {
+		return nil
+	}
+	next := s.Snapshot()
+	payload, proof := clockPayload(next, s.clockBase)
+	if _, ok := payload.(clockUpdate); !ok {
+		return nil
+	}
+	s.startDeliveryLocked(next.Revision, proof)
+	return payload
 }
 
 // AcknowledgeSnapshot is presentation-only: the main browser calls it AFTER

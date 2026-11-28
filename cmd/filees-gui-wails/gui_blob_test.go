@@ -47,7 +47,7 @@ func TestGUIBlobFrontendBindingUsesBuildContextIDs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, method := range []string{"GetGUIBlob", "SetGUIBlob"} {
+	for _, method := range []string{"GetGUIBlob", "SetGUIBlob", "PullDashboardClock"} {
 		name := "filees/cmd/filees-gui-wails.GUIService." + method
 		if bindings.Get(&application.CallOptions{MethodName: name}) == nil {
 			t.Fatal("binding missing", name)

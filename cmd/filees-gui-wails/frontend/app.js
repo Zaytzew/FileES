@@ -762,7 +762,13 @@ async function toggleVirtualFolders(serverID) {
   virtualFoldersBusy = true;
   renderRepositories(currentSnapshot);
   try {
-		const result = await SettingsService.DashboardVirtualFolders(serverID, !state.enabled, snapshot.revision);
+    // A paced clock may be newer than the clicked view. Never rebase an
+    // intent across changed permissions, an epoch change, or a failed render.
+    const clock = await GUIService.PullDashboardClock(snapshot.revision);
+    if (clock) receiveSnapshot(clock);
+    const revision = clock?.revision ?? snapshot.revision;
+    if (currentSnapshot?.revision !== revision) throw new Error("dashboard changed");
+    const result = await SettingsService.DashboardVirtualFolders(serverID, !state.enabled, revision);
     if (!result.accepted) showToast({ title: t("virtualFolders.label"), message: t(result.code || "virtualFolders.notConfirmed"), level: "critical" });
   } catch {
     showToast({ title: t("virtualFolders.label"), message: t("virtualFolders.notConfirmed"), level: "critical" });
@@ -1651,6 +1657,9 @@ const receiveSnapshot = createSnapshotReceiver({
   onError: error => console.error("FileES snapshot presentation failed", error),
 });
 Events.On("filees:snapshot", (event) => receiveSnapshot(event?.data ?? event));
+document.addEventListener("visibilitychange", () => {
+  void Events.Emit("filees:dashboard-visibility").catch(() => {});
+});
 window.addEventListener("filees:language-changed", () => {
   if (currentSnapshot) render(currentSnapshot);
   if (selectedDeletedCopy) renderDeletedCopyDialog();

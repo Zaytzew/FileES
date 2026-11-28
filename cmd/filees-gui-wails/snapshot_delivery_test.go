@@ -17,6 +17,133 @@ type deliveryLine chan string
 
 type capturePresentation struct{ data any }
 
+func TestDashboardCadenceHiddenAndUrgent(t *testing.T) {
+	s := newGUIService(nil)
+	e := &capturePresentation{}
+	s.emitter = e
+	s.cadence.interval = time.Hour
+	s.snapshot = Snapshot{Connected: true}
+	send := func(rev uint64) { s.snapshot.Revision = rev; s.emitSnapshot() }
+	send(1)
+	s.AcknowledgeClockView(1)
+	send(2)
+	s.AcknowledgeClockView(2) // proven full base
+	s.dashboardHidden(true)
+	for i := uint64(3); i <= 500; i++ {
+		send(i)
+	}
+	if s.presentationPending || s.cadence.timer != nil || !s.cadence.deferred || s.clockBase.revision != 2 {
+		t.Fatal("hidden clock woke the dashboard or forged a receipt")
+	}
+	if s.PullDashboardClock(2) != nil {
+		t.Fatal("hidden gesture delivered")
+	}
+	s.dashboardHidden(false)
+	if v, ok := e.data.(Snapshot); !ok || v.Revision != 500 {
+		t.Fatal("reveal did not deliver latest full view")
+	}
+	s.AcknowledgeClockView(500)
+	send(501)
+	send(502)
+	if s.presentationPending || s.cadence.timer == nil || s.PullDashboardClock(499) != nil {
+		t.Fatal("paced clock or stale gesture")
+	}
+	d, ok := s.PullDashboardClock(500).(clockUpdate)
+	if !ok || d.Base != 500 || d.Revision != 502 || !s.presentationPending || s.cadence.timer != nil {
+		t.Fatal("gesture did not pull exact current clock")
+	}
+	s.AcknowledgeClockView(501)
+	if !s.presentationPending {
+		t.Fatal("undelivered revision acknowledged")
+	}
+	s.AcknowledgeClockView(502)
+	send(503)
+	s.snapshot.Stale = true
+	if s.PullDashboardClock(502) != nil {
+		t.Fatal("gesture crossed meaningful change")
+	}
+	send(504)
+	if v, ok := e.data.(Snapshot); !ok || !v.Stale || v.Revision != 504 || s.cadence.timer != nil {
+		t.Fatal("semantic change waited behind clock")
+	}
+	s.dashboardHidden(true)
+	s.snapshot.Stale = false
+	send(505)
+	s.dashboardHidden(false)
+	if !s.presentationPending || s.presentationRevision != 504 {
+		t.Fatal("show released outstanding receipt")
+	}
+	s.AcknowledgeClockView(504)
+	if v, ok := e.data.(Snapshot); !ok || v.Revision != 505 {
+		t.Fatal("missing latest full after in-flight receipt")
+	}
+}
+
+type packetChannel chan any
+
+func (c packetChannel) Emit(_ string, data ...any) bool { c <- data[0]; return false }
+
+func TestHiddenDashboardKeepsTrayObserverAndOutstandingReceipt(t *testing.T) {
+	s := newGUIService(nil)
+	packets := make(packetChannel, 8)
+	s.emitter = packets
+	var observed Snapshot
+	s.attachSnapshotObserver(func(v Snapshot) { observed = v })
+	s.onChange(guiapp.ViewModel{})
+	sent := (<-packets).(Snapshot).Revision
+	s.dashboardHidden(true)
+	s.onChange(guiapp.ViewModel{Stale: true, Icon: guiapp.IconError, Errors: []guiapp.ErrorViewModel{{ID: "held", Severity: "error"}}})
+	if !observed.Stale || len(observed.Errors) != 1 || observed.Revision <= sent {
+		t.Fatal("tray lost error while dashboard was hidden")
+	}
+	s.AcknowledgeClockView(sent) // arrival after hide must not wake the renderer
+	s.onChange(guiapp.ViewModel{DaemonState: "ready"})
+	latest := s.Snapshot()
+	if len(packets) != 0 || s.presentationPending || s.cadence.timer != nil || observed.Revision != latest.Revision {
+		t.Fatal("hidden update caused traffic or stopped the observer")
+	}
+	s.dashboardHidden(false)
+	s.dashboardHidden(false)
+	if len(packets) != 1 {
+		t.Fatalf("reveal sent %d packets", len(packets))
+	}
+	if v, ok := (<-packets).(Snapshot); !ok || v.Revision != latest.Revision || v.DaemonState != "ready" || len(v.Errors) != 0 {
+		t.Fatal("reveal replayed stale state")
+	}
+}
+
+func TestDashboardCadenceTrailingDeliveryWithoutFurtherTicks(t *testing.T) {
+	s := newGUIService(nil)
+	c := make(packetChannel, 10)
+	s.emitter = c
+	s.cadence.interval = 100 * time.Millisecond
+	s.snapshot = Snapshot{Connected: true, Revision: 1}
+	s.clockEnabled = true
+	s.emitSnapshot()
+	<-c
+	s.AcknowledgeClockView(1)
+	for i := uint64(2); i <= 9; i++ {
+		s.mu.Lock()
+		s.snapshot.Revision = i
+		s.mu.Unlock()
+		s.emitSnapshot()
+	}
+	select {
+	case v := <-c:
+		if d, ok := v.(clockUpdate); !ok || d.Revision != 9 || d.Base != 1 {
+			t.Fatal(v)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("trailing clock lost")
+	}
+	s.AcknowledgeClockView(9)
+	select {
+	case <-c:
+		t.Fatal("duplicate")
+	default:
+	}
+}
+
 func (c *capturePresentation) Emit(_ string, data ...any) bool { c.data = data[0]; return false }
 
 func TestClockDeliveryOnlyOnExactAcknowledgedLineage(t *testing.T) {

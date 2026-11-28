@@ -30,6 +30,11 @@ export function AcknowledgeClockView(revision) {
     return $Call.ByID(231001361, revision);
 }
 
+/** Pull a proven clock-only view before a revision-sensitive user gesture. */
+export function PullDashboardClock(displayed) {
+    return $Call.ByID(3473124855, displayed);
+}
+
 /**
  * Reconnect is a presentation intent used by the offline screen.
  * @returns {$CancellablePromise<void>}

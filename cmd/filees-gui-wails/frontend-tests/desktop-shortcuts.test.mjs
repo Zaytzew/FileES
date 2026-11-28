@@ -32,7 +32,7 @@ test('cloud gesture toggles once, does not guess state and refreshes after lost 
         if (accepted === 'lost') throw Error('lost');
         return {accepted};
       }},
-      GUIService: {async Refresh() { refreshes++; }},
+      GUIService: {async PullDashboardClock(revision) { assert.equal(revision,17); return null; }, async Refresh() { refreshes++; }},
     };
     runInNewContext(source+'; globalThis.toggle = toggleVirtualFolders;', scope);
     await Promise.all([scope.toggle('selected'), scope.toggle('selected')]);

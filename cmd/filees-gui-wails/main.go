@@ -269,6 +269,7 @@ func main() {
 		},
 	})
 	gui.attachEmitter(&dashboardEmitter{global: host.Event, dispatch: mainWindow.DispatchWailsEvent})
+	gui.trackDashboard(host, mainWindow)
 	headBrowser.showProgress = func(ctx context.Context, request platform.ProgressRequest) (func(), error) {
 		close, err := progress.ShowProgress(ctx, request)
 		if err == nil {

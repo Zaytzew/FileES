@@ -13,15 +13,22 @@ test("dashboard action submits the post-clock revision on the first click", asyn
   const source=readFileSync(new URL("../frontend/app.js",import.meta.url),"utf8");
   const functionBody=source.match(/let virtualFoldersBusy = false;[\s\S]*?\n}/)[0];
   const wiring=source.match(/const receiveSnapshot = createSnapshotReceiver\(\{[\s\S]*?\n\}\);/)[0];
-  const calls=[];
+  const calls=[];let pulled=null;
   const ctx=vm.createContext({createSnapshotReceiver,console,$:()=>({}),t:k=>k,dateTime:String,shortDateTime:String,
-    renderRepositories(){}, SettingsService:{DashboardVirtualFolders:(...args)=>{calls.push(args);return {accepted:true}}},
-    GUIService:{AcknowledgeClockView(){}, Refresh:()=>Promise.resolve()}});
+    renderRepositories(){}, showToast(){}, SettingsService:{DashboardVirtualFolders:(...args)=>{calls.push(args);return {accepted:true}}},
+    GUIService:{PullDashboardClock:async()=>pulled,AcknowledgeClockView(){}, Refresh:()=>Promise.resolve()}});
   vm.runInContext("let currentSnapshot; function render(s){currentSnapshot=s}\n"+functionBody+"\n"+wiring,ctx);
   const receive=vm.runInContext("receiveSnapshot",ctx), click=vm.runInContext("toggleVirtualFolders",ctx);
   receive({...full(2),servers:[{id:"s",virtual_folders:{enabled:false}}]});await tick();
   receive(patch(2,7));await tick();await click("s");
   assert.deepEqual(calls,[["s",true,7]]);
+  pulled=patch(7,12);await click("s");
+  assert.deepEqual(calls,[["s",true,7],["s",true,12]]);
+  // A semantic publication during the read-only preflight must not silently
+  // rebase the original gesture onto newer permissions.
+  ctx.GUIService.PullDashboardClock=async()=>{receive({...full(14),servers:[]});return null};
+  await click("s");
+  assert.equal(calls.length,2);
 });
 
 test("clock delivery advances the gesture revision without repainting folders or mutating its base", async () => {

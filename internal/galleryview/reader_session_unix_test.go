@@ -249,12 +249,7 @@ func runLabReader(t *testing.T, movie, withFD bool) {
 		}); err != nil {
 			t.Fatal(err)
 		}
-		if err := check(503); err != nil {
-			t.Fatal(err)
-		}
-		if err := p.Rebuild(ctx, realm, 2); err != nil {
-			t.Fatal(err)
-		}
+		// Change returns only after publishing r2; no manual Rebuild.
 		if err := check(200); err != nil {
 			t.Fatal(err)
 		}

@@ -20,6 +20,9 @@ import (
 	"time"
 )
 
+// Set only in builds that can actually serve the Gallery reader.
+var previewGalleryRecovery func(context.Context, serverconfig.Config) error
+
 func RunRepositoryWorker(args []string, in io.Reader, out, stderr io.Writer) int {
 	return runRepositoryWorker("/etc/filees/server.json", args, in, out, stderr)
 }
@@ -88,6 +91,13 @@ func runPreparedRepositoryWorker(config serverconfig.Config, args []string, in i
 	if err := repoworker.ValidateURLPrefix(r.URLPrefix); err != nil {
 		report(stderr, "repository worker url_prefix", err)
 		return ExitConfig
+	}
+	// Outside the WC and worker locks, inside capacity admission. A held
+	// Gallery realm must not deny unrelated repository operations.
+	if previewGalleryRecovery != nil {
+		if err := previewGalleryRecovery(context.Background(), config); err != nil {
+			report(stderr, "gallery publication recovery", err)
+		}
 	}
 	archiveRoot := r.DeletionArchiveRoot
 	if archiveRoot == "" {

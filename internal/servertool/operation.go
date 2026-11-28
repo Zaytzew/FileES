@@ -114,6 +114,13 @@ func runAdmittedOperation(args []string, stdout, stderr io.Writer) int {
 				return ExitTempFail
 			}
 		}
+		// A held Gallery realm does not prevent recovery of unrelated operations.
+		if previewGalleryRecovery != nil {
+			if err := previewGalleryRecovery(context.Background(), config); err != nil {
+				report(stderr, "gallery publication recovery", err)
+				return ExitTempFail
+			}
+		}
 		if err := writeJSON(stdout, result); err != nil {
 			return ExitSoftware
 		}

@@ -277,15 +277,30 @@ func (p Publisher) head(ctx context.Context) (int64, error) {
 }
 
 // Change owns the service WC lock. Its callback must wait for the actual SVN
-// commit and its children. An uncertain outcome leaves pending; never replay it.
+// commit and its children; success also means no staged change can be
+// published later. An uncertain outcome leaves pending; never replay it.
 func (p Publisher) Change(ctx context.Context, realm string, commit func() error) error {
+	return p.Apply(ctx, realm, nil, commit)
+}
+
+// Apply validates a ticket under the service WC lock before installing a
+// fence. preflight must have no effects. After a successful commit only
+// the projection is retryable, never the canonical mutation.
+func (p Publisher) Apply(ctx context.Context, realm string, preflight, commit func() error) error {
 	if commit == nil {
 		return errors.New("missing canonical mutation")
 	}
 	if e := p.validate(realm); e != nil {
 		return e
 	}
-	return repoworker.WithFileLockContext(ctx, filepath.Join(p.ActivationRoot, ".service-wc.lock"), func() error {
+	var revision int64
+	var completed bool
+	err := repoworker.WithFileLockContext(ctx, filepath.Join(p.ActivationRoot, ".service-wc.lock"), func() error {
+		if preflight != nil {
+			if err := preflight(); err != nil {
+				return err
+			}
+		}
 		uid, e := uuid.NewRandom()
 		if e != nil {
 			return e
@@ -300,22 +315,66 @@ func (p Publisher) Change(ctx context.Context, realm string, commit func() error
 			}
 			for _, c := range cs {
 				if c.State == "pending" {
-					return errors.New("gallery policy recovery required")
+					return ErrUncertainMutation
 				}
+			}
+			if len(cs) != 0 {
+				return ErrPublicationPending
 			}
 			return f.saveFence(realm, append(cs, Change{ID: uid.String(), State: "pending"}))
 		}); e != nil {
 			return e
 		}
 		if e = commit(); e != nil {
-			return e
+			return errors.Join(ErrUncertainMutation, e)
 		}
+		// Record completion *before* querying youngest. If the query fails
+		// or this worker dies, its successor can settle this exact nonce.
+		if e = p.recordCompletion(ctx, realm, uid.String()); e != nil {
+			return errors.Join(ErrUncertainMutation, e)
+		}
+		completed = true
 		r, e := p.head(ctx)
 		if e != nil {
-			return e
+			return errors.Join(ErrUncertainMutation, e)
 		}
-		return p.bind(ctx, realm, uid.String(), r)
+		if e = p.bind(ctx, realm, uid.String(), r); e != nil {
+			return errors.Join(ErrUncertainMutation, e)
+		}
+		revision = r
+		return nil
 	})
+	if err == nil {
+		if err = p.Rebuild(ctx, realm, revision); err == nil {
+			return nil
+		}
+		err = fmt.Errorf("%w (r%d): %w", ErrPublicationPending, revision, err)
+	}
+	// One immediate publication-only retry after this invocation's verified
+	// commit. A startup worker can take over if a fault persists.
+	if completed && ctx.Err() == nil {
+		if revision > 0 {
+			// A failed directory sync may have made the fence disappear
+			// in memory. A missing fence is not a durability ACK: publish
+			// and sync a covering revision again before reporting success.
+			head, retry := p.head(ctx)
+			if retry == nil && head < revision {
+				return errors.Join(err, errors.New("service HEAD below committed change"))
+			}
+			if retry == nil {
+				retry = p.Rebuild(ctx, realm, head)
+			}
+			if retry != nil {
+				return errors.Join(err, retry)
+			}
+			return nil
+		}
+		if retry := p.Resume(ctx, realm, nil); retry != nil {
+			return errors.Join(err, retry)
+		}
+		return nil
+	}
+	return err
 }
 func (p Publisher) bind(ctx context.Context, realm, only string, rev int64) error {
 	return p.locked(ctx, realm, func(f realmFiles) error {

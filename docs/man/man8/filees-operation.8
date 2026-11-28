@@ -34,6 +34,14 @@ realm-removal journals after every client credential has been revoked.
 Active clients are not expired by the onboarding TTL.
 The command is idempotent.
 .Pp
+In a Gallery preview build with an enabled and provisioned realm,
+.Cm recover
+also resumes publication of the reader view without repeating a canonical
+change. An ordinary repository worker tries the same recovery at startup.
+If the change was interrupted before its completion could be established,
+the old view stays fenced and recovery reports a temporary failure.
+Do not delete the fence or resubmit the change to clear this condition.
+.Pp
 .Cm reconcile-gallery
 publishes the configured reader announcement for existing desktop clients of
 the selected realm and withdraws obsolete announcements in one service

@@ -121,6 +121,9 @@ func openFiles(configPath string, access toolAccess) (*onboarding.Files, serverc
 		return nil, serverconfig.Config{}, err
 	}
 	if access.needRepositoryData && config.Repositories.ResultsRoot != "" {
+		if access.name == "filees-operation/recover" && config.Activation.GalleryReaderRealm != "" && previewGalleryRecovery != nil {
+			access.needRepoInspection = true // rebuild reads one pinned service revision with svnlook
+		}
 		access.repositoryRoot = config.Repositories.Root
 		access.repositoryAuthz = config.Repositories.DataAuthzFile
 		access.svnAdminBinary = config.Repositories.SVNAdminBinary

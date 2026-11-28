@@ -99,6 +99,9 @@ func TestGalleryCrashAfterCommit(t *testing.T) {
 	if e := p.Recover(ctx, realm, func() error { return errors.New("unknown worker") }); e == nil {
 		t.Fatal("accepted uncertain recovery")
 	}
+	if e := p.Resume(ctx, realm, nil); !errors.Is(e, ErrUncertainMutation) {
+		t.Fatal("restart without worker evidence accepted", e)
+	}
 	if e := p.Rebuild(ctx, realm, 1); e != nil {
 		t.Fatal(e)
 	}
@@ -106,7 +109,9 @@ func TestGalleryCrashAfterCommit(t *testing.T) {
 	if len(cs) != 1 || cs[0].State != "pending" {
 		t.Fatal("rebuild cleared pending")
 	}
-	if e := p.Recover(ctx, realm, func() error { return nil }); e != nil {
+	// The child committed directly to the local repository, used no WC,
+	// waited for svn, and our parent has reaped it with the expected exit.
+	if e := p.Resume(ctx, realm, func() error { return nil }); e != nil {
 		t.Fatal(e)
 	}
 	v, cs = observed(t, p)
@@ -204,9 +209,9 @@ func TestGalleryPublisherSerialization(t *testing.T) {
 	if e := p.Change(ctx, realm, func() error { return nil }); e != nil {
 		t.Fatal(e)
 	}
-	_, cs := observed(t, p)
-	if len(cs) != 1 || cs[0].State != "committed" || cs[0].Revision != 1 {
-		t.Fatal(cs)
+	published, cs := observed(t, p)
+	if len(cs) != 0 || published.Epoch != n+1 || published.Revision != 1 {
+		t.Fatal(published, cs)
 	}
 	if e := p.Rebuild(ctx, realm, 1); e != nil {
 		t.Fatal(e)

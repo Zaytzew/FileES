@@ -290,6 +290,12 @@ func (p Publisher) Apply(ctx context.Context, realm string, preflight, commit fu
 	if commit == nil {
 		return errors.New("missing canonical mutation")
 	}
+	return p.apply(ctx, realm, preflight, nil, commit)
+}
+
+// prepare runs under both locks, before pending becomes visible. A crash
+// between these writes cannot start a canonical transaction.
+func (p Publisher) apply(ctx context.Context, realm string, preflight func() error, prepare func(realmFiles, string) error, commit func() error) error {
 	if e := p.validate(realm); e != nil {
 		return e
 	}
@@ -320,6 +326,11 @@ func (p Publisher) Apply(ctx context.Context, realm string, preflight, commit fu
 			}
 			if len(cs) != 0 {
 				return ErrPublicationPending
+			}
+			if prepare != nil {
+				if err := prepare(f, uid.String()); err != nil {
+					return err
+				}
 			}
 			return f.saveFence(realm, append(cs, Change{ID: uid.String(), State: "pending"}))
 		}); e != nil {

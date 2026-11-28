@@ -95,6 +95,7 @@ const (
 	// authenticated session, and a realm grant - including rw - never
 	// satisfies ownership of a repository-wide policy.
 	TicketSetRepositoryEditingPolicy TicketType = "SET_REPOSITORY_EDITING_POLICY"
+	TicketSetGalleryDeclaration      TicketType = "SET_GALLERY_DECLARATION"
 )
 
 type ResultStatus string
@@ -596,6 +597,9 @@ func (t Ticket) Validate() error {
 		return fmt.Errorf("invalid created_at: %w", err)
 	}
 	switch t.Type {
+	case TicketSetGalleryDeclaration:
+		_, err := ParseGalleryDeclaration(t.Payload)
+		return err
 	case TicketStoragePreflight:
 		var p StoragePreflightPayload
 		if err := decodeStrict(t.Payload, &p); err != nil {
@@ -987,7 +991,7 @@ func (r Result) Validate() error {
 	if _, err := time.Parse(time.RFC3339Nano, r.CompletedAt); err != nil {
 		return fmt.Errorf("invalid completed_at: %w", err)
 	}
-	if r.Type != TicketGetGUIBlob && r.Type != TicketSetGUIBlob && r.Type != TicketArmPassportAcquisition && r.Type != TicketSettlePassportAcquisition && r.Type != TicketExpirePassportPath && r.Type != TicketCancelPassportPreparation && r.Type != TicketPreparePassportReplacement && r.Type != TicketStoragePreflight && r.Type != TicketCreateRepository && r.Type != TicketInitialCommit && r.Type != TicketDeleteRepository && r.Type != TicketPrepareRepositoryRecovery && r.Type != TicketMobilePairing && r.Type != TicketClaimRealmAlias && r.Type != TicketResolveOwnerLabels && r.Type != TicketClientDeactivate && r.Type != TicketRealmRemoveRequest && r.Type != TicketRealmRemoveConfirm && r.Type != TicketLoadRepositoryDump && r.Type != TicketGrantAccess && r.Type != TicketRevokeAccess && r.Type != TicketListGrantRecipients && r.Type != TicketSetRealmVisibility && r.Type != TicketGetRealmPublicBranding && r.Type != TicketSetRealmPublicBranding && r.Type != TicketListPublicShares && r.Type != TicketCreatePublicShare && r.Type != TicketUpdatePublicShare && r.Type != TicketRevokePublicShare && r.Type != TicketDeletePublicShare && r.Type != TicketListUploadChannels && r.Type != TicketCreateUploadChannel && r.Type != TicketUpdateUploadChannel && r.Type != TicketRevokeUploadChannel && r.Type != TicketDeleteUploadChannel && r.Type != TicketListQuarantine && r.Type != TicketHideQuarantine && r.Type != TicketFetchQuarantine && r.Type != TicketListShelf && r.Type != TicketSetRepositoryEditingPolicy && r.Type != TicketRequestLockRelease && r.Type != TicketDismissLockRelease && r.Type != TicketAcceptLockRelease {
+	if r.Type != TicketSetGalleryDeclaration && r.Type != TicketGetGUIBlob && r.Type != TicketSetGUIBlob && r.Type != TicketArmPassportAcquisition && r.Type != TicketSettlePassportAcquisition && r.Type != TicketExpirePassportPath && r.Type != TicketCancelPassportPreparation && r.Type != TicketPreparePassportReplacement && r.Type != TicketStoragePreflight && r.Type != TicketCreateRepository && r.Type != TicketInitialCommit && r.Type != TicketDeleteRepository && r.Type != TicketPrepareRepositoryRecovery && r.Type != TicketMobilePairing && r.Type != TicketClaimRealmAlias && r.Type != TicketResolveOwnerLabels && r.Type != TicketClientDeactivate && r.Type != TicketRealmRemoveRequest && r.Type != TicketRealmRemoveConfirm && r.Type != TicketLoadRepositoryDump && r.Type != TicketGrantAccess && r.Type != TicketRevokeAccess && r.Type != TicketListGrantRecipients && r.Type != TicketSetRealmVisibility && r.Type != TicketGetRealmPublicBranding && r.Type != TicketSetRealmPublicBranding && r.Type != TicketListPublicShares && r.Type != TicketCreatePublicShare && r.Type != TicketUpdatePublicShare && r.Type != TicketRevokePublicShare && r.Type != TicketDeletePublicShare && r.Type != TicketListUploadChannels && r.Type != TicketCreateUploadChannel && r.Type != TicketUpdateUploadChannel && r.Type != TicketRevokeUploadChannel && r.Type != TicketDeleteUploadChannel && r.Type != TicketListQuarantine && r.Type != TicketHideQuarantine && r.Type != TicketFetchQuarantine && r.Type != TicketListShelf && r.Type != TicketSetRepositoryEditingPolicy && r.Type != TicketRequestLockRelease && r.Type != TicketDismissLockRelease && r.Type != TicketAcceptLockRelease {
 		return fmt.Errorf("unsupported ticket type %q", r.Type)
 	}
 	switch r.Status {
@@ -1011,6 +1015,9 @@ func (r Result) Validate() error {
 
 func validateSuccessPayload(r Result) error {
 	switch r.Type {
+	case TicketSetGalleryDeclaration:
+		_, err := ParseGalleryDeclaration(r.Result)
+		return err
 	case TicketStoragePreflight:
 		var result StoragePreflightResult
 		if err := decodeStrict(r.Result, &result); err != nil {

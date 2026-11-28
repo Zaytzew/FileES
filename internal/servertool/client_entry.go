@@ -135,6 +135,9 @@ func runClientEntry(configPath string, args []string, stdin io.Reader, stdout, s
 		// policy); both must be unveiled up front like svnadmin/svn since
 		// this profile is locked before the worker is exec'd.
 		if svnlook := r.EffectiveSVNLookBinary(); svnlook != "" {
+			if previewGalleryTicket != nil && config.Gallery != nil && config.Gallery.Enabled && config.Activation.GalleryReaderRealm == config.Gallery.RealmID {
+				profile.Paths = append(profile.Paths, obsandbox.Path{Label: "gallery-declaration-writer", Name: r.EffectiveSVNMuccBinary(), Perms: "rx"})
+			}
 			profile.Paths = append(profile.Paths, obsandbox.Path{Label: "svnlook", Name: svnlook, Perms: "rx"})
 		}
 		if svndumpfilter := r.EffectiveSVNDumpFilterBinary(); svndumpfilter != "" {

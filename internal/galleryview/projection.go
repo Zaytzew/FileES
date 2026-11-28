@@ -1,5 +1,6 @@
 // Package galleryview produces the owner-only Gallery v1 wire documents.
-// It has no SSH entry point and never changes canonical SVN policy.
+// The projector reads a pinned SVN revision; the Unix declaration executor
+// changes policy and records its decision atomically, without a working copy.
 package galleryview
 
 import (

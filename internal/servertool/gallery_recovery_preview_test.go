@@ -13,9 +13,13 @@ import (
 	"testing"
 	"time"
 
+	"bytes"
 	"filees/internal/galleryview"
+	"filees/internal/svnurl"
 	"filees/pkg/activation"
+	control "filees/pkg/control/v1"
 	"filees/pkg/serverconfig"
+	"fmt"
 	"github.com/google/uuid"
 )
 
@@ -129,10 +133,83 @@ func TestGalleryRecoveryInServer(t *testing.T) {
 	if e != nil || json.Unmarshal(raw, &v) != nil || v.Realm != owner.RealmID || v.Revision < rev || v.Own == nil || len(v.Own) != 0 {
 		t.Fatal("not a current empty gallery", string(raw), e)
 	}
+	checkGalleryWorkerTicket(t, f.configPath, owner.ClientID, owner.RealmID, c.Activation.ServiceRepository, pub)
 	set(galleryview.Change{ID: uuid.NewString(), State: "pending"})
 	normalRequest() // uncertainty in Gallery must not stop unrelated tickets
 	run(ExitTempFail)
 	if _, e = os.Stat(filepath.Join(pub, "policy.fence")); e != nil {
 		t.Fatal("lost pending", e)
+	}
+}
+
+// Use the server-selected identity and a fresh real worker for every frame.
+func checkGalleryWorkerTicket(t *testing.T, config, client, realm, db, viewDir string) {
+	t.Helper()
+	repo := uuid.NewString()
+	tool, e := exec.LookPath("svnmucc")
+	if e != nil {
+		t.Fatal(e)
+	}
+	u := svnurl.File(db) + "/admin/repositories"
+	args := []string{"-m", "test repository", "--"}
+	if e := exec.Command("svnlook", "tree", "-N", db, "admin/repositories").Run(); e != nil {
+		args = append(args, "mkdir", u)
+	}
+	cmd := exec.Command(tool, append(args, "put", "-", u+"/"+repo+".json")...)
+	cmd.Stdin = strings.NewReader(fmt.Sprintf(`{"schema":"filees.repository/v1","state":"active","repo_id":%q,"owner_realm_id":%q}`, repo, realm))
+	if b, e := cmd.CombinedOutput(); e != nil {
+		t.Fatal(e, string(b))
+	}
+	head := func() string {
+		b, e := exec.Command("svnlook", "youngest", db).Output()
+		if e != nil {
+			t.Fatal(e)
+		}
+		return string(b)
+	}
+	op := uuid.NewString()
+	d := control.GalleryDeclaration{RepoID: repo, Prefix: "Ślub", Galerize: true}
+	call := func(as string, d control.GalleryDeclaration, want control.ResultStatus) {
+		t.Helper()
+		ticket, e := control.NewTicket(op, uuid.NewString(), control.TicketSetGalleryDeclaration, client, d, time.Now())
+		if e != nil {
+			t.Fatal(e)
+		}
+		raw, e := json.Marshal(ticket)
+		if e != nil {
+			t.Fatal(e)
+		}
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestGUIBlobWorkerProcess$")
+		cmd.Env = append(os.Environ(), "FILEES_GUI_BLOB_WORKER=1", "FILEES_GUI_BLOB_CONFIG="+config, "FILEES_GUI_BLOB_CLIENT="+as)
+		cmd.Stdin = bytes.NewReader(raw)
+		var stderr bytes.Buffer
+		cmd.Stderr = &stderr
+		b, e := cmd.Output()
+		if as != client {
+			if e == nil {
+				t.Fatalf("identity mismatch accepted: %s", b)
+			}
+			return
+		}
+		if e != nil {
+			t.Fatal(e, stderr.String())
+		}
+		result, e := control.ParseResult(b)
+		if e != nil || result.Status != want || result.OperationID != op || result.RequestID != ticket.RequestID {
+			t.Fatalf("ticket: %v %s %s", e, b, stderr.String())
+		}
+	}
+	call(client, d, control.ResultOK)
+	rev := head()
+	b, e := os.ReadFile(filepath.Join(viewDir, "view.json"))
+	if e != nil || !bytes.Contains(b, []byte(repo)) || !bytes.Contains(b, []byte(d.Prefix)) {
+		t.Fatal("worker did not publish", e, string(b))
+	}
+	call(client, d, control.ResultOK)
+	call(uuid.NewString(), d, control.ResultError)
+	d.Shared = true
+	call(client, d, control.ResultError)
+	if head() != rev {
+		t.Fatal("duplicate, substituted identity or changed replay advanced HEAD")
 	}
 }

@@ -22,6 +22,7 @@ import (
 
 // Set only in builds that can actually serve the Gallery reader.
 var previewGalleryRecovery func(context.Context, serverconfig.Config) error
+var previewGalleryTicket func(context.Context, serverconfig.Config, repoworker.Dispatcher, string, control.Ticket, io.Writer) error
 
 func RunRepositoryWorker(args []string, in io.Reader, out, stderr io.Writer) int {
 	return runRepositoryWorker("/etc/filees/server.json", args, in, out, stderr)
@@ -205,7 +206,34 @@ func runPreparedRepositoryWorker(config serverconfig.Config, args []string, in i
 			demoRealmAdmission{Policy: config.Demo, Activations: activationManager},
 		},
 	}
+	// Gallery owns its own service lock, releasing it before publication.
+	// Do not wait for an untrusted input stream under either shared lock.
+	var galleryTicket *control.Ticket
+	if previewGalleryTicket != nil && config.Gallery != nil && config.Gallery.Enabled {
+		raw, err := io.ReadAll(io.LimitReader(in, repoworker.MaxTicketBytes+1))
+		if err != nil || len(raw) > repoworker.MaxTicketBytes {
+			return ExitData
+		}
+		var route struct {
+			Type control.TicketType `json:"type"`
+		}
+		if err = json.Unmarshal(raw, &route); err != nil {
+			return ExitData
+		}
+		if route.Type == control.TicketSetGalleryDeclaration {
+			t, e := control.ParseTicket(raw)
+			if e != nil || len(raw) > control.TicketByteLimit(route.Type) || t.ClientID != args[0] {
+				return ExitData
+			}
+			galleryTicket = &t
+		} else {
+			in = bytes.NewReader(raw)
+		}
+	}
 	if err := repoworker.WithFileLock(filepath.Join(r.ResultsRoot, ".worker.lock"), func() error {
+		if galleryTicket != nil {
+			return previewGalleryTicket(context.Background(), config, dispatcher, args[0], *galleryTicket, out)
+		}
 		return withServiceWorkingCopy(context.Background(), config.Activation, func() error {
 			ctx := context.Background()
 			if err := backend.ReapFailedCreates(ctx); err != nil {

@@ -73,6 +73,7 @@ type toolAccess struct {
 	repositoryAuthz       string
 	svnAdminBinary        string
 	svnLookBinary         string
+	gallerySVNMuccBinary  string
 	rotationArchiveRoot   string
 	// needDemoCapacity lets a demo onboarding statfs the repositories volume.
 	// It unveils the root read-only and only on a server with a demo section.
@@ -121,8 +122,9 @@ func openFiles(configPath string, access toolAccess) (*onboarding.Files, serverc
 		return nil, serverconfig.Config{}, err
 	}
 	if access.needRepositoryData && config.Repositories.ResultsRoot != "" {
-		if access.name == "filees-operation/recover" && config.Activation.GalleryReaderRealm != "" && previewGalleryRecovery != nil {
+		if access.name == "filees-operation/recover" && config.Gallery != nil && config.Gallery.Enabled && config.Activation.GalleryReaderRealm != "" && config.Activation.GalleryReaderRealm == config.Gallery.RealmID && previewGalleryRecovery != nil {
 			access.needRepoInspection = true // rebuild reads one pinned service revision with svnlook
+			access.gallerySVNMuccBinary = config.Repositories.EffectiveSVNMuccBinary()
 		}
 		access.repositoryRoot = config.Repositories.Root
 		access.repositoryAuthz = config.Repositories.DataAuthzFile
@@ -265,6 +267,9 @@ func repositoryProfile(root string, access toolAccess, activationConfig activati
 		}
 		paths = append(paths, obsandbox.Path{Label: "repository-authz", Name: access.repositoryAuthz, Perms: "rwc"})
 		if access.needRepoInspection && access.svnLookBinary != "" {
+			if access.gallerySVNMuccBinary != "" {
+				paths = append(paths, obsandbox.Path{Label: "gallery-declaration-writer", Name: access.gallerySVNMuccBinary, Perms: "rx"})
+			}
 			paths = append(paths, obsandbox.Path{Label: "svnlook", Name: access.svnLookBinary, Perms: "rx"})
 		}
 	}

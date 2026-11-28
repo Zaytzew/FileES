@@ -20,6 +20,11 @@ type GalleryAnnouncement struct {
 	Index  []string `json:"index"`
 }
 
+// ReaderAnnouncement is the same projection for new and already paired desktops.
+func ReaderAnnouncement() GalleryAnnouncement {
+	return GalleryAnnouncement{Schema: GallerySchema, Reader: []string{GalleryReader}, Index: []string{}}
+}
+
 // ObserveGallery reads only after a successful projection update. It reports
 // discovery, never authorization. Return only mutually understood contracts.
 func ObserveGallery(dir string) (state string, reader, index []string) {

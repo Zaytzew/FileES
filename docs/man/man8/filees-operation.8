@@ -1,4 +1,4 @@
-.Dd August 14, 2026
+.Dd November 28, 2026
 .Dt FILEES-OPERATION 8
 .Os
 .Sh NAME
@@ -8,6 +8,9 @@
 .Nm
 .Op Fl config Ar path
 .Cm recover
+.Nm
+.Op Fl config Ar path
+.Cm reconcile-gallery
 .Nm
 .Op Fl config Ar path
 .Cm inspect Fl -operation-id Ar uuid
@@ -30,6 +33,16 @@ and delivery address, removes expired staged keys, and resumes confirmed
 realm-removal journals after every client credential has been revoked.
 Active clients are not expired by the onboarding TTL.
 The command is idempotent.
+.Pp
+.Cm reconcile-gallery
+publishes the configured reader announcement for existing desktop clients of
+the selected realm and withdraws obsolete announcements in one service
+repository revision. Run it after enabling, disabling or moving the reader.
+An unchanged configuration and projection require no commit.
+An enabled configuration that this binary cannot serve is refused; it is
+not treated as a request to disable the reader.
+This command does not change access rights, start a reader, re-pair clients
+or modify user repositories.
 .Pp
 .Cm inspect
 prints one operation bundle.

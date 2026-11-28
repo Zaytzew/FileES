@@ -906,7 +906,7 @@ func (m *Manager) publishServiceFiles(ctx context.Context, record Record, activa
 	paths := []string{formatPath, realmPath, clientPath, viewPath, auditPath}
 	if record.RealmID != "" && record.RealmID == m.config.GalleryReaderRealm && (record.Kind == "" || record.Kind == onboarding.KindDesktop) {
 		path := filepath.Join(filepath.Dir(viewPath), clientview.GalleryFileName)
-		if err := atomicWriteJSON(path, clientview.GalleryAnnouncement{Schema: clientview.GallerySchema, Reader: []string{clientview.GalleryReader}, Index: []string{}}, 0o600); err != nil {
+		if err := atomicWriteJSON(path, clientview.ReaderAnnouncement(), 0o600); err != nil {
 			return 0, err
 		}
 		paths = append(paths, path)

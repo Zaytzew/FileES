@@ -15,7 +15,7 @@ import (
 
 func RunOperation(args []string, stdout, stderr io.Writer) int {
 	path, rest, err := configPath(args)
-	if err == nil && len(rest) == 1 && rest[0] == "recover" {
+	if err == nil && len(rest) == 1 && (rest[0] == "recover" || rest[0] == "reconcile-gallery") {
 		return runConfiguredCapacityWriter(path, stderr, func() int { return runAdmittedOperation(args, stdout, stderr) })
 	}
 	return runAdmittedOperation(args, stdout, stderr)
@@ -24,10 +24,15 @@ func RunOperation(args []string, stdout, stderr io.Writer) int {
 func runAdmittedOperation(args []string, stdout, stderr io.Writer) int {
 	path, args, err := configPath(args)
 	if err != nil || len(args) == 0 {
-		fmt.Fprintln(stderr, "usage: filees-operation [-config path] recover | inspect --operation-id UUID")
+		fmt.Fprintln(stderr, "usage: filees-operation [-config path] recover | reconcile-gallery | inspect --operation-id UUID")
 		return ExitUsage
 	}
 	switch args[0] {
+	case "reconcile-gallery":
+		if len(args) != 1 {
+			return ExitUsage
+		}
+		return runGalleryReconcile(path, stdout, stderr)
 	case "recover":
 		if len(args) != 1 {
 			return ExitUsage

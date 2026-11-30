@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/md5"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -363,6 +364,64 @@ type recoveryClient struct {
 	entries                 []client.StatusEntry
 	statusErr               error
 	updateErr               error
+}
+
+type oldPolicyClient struct {
+	recoveryClient
+	p        string
+	releases int
+}
+
+func (c *oldPolicyClient) ReleaseLock(_ context.Context, _ string, p, token string) (*client.LockReleaseReceipt, string, error) {
+	c.releases++
+	if p != c.p || token != "original" {
+		return nil, "", errors.New("incorrect release binding")
+	}
+	if c.cleanup == 0 {
+		return nil, "", &client.NativeFailure{Verb: "unlock", Entries: []client.NativeErrorEntry{{Code: 155004}}}
+	}
+	return &client.LockReleaseReceipt{Token: token, State: "not-held"}, "", nil
+}
+
+func TestFreePolicyStartupRequiresProjectionAndRecoversOldRelease(t *testing.T) {
+	wc := t.TempDir()
+	for _, d := range []string{".svn", ".filees/state", ".filees/passports"} {
+		if err := os.MkdirAll(filepath.Join(wc, d), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	id := loadOrCreateUUID(filepath.Join(wc, ".filees", "state", "client.uuid"))
+	c := &oldPolicyClient{p: filepath.Join(wc, "already-deleted.dmp")}
+	store := filepath.Join(wc, ".filees", "passports", "passports.json")
+	raw, err := json.Marshal([]passport.Passport{{Path: c.p, PassportID: "old", InstanceUID: id, State: passport.StateReleasing, FencingToken: "original"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(store, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	repo := config.Repo{ID: "docs", ServerID: "office", LocalPath: wc, RepoURL: "svn+ssh://example/docs", Access: contract.AccessReadWrite, WatchInterval: time.Hour, PollInterval: time.Hour}
+	server := ipcserver.New(t.TempDir() + "/sock")
+	r := repoRuntime{config: repo, state: server.RegisterRepoAccess(repo.ID, repo.RepoURL, wc, repo.ServerID, repo.Access)}
+	d := reposupervisor.Desired{Key: reposupervisor.Key{ServerID: repo.ServerID, RepoID: repo.ID}}
+	deps := readWriteDependencies{passportBackend: func(config.Repo, client.Client) (passport.Backend, error) {
+		return passport.SVNBackend{Client: c, WC: wc}, nil
+	}}
+	if _, err = startReadWrite(t.Context(), r, c, d, deps); err == nil || c.releases != 0 || c.cleanup != 0 {
+		t.Fatal("local fallback changed reservation")
+	}
+	d.ProjectedPolicy = true
+	instance, err := startReadWrite(t.Context(), r, c, d, deps)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer instance.Stop(t.Context())
+	if c.releases != 2 || passport.CheckSettledStore(store) != nil {
+		t.Fatalf("releases=%d", c.releases)
+	}
+	if _, err = os.Lstat(c.p); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("deleted file recreated")
+	}
 }
 
 func TestPausedStartupRetainsWorkingCopyRecovery(t *testing.T) {

@@ -18,10 +18,7 @@ export function problemCardHTML(problem, t, escapeHTML) {
   if (problem.more > 0) lines.push(`<p>${escapeHTML(t("problem.borrowPending.more", { count: problem.more }))}</p>`);
   if (problem.reason && problem.code) lines.push(`<p class="problem-reason">${escapeHTML(t("problem.reason", { reason: problem.reason, code: problem.code }))}</p>`);
   else if (problem.code) lines.push(`<p class="problem-reason">${escapeHTML(t("problem.code", { code: problem.code }))}</p>`);
-  const owner = problem.remedy === "disable_editing_lock";
+  const owner = problem.remedy === "review_reservation" || problem.remedy === "disable_editing_lock";
   lines.push(`<p class="problem-remedy">${escapeHTML(t(owner ? "problem.borrowPending.remedyOwner" : "problem.borrowPending.remedyGuest"))}</p>`);
-  const button = owner && problem.action_id
-    ? `<button class="primary-button" type="button" data-repository-action="${escapeHTML(problem.action_id)}">${escapeHTML(t("repoAction.disable_editing_lock.label"))}</button>`
-    : "";
-  return `<p class="eyebrow">${escapeHTML(t("problem.eyebrow"))}</p><h2>${escapeHTML(t("problem.borrowPending.title"))}</h2>${lines.join("")}${button}`;
+  return `<p class="eyebrow">${escapeHTML(t("problem.eyebrow"))}</p><h2>${escapeHTML(t("problem.borrowPending.title"))}</h2>${lines.join("")}`;
 }

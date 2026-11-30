@@ -1105,12 +1105,10 @@ func settingsServerRow(vm app.ViewModel, server app.ServerViewModel, pending map
 		canSetEditingPolicy := repo.Purpose == "" && !locallyProvisioning && vm.CanSetEditingPolicy() && server.Owns(repo) && repo.Attached
 		var problem *platform.FolderProblem
 		if found, ok := vm.FolderProblem(repo.ID); ok {
-			// The owner's wording follows ownership, not whether the
-			// action can run this moment: a stale projection told the owner
-			// to ask the owner (2026-09-25). The button still needs the action.
+			// A pending reservation is not a reason to change repository policy.
 			remedy := "ask_owner"
-			if server.Owns(repo) && lockRequired {
-				remedy = "disable_editing_lock"
+			if server.Owns(repo) {
+				remedy = "review_reservation"
 			}
 			problem = &platform.FolderProblem{Kind: found.Kind, Path: found.Path, Since: found.Since, Code: found.Code, Reason: found.Reason, Holder: found.Holder, HolderSince: found.HolderSince, More: found.More, Remedy: remedy}
 		}
@@ -5357,9 +5355,8 @@ func (c *Controller) startSetEditingPolicy(ctx context.Context, serverID, repoID
 		if repo.RequiresLock() {
 			presentationKey = "confirm.freeEditing"
 			title = "Wyłączyć wypożyczanie plików?"
-			text = "Repozytorium „" + name + "” wróci do pracy bez wypożyczeń.\n\n" +
-				"Oznaczenia wymagające wypożyczenia zostaną zdjęte z plików i ta zmiana zostanie opublikowana. " +
-				"Pliki znów będą edytowalne od razu, ale dwie osoby będą mogły zmienić ten sam plik równocześnie."
+			text = "Repozytorium „" + name + "” przejdzie na edycję bez obowiązkowych wypożyczeń. Dwie osoby będą mogły zmienić ten sam plik równocześnie. " +
+				"Zmiana zasad nie zwalnia istniejących blokad ani nie wysyła oczekujących zmian od razu."
 			lockRequired = false
 		}
 		confirmed, err := c.cfg.Prompter.Confirm(ctx, platform.ConfirmRequest{PresentationKey: presentationKey, PresentationArgs: map[string]string{"name": name}, Title: title, Text: text, ConfirmText: "Zastosuj", CancelText: "Anuluj"})

@@ -14,6 +14,9 @@ function replace(s, a, b) {
 const files = new Map();
 const upstream = {
   'subversion/libsvn_wc/workqueue.c': 'fded75adb12e1f5e709541c7b7d760b146eb3ddc9f0d36f5f185ba3a80e1fa0b',
+  'subversion/libsvn_wc/translate.c': '27aa7e70d4376ca0817f720a8c788e524f15324e878fd7752ad9e02382eb0c9b',
+  'subversion/libsvn_wc/translate.h': '45b3d0742406201263bd16a8cf2ae281ea31710ff05765b221756832dd854fa3',
+  'subversion/libsvn_wc/adm_ops.c': 'ab77daeab3ee76f080e583bea9ec9776294a32b5d983641928c57d43a9c9799c',
   'subversion/libsvn_wc/wc_db.c': '9fdb9e705b2958b16866ac07a1b9e9ae13e8edf4ff1f371da356c5cfbccd89d4',
   'subversion/libsvn_wc/wc_db.h': '561cec5f4da317d944b701d0c4b294313517e7d0dcebf50450d50dbeb89d3d1b',
   'subversion/include/private/svn_wc_private.h': '5f3b7aec691d061c0adfc88bd7df68d84b9671a4ee258f64871d53de152827e6',
@@ -230,6 +233,61 @@ svn_error_t *svn_wc__db_filees_resume(svn_wc__db_t *, const char *,
 #endif /* __cplusplus */`);
 files.set('subversion/libsvn_wc/wc_db.h', h);
 let wq = load('subversion/libsvn_wc/workqueue.c');
+// Only a standalone sync-file-flags item has nothing left to chmod when
+// the leaf has been removed. File installation and all DB/RA errors remain
+// strict. Use the same executor on the first attempt and crash replay.
+const flagSig = 'svn_wc__sync_flags_with_props(svn_boolean_t *did_set,';
+const flagSigNew = flagSig + '\n                              svn_boolean_t standalone_flags,';
+const trans = 'subversion/libsvn_wc/translate.c', transH = 'subversion/libsvn_wc/translate.h';
+let th = replace(load(transH), flagSig, flagSigNew);
+th = replace(th, '/* Internal version of svn_wc_translated_stream2()', `/* Ignore only a confirmed absent leaf after an isolated attribute change. */
+svn_error_t *svn_wc__filees_flag_result(svn_error_t *, svn_boolean_t,
+                                        const char *, apr_pool_t *);
+
+/* Internal version of svn_wc_translated_stream2()`);
+files.set(transH, th);
+let tr = replace(load(trans), flagSig, flagSigNew);
+tr = replace(tr, 'svn_error_t *\n' + flagSigNew, `
+svn_error_t *
+svn_wc__filees_flag_result(svn_error_t *err, svn_boolean_t standalone,
+                   const char *path, apr_pool_t *pool)
+{
+#ifdef WIN32
+  if (standalone && err && !err->child &&
+      err->apr_err == APR_FROM_OS_ERROR(ERROR_FILE_NOT_FOUND))
+    {
+      svn_node_kind_t parent, leaf;
+      svn_boolean_t special;
+      svn_error_t *check = svn_io_check_special_path(
+          svn_dirent_dirname(path, pool), &parent, &special, pool);
+      if (!check && parent == svn_node_dir && !special)
+        {
+          check = svn_io_check_special_path(path, &leaf, &special, pool);
+          if (!check && leaf == svn_node_none)
+            { svn_error_clear(err); return SVN_NO_ERROR; }
+        }
+      return svn_error_compose_create(err, check);
+    }
+#endif
+  return err;
+}
+
+svn_error_t *
+` + flagSigNew);
+for (const fn of ['read_write','read_only']) {
+  const call = `svn_io_set_file_${fn}(local_abspath, FALSE, scratch_pool)`;
+  tr = replace(tr, `SVN_ERR(${call});`, `SVN_ERR(svn_wc__filees_flag_result(${call}, standalone_flags, local_abspath, scratch_pool));`);
+}
+files.set(trans, tr);
+// svn_wc_add_lock2 persists the granted token, then calls chmod directly;
+// unlock, in contrast, records the replayable sync-file-flags work item.
+const admPath = 'subversion/libsvn_wc/adm_ops.c';
+let adm = replace(load(admPath), '#include "wc.h"', '#include "wc.h"\n#include "translate.h"');
+adm = replace(adm, '  if (needs_lock)\n    SVN_ERR(svn_io_set_file_read_write(local_abspath, FALSE, scratch_pool));',
+  '  if (needs_lock)\n    SVN_ERR(svn_wc__filees_flag_result(svn_io_set_file_read_write(local_abspath, FALSE, scratch_pool), TRUE, local_abspath, scratch_pool));');
+files.set(admPath, adm);
+wq = replace(wq, 'svn_wc__sync_flags_with_props(overwrote_working, db,', 'svn_wc__sync_flags_with_props(overwrote_working, FALSE, db,');
+wq = replace(wq, 'svn_wc__sync_flags_with_props(NULL, db,', 'svn_wc__sync_flags_with_props(NULL, TRUE, db,');
 wq = replace(wq, 'static svn_error_t *\nrun_file_remove(',
   '#include "filees_projection.inc"\n\nstatic svn_error_t *\nrun_file_remove(');
 wq = replace(wq,

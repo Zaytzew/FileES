@@ -501,8 +501,16 @@ func (m *Manager) ReleaseAll(ctx context.Context) error {
 	var first error
 	for path, p := range m.passports {
 		if p.State == StatePending {
-			if first == nil {
-				first = errcat.New(errcat.KeyPassportUncertain, nil, nil)
+			// A live policy change stops the old runner before starting the
+			// new one. Close only an acquisition bound to a durable server ticket.
+			var err error
+			if p.Pending != nil && p.Pending.Acquisition != nil {
+				err = m.closePendingIntent(ctx, p)
+			} else {
+				err = errcat.New(errcat.KeyPassportUncertain, nil, nil)
+			}
+			if err != nil && first == nil {
+				first = err
 			}
 			continue
 		}

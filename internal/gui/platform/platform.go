@@ -385,7 +385,7 @@ type SettingsServer struct {
 }
 
 // FolderProblem is app.FolderProblem plus the one step this user can take:
-// "disable_editing_lock" for the owner (the action is in the same window),
+// "review_reservation" for the owner (policy changes are separate),
 // "ask_owner" for everybody else.
 type FolderProblem struct {
 	Kind, Path, Since, Code, Reason, Remedy string

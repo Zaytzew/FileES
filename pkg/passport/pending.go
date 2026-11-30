@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"sort"
 	"time"
 
@@ -34,6 +35,56 @@ func CheckSettledStore(path string) error {
 		}
 	}
 	return nil
+}
+
+// CloseRecordedIntents is startup-only, under the WC guard, after a projected
+// switch to ordinary editing. It cannot acquire, renew or publish anything.
+func (m *Manager) CloseRecordedIntents(ctx context.Context) error {
+	m.opMu.Lock()
+	defer m.opMu.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var failures []error
+	for path, p := range m.passports {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if p.State != StatePending && p.State != StateReleasing {
+			continue
+		}
+		rel, err := filepath.Rel(m.cfg.WorkingCopy, path)
+		if err != nil || !filepath.IsAbs(m.cfg.WorkingCopy) || !filepath.IsLocal(rel) || rel == "." || path != p.Path {
+			return errors.New("recorded intent outside the bound working copy")
+		}
+		if p.State == StateReleasing {
+			b, ok := m.backend.(releaseReceiptBackend)
+			if !ok || p.FencingToken == "" {
+				return errors.New("recorded release backend unavailable")
+			}
+			_, err = m.releaseRecordedToken(ctx, p, b, true)
+		} else {
+			err = m.closePendingIntent(ctx, p)
+		}
+		if err != nil {
+			failures = append(failures, err)
+		}
+	}
+	if err := errors.Join(failures...); err != nil {
+		return err
+	}
+	return CheckSettledStore(m.storePath)
+}
+
+func (m *Manager) closePendingIntent(ctx context.Context, p Passport) error {
+	if p.Pending == nil {
+		return errcat.New(errcat.KeyPassportUncertain, nil, nil)
+	}
+	if p.Pending.Stage == "prepare" || p.Pending.Stage == "canceling" {
+		_, _, err := m.cancelPendingWithCause(ctx, p, nil)
+		return err
+	}
+	_, _, err := m.finishSettlement(ctx, p, nil)
+	return err
 }
 
 // PendingStatus carries no token, ticket or client credentials into the GUI.
@@ -271,6 +322,9 @@ func (m *Manager) cancelPendingWithCause(ctx context.Context, p Passport, cause 
 		}
 	}
 	if err := m.backend.(intentBackend).CancelLockIntent(ctx, p.Path, i); err != nil {
+		return p, "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return p, "", err
 	}
 	return p, "", m.retirePending(p, cause)

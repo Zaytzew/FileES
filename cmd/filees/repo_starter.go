@@ -329,6 +329,51 @@ func recoverReadWriteWorkingCopy(ctx context.Context, svn client.Client, wc stri
 	return true
 }
 
+// closePriorPolicy runs under startConfigured's exclusive WC guard, before
+// scanners, publication, migration and passport heartbeats are started.
+func closePriorPolicy(ctx context.Context, repo config.Repo, svn client.Client, manager *passport.Manager, deps readWriteDependencies) error {
+	wc := repo.LocalPath
+	guard := &commit.Service{Cli: svn}
+	if deps.ipc != nil {
+		guard.Pause = deps.ipc.SyncPause()
+	}
+	guard.BindWorkingCopy(repo.ID, wc)
+	ctx, leave, err := guard.EnterPull(ctx)
+	if err != nil {
+		return err
+	}
+	defer leave()
+	return guard.WithWorkingCopyWrite(ctx, wc, func() error {
+		if commit.HasUnresolvedCommit(wc) {
+			return commit.ErrLocalStatusBusy
+		}
+		if _, err := os.Lstat(filepath.Join(wc, ".filees", "state", commit.RecoveryPreservePendingName)); !errors.Is(err, os.ErrNotExist) {
+			return commit.ErrWorkingCopyRecoveryPending
+		}
+		done := deps.reservations.BeginMutation(reposupervisor.Key{ServerID: repo.ServerID, RepoID: repo.ID})
+		defer done()
+		err := manager.CloseRecordedIntents(ctx)
+		var failure *client.NativeFailure
+		if err == nil || repo.Anchor || !errors.As(err, &failure) || failure.Verb != "unlock" || failure.Truncated {
+			return err
+		}
+		for _, code := range failure.Codes() {
+			// Only explicit native WC lock/cleanup failures. Replay SVN's
+			// work queue, never an update or a force-unlock.
+			if code == 155004 || code == 155037 || code == 155009 {
+				if ctx.Err() != nil || guard.Pause.Paused(repo.ID) {
+					return err
+				}
+				if _, cleanupErr := svn.Cleanup(ctx, wc); cleanupErr != nil {
+					return errors.Join(err, cleanupErr)
+				}
+				return manager.CloseRecordedIntents(ctx)
+			}
+		}
+		return err
+	})
+}
+
 type svnFactory func(config.Repo) client.Client
 type readWriteFactory func(context.Context, repoRuntime, client.Client, reposupervisor.Desired) (reposupervisor.Instance, error)
 
@@ -389,13 +434,20 @@ func startReadWrite(ctx context.Context, runtimeRepo repoRuntime, svn client.Cli
 	clientUUID := loadOrCreateUUID(filepath.Join(stateDir, "client.uuid"))
 	var manager *passport.Manager
 	var passports *passportSession
+	store := filepath.Join(wc, ".filees", "passports", "passports.json")
+	closeOnly := false
 	if !repo.EditPassports {
-		if err := passport.CheckSettledStore(filepath.Join(wc, ".filees", "passports", "passports.json")); err != nil {
-			return nil, err
+		if err := passport.CheckSettledStore(store); err != nil {
+			var fault errcat.Fault
+			if !desired.ProjectedPolicy || desired.EditingPolicy != clientview.EditingFree || !errors.As(err, &fault) || fault.Key != errcat.KeyPassportUncertain {
+				return nil, err
+			}
+			closeOnly = true
+		} else {
+			runtimeRepo.state.SetPassportIssues(nil)
 		}
-		runtimeRepo.state.SetPassportIssues(nil)
 	}
-	if repo.EditPassports {
+	if repo.EditPassports || closeOnly {
 		var err error
 		if deps.passportBackend == nil {
 			return nil, errcat.New(errcat.KeyPassportUnavailable, nil, nil)
@@ -417,15 +469,20 @@ func startReadWrite(ctx context.Context, runtimeRepo repoRuntime, svn client.Cli
 				return deps.heartbeatOwnership(ctx, repo, svn)
 			}
 		}
-		manager, err = passport.Open(filepath.Join(wc, ".filees", "passports", "passports.json"), clientUUID, backend, passport.Config{OnReleased: func(path, token string) { deps.reservations.ObserveRelease(desired.Key, wc, path, token) }, BeginMutation: func() func() { return deps.reservations.BeginMutation(desired.Key) }, Ownership: ownership, HeartbeatOwnership: heartbeatOwnership, TTL: repo.EditPassportTTL, HeartbeatInterval: repo.EditPassportHeartbeat, MaxSession: repo.EditPassportMaxSession, CloseGrace: repo.EditPassportCloseGrace, WorkingCopy: wc, OnPending: passportPendingObserver(runtimeRepo.state, repo), OnError: func(err error) {
+		manager, err = passport.Open(store, clientUUID, backend, passport.Config{OnReleased: func(path, token string) { deps.reservations.ObserveRelease(desired.Key, wc, path, token) }, BeginMutation: func() func() { return deps.reservations.BeginMutation(desired.Key) }, Ownership: ownership, HeartbeatOwnership: heartbeatOwnership, TTL: repo.EditPassportTTL, HeartbeatInterval: repo.EditPassportHeartbeat, MaxSession: repo.EditPassportMaxSession, CloseGrace: repo.EditPassportCloseGrace, WorkingCopy: wc, OnPending: passportPendingObserver(runtimeRepo.state, repo), OnError: func(err error) {
 			logger.Warnf("passport heartbeat: %v", err)
 			passportErrors.Emit(errmap.Classify(err))
 		}})
 		if err != nil {
 			return nil, err
 		}
-		passports, err = startPassportSession(ctx, manager)
-		if err != nil {
+		if closeOnly {
+			if err := closePriorPolicy(ctx, repo, svn, manager, deps); err != nil {
+				return nil, fmt.Errorf("settle previous editing policy: %w", err)
+			}
+			manager = nil // no acquisition, heartbeat or publication authority in free mode
+			runtimeRepo.state.SetPassportIssues(nil)
+		} else if passports, err = startPassportSession(ctx, manager); err != nil {
 			return nil, err
 		}
 	}

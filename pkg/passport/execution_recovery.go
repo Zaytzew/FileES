@@ -26,6 +26,10 @@ func (b ControlSVNBackend) SettleLockIntent(ctx context.Context, path string, i 
 }
 
 func (m *Manager) settlePending(ctx context.Context, p Passport) (Passport, string, error) {
+	return m.finishSettlement(ctx, p, errcat.New(errcat.KeyPassportAborted, nil, nil))
+}
+
+func (m *Manager) finishSettlement(ctx context.Context, p Passport, cause error) (Passport, string, error) {
 	b, ok := m.backend.(interface {
 		SettleLockIntent(context.Context, string, LockIntent) error
 	})
@@ -46,7 +50,10 @@ func (m *Manager) settlePending(ctx context.Context, p Passport) (Passport, stri
 	if err := b.SettleLockIntent(ctx, p.Path, i); err != nil {
 		return p, "", err
 	}
-	return p, "", m.retirePending(p, errcat.New(errcat.KeyPassportAborted, nil, nil))
+	if err := ctx.Err(); err != nil {
+		return p, "", err
+	}
+	return p, "", m.retirePending(p, cause)
 }
 
 // Inspection gives the server an opportunity to reap a declared passport

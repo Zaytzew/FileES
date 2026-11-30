@@ -978,9 +978,6 @@ func projectRepositorySettings(request platform.SettingsDialogRequest) (Reposito
 	}
 	if problem := folder.Problem; problem != nil {
 		snapshot.Problem = &RepositoryProblemProjection{Kind: problem.Kind, Path: problem.Path, More: problem.More, Since: problem.Since, Code: problem.Code, Reason: problem.Reason, Holder: problem.Holder, Remedy: problem.Remedy}
-		if problem.Remedy == "disable_editing_lock" && folder.CanSetEditingPolicy && folder.LockRequired {
-			snapshot.Problem.ActionID = string(platform.SettingsDialogEditingPolicy)
-		}
 	}
 	if folder.CanConnect {
 		// Ordinary connection remains separate from conversion recovery.

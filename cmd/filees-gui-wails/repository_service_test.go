@@ -555,15 +555,14 @@ func TestRepositoryServiceRejectsUnscopedRequests(t *testing.T) {
 	}
 }
 
-// The remedy button belongs to the owner, who has the editing-policy action;
-// a guest gets the explanation and whom to ask, never a button that fails.
+// The owner can manage policy separately, but never as a repair shortcut.
 func TestRepositoryServiceProjectsTheFolderProblemWithItsRemedy(t *testing.T) {
-	problem := &platform.FolderProblem{Kind: "borrow_pending", Path: "a.dwg", Code: "LOCK-2104", Remedy: "disable_editing_lock"}
+	problem := &platform.FolderProblem{Kind: "borrow_pending", Path: "a.dwg", Code: "LOCK-2104", Remedy: "review_reservation"}
 	request := platform.SettingsDialogRequest{FocusRepoID: "docs", Servers: []platform.SettingsServer{{
 		ID: "cloud", Folders: []platform.SettingsFolder{{ID: "docs", Name: "Dokumenty", Problem: problem, CanSetEditingPolicy: true, LockRequired: true}},
 	}}}
 	snapshot, ok := projectRepositorySettings(request)
-	if !ok || snapshot.Problem == nil || snapshot.Problem.ActionID != string(platform.SettingsDialogEditingPolicy) || snapshot.Problem.Path != "a.dwg" {
+	if !ok || snapshot.Problem == nil || snapshot.Problem.ActionID != "" || snapshot.Problem.Path != "a.dwg" {
 		t.Fatalf("owner problem=%+v ok=%v", snapshot.Problem, ok)
 	}
 	guest := *problem

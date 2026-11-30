@@ -25,6 +25,10 @@ func (b SVNBackend) ReleaseToken(ctx context.Context, path, token string) (*clie
 // uncertain response leaves it releasing; restart retries this token only.
 // No cache observation grants permission or substitutes another token.
 func (m *Manager) releaseWithReceipt(ctx context.Context, p Passport, b releaseReceiptBackend) (string, error) {
+	return m.releaseRecordedToken(ctx, p, b, false)
+}
+
+func (m *Manager) releaseRecordedToken(ctx context.Context, p Passport, b releaseReceiptBackend, requireReceipt bool) (string, error) {
 	defer m.publishPendingLocked()
 	if p.State != StateReleasing {
 		p.State = StateReleasing
@@ -44,6 +48,9 @@ func (m *Manager) releaseWithReceipt(ctx context.Context, p Passport, b releaseR
 		return out, err
 	}
 	if proof == nil {
+		if requireReceipt {
+			return out, errors.New("recorded release needs a token-bound receipt")
+		}
 		// Explicit unsupported helper: no mutation was attempted. Preserve the
 		// legacy live checks, including on recovery after upgrading/downgrading.
 		current, err := m.backend.Inspect(ctx, p.Path)

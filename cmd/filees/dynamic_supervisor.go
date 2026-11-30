@@ -819,6 +819,20 @@ func runDynamicSupervisedRepositories(ctx context.Context, repos []config.Repo, 
 			// A newer generation is reconciled by the updates lane. For the
 			// generation already held here, recompute only daemon-owned overlays
 			// without inventing a new server generation.
+			if view, ok := currentViews[synced.serverID]; ok && view.Generation == synced.view.Generation && supervisor.NeedsStartRetry(synced.serverID, view.Generation) {
+				err := supervisor.ApplyLocalAttachment(ctx, synced.serverID, view.Generation, attachedProjection(synced.serverID, view, runtimes), func(item reposupervisor.Desired) {
+					if r, ok := runtimes[item.Key]; ok {
+						r.state.SetProjection(item.URL, item.Access)
+					}
+				})
+				if err != nil {
+					if ctx.Err() == nil {
+						talk.With("projection:"+synced.serverID).Warnf("retry pending repository start: %v", err)
+					}
+				} else {
+					reservationRefreshes.UpdateView(synced.serverID, view)
+				}
+			}
 			syncProjectionOnSuccessfulPoll(ipc, synced, currentViews, runtimes, lifecycle, shareRefreshes)
 		case serverID := <-publicShareEvents:
 			if reservationRefreshes.Paused(serverID) {
@@ -897,7 +911,7 @@ func runDynamicSupervisedRepositories(ctx context.Context, repos []config.Repo, 
 			}
 			applyRealmOwnership(repo.ServerID, view, runtimes)
 			desired := attachedProjection(repo.ServerID, view, runtimes)
-			startErr := supervisor.ApplyLocalAttachment(ctx, repo.ServerID, view.Generation, desired, func(item reposupervisor.Desired) {
+			startErr := supervisor.ApplyAddedAttachment(ctx, key, view.Generation, desired, func(item reposupervisor.Desired) {
 				if runtime, ok := runtimes[item.Key]; ok {
 					runtime.state.SetProjection(item.URL, item.Access)
 				}

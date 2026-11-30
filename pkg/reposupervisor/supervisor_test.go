@@ -9,6 +9,52 @@ import (
 )
 
 type fakeStarter struct{ log *[]string }
+type failOneStarter struct {
+	fakeStarter
+	refuse bool
+}
+
+func (f *failOneStarter) Start(ctx context.Context, d Desired) (Instance, error) {
+	if f.refuse && d.Key.RepoID == "a" {
+		return nil, fmt.Errorf("prior reservation unresolved")
+	}
+	return f.fakeStarter.Start(ctx, d)
+}
+
+func TestFailedStartDoesNotStarveOtherFoldersOrTheirRevocation(t *testing.T) {
+	var log []string
+	f := &failOneStarter{fakeStarter{&log}, true}
+	s, _ := New(f, nil)
+	repo := func(id string) Desired {
+		return Desired{Key: Key{"server", id}, Access: "rw", State: "active", URL: id}
+	}
+	if err := s.Apply(t.Context(), "server", 1, []Desired{repo("z")}); err != nil {
+		t.Fatal(err)
+	}
+	next := []Desired{repo("a"), repo("b")}
+	if err := s.Apply(t.Context(), "server", 2, next); err == nil {
+		t.Fatal("failure hidden")
+	}
+	next = append(next, repo("c"))
+	if err := s.ApplyAddedAttachment(t.Context(), Key{"server", "c"}, 2, next, nil); err != nil {
+		t.Fatal("unrelated attachment retried blocked folder:", err)
+	}
+	f.refuse = false
+	if !s.NeedsStartRetry("server", 2) || s.NeedsStartRetry("server", 1) {
+		t.Fatal("retry generation mismatch")
+	}
+	if err := s.ApplyLocalAttachment(t.Context(), "server", 2, next, nil); err != nil {
+		t.Fatal(err)
+	}
+	if s.NeedsStartRetry("server", 2) {
+		t.Fatal("healthy generation still polls")
+	}
+	want := []string{"start:server/z:rw", "start:server/b:rw", "stop:server/z:rw", "start:server/c:rw", "start:server/a:rw"}
+	if !reflect.DeepEqual(log, want) {
+		t.Fatalf("got %v", log)
+	}
+}
+
 type fakeInstance struct {
 	key    Key
 	access string

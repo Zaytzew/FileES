@@ -3,13 +3,96 @@ package passport
 import (
 	"context"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
+	"filees/pkg/client"
 	control "filees/pkg/control/v1"
 )
 
 type executionTestTransport func(context.Context, control.Ticket) (control.Result, error)
+
+type policyCloseClient struct {
+	*pendingClient
+	path     string
+	proof    *client.LockReleaseReceipt
+	releases int
+}
+
+func (c *policyCloseClient) ReleaseLock(_ context.Context, _ string, path, token string) (*client.LockReleaseReceipt, string, error) {
+	c.releases++
+	if path != c.path || token != "original-token" {
+		return nil, "", errors.New("wrong release binding")
+	}
+	return c.proof, "", nil
+}
+
+func TestFreePolicyClosesTwoOldIntentsOnlyOnBoundReceipts(t *testing.T) {
+	f := newPendingFixture(t)
+	wc := f.backend.WC
+	if err := os.Mkdir(filepath.Join(wc, ".svn"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	c := &policyCloseClient{pendingClient: f.cli, path: filepath.Join(wc, "old.dmp")}
+	f.backend.SVNBackend.Client = c
+	f.backend.FenceAcquisitions = true
+	f.cli.denyLock = true
+	var original control.Ticket
+	valid := false
+	f.backend.Transport = executionTestTransport(func(_ context.Context, ticket control.Ticket) (control.Result, error) {
+		var p control.PassportExecutionPayload
+		if err := control.DecodePayload(ticket.Payload, &p); err != nil {
+			t.Fatal(err)
+		}
+		state := "armed"
+		switch ticket.Type {
+		case control.TicketArmPassportAcquisition:
+			if original.OperationID != "" {
+				t.Fatal("second acquire")
+			}
+			original = ticket
+		case control.TicketSettlePassportAcquisition:
+			var prior control.PassportExecutionPayload
+			if control.DecodePayload(original.Payload, &prior) != nil || ticket.OperationID != original.OperationID || ticket.RequestID != original.RequestID || p != prior {
+				t.Fatal("changed ticket")
+			}
+			state = "closed"
+			if !valid {
+				p.Path = "unrelated.txt"
+			}
+		default:
+			t.Fatalf("unexpected operation %v", ticket.Type)
+		}
+		return control.NewSuccessResult(ticket.OperationID, ticket.RequestID, ticket.Type, control.PassportExecutionResult{RepoID: p.RepoID, Path: p.Path, Comment: p.Comment, State: state}, f.now)
+	})
+	m := f.open(t)
+	if _, _, err := m.Acquire(t.Context(), []string{f.path}, f.realm); err == nil {
+		t.Fatal("missing locking intent")
+	}
+	m.passports[c.path] = Passport{State: StateReleasing, Path: c.path, PassportID: "old", InstanceUID: f.instance, FencingToken: "original-token"}
+	if err := m.saveLocked(); err != nil {
+		t.Fatal(err)
+	}
+	reopen := func() *Manager { m := f.open(t); m.cfg.WorkingCopy = wc; return m }
+	m = reopen()
+	if err := m.CloseRecordedIntents(t.Context()); err == nil || len(reopen().Snapshot()) != 2 || c.unlocks != 0 {
+		t.Fatal("missing release proof or mismatched settlement was accepted")
+	}
+	valid = true
+	c.proof = &client.LockReleaseReceipt{Token: "someone-elses-token", State: "released"}
+	if err := reopen().CloseRecordedIntents(t.Context()); err == nil || len(reopen().Snapshot()) != 1 || CheckSettledStore(f.store) == nil {
+		t.Fatal("other token removed fence or confirmed settlement was lost")
+	}
+	c.proof = &client.LockReleaseReceipt{Token: "original-token", State: "not-held"}
+	if err := reopen().CloseRecordedIntents(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopen().CloseRecordedIntents(t.Context()); err != nil || CheckSettledStore(f.store) != nil || c.locks != 1 || c.unlocks != 0 || c.releases != 3 {
+		t.Fatal("replayed, bypassed or stranded an intent")
+	}
+}
 
 func (f executionTestTransport) Exchange(ctx context.Context, t control.Ticket) (control.Result, error) {
 	return f(ctx, t)

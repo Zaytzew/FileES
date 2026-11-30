@@ -50,7 +50,7 @@ func attachedProjection(serverID string, view clientview.View, attachments map[r
 		if _, attached := attachments[key]; !attached {
 			continue
 		}
-		desired = append(desired, reposupervisor.Desired{Key: key, Access: repo.Access, State: repo.State, URL: repo.URL, DisplayName: repo.DisplayName, EditingPolicy: repo.EditingPolicy, SessionTimeout: attachments[key].config.SessionTimeout})
+		desired = append(desired, reposupervisor.Desired{Key: key, Access: repo.Access, State: repo.State, URL: repo.URL, DisplayName: repo.DisplayName, EditingPolicy: repo.EditingPolicy, ProjectedPolicy: true, SessionTimeout: attachments[key].config.SessionTimeout})
 	}
 	for _, key := range unprojectedLocalKeys(serverID, view, attachments) {
 		repo := attachments[key].config
